@@ -1,9 +1,9 @@
 package com.adong.adchat.ui.components
 
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,22 +18,23 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.adong.adchat.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun AdModalDialog(
@@ -48,33 +49,50 @@ fun AdModalDialog(
     actions: @Composable RowScope.() -> Unit
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
-    var entered by remember { mutableStateOf(!motionEnabled) }
-    LaunchedEffect(Unit) { entered = true }
-    // Star Island asymmetric spring morph: width leads height slightly, unfolding from the top center.
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(!motionEnabled) }
+    var exiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
+    fun requestDismiss() {
+        if (exiting) return
+        if (!motionEnabled) {
+            onDismiss()
+            return
+        }
+        exiting = true
+        visible = false
+        scope.launch {
+            delay(145)
+            onDismiss()
+        }
+    }
+
+    // Star Island asymmetric spring morph: width leads height slightly on entry, settles cleanly on exit.
     val scaleX by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.90f,
-        animationSpec = if (motionEnabled) AsterSpring.releaseHorizontal() else snap(),
+        targetValue = if (visible) 1f else 0.92f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.releaseHorizontal() else tween(140, easing = AsterEase),
         label = "dialog-scale-x"
     )
     val scaleY by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.82f,
-        animationSpec = if (motionEnabled) AsterSpring.releaseVertical() else snap(),
+        targetValue = if (visible) 1f else 0.86f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.releaseVertical() else tween(140, easing = AsterEase),
         label = "dialog-scale-y"
     )
     val alpha by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.editorial() else tween(130, easing = AsterEase),
         label = "dialog-alpha"
     )
-    val liftPx = with(LocalDensity.current) { 18.dp.toPx() }
+    val liftPx = with(LocalDensity.current) { 16.dp.toPx() }
     val translationY by animateFloatAsState(
-        targetValue = if (entered) 0f else -liftPx,
-        animationSpec = if (motionEnabled) AsterSpring.spatial() else snap(),
+        targetValue = if (visible) 0f else -liftPx,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.spatial() else tween(140, easing = AsterEase),
         label = "dialog-lift"
     )
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::requestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -98,7 +116,7 @@ fun AdModalDialog(
                 color = Canvas,
                 contentColor = Ink,
                 border = BorderStroke(1.dp, Hairline),
-                shape = RoundedCornerShape(30.dp),
+                shape = RoundedCornerShape(28.dp),
                 shadowElevation = 18.dp,
                 tonalElevation = 0.dp
             ) {
@@ -107,12 +125,12 @@ fun AdModalDialog(
                         if (icon != null) {
                             Box(
                                 Modifier
-                                    .size(46.dp)
-                                    .clip(RoundedCornerShape(15.dp))
+                                    .size(44.dp)
+                                    .clip(AsterShape.control)
                                     .background(iconContainerColor),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(icon, null, Modifier.size(22.dp), tint = iconTint)
+                                Icon(icon, null, Modifier.size(21.dp), tint = iconTint)
                             }
                             Spacer(Modifier.width(12.dp))
                         }
@@ -125,15 +143,15 @@ fun AdModalDialog(
                         }
                         val closeInteraction = remember { MutableInteractionSource() }
                         Surface(
-                            onClick = onDismiss,
+                            onClick = rememberAsterClick(::requestDismiss),
                             interactionSource = closeInteraction,
                             color = Surface,
                             contentColor = MutedInk,
                             shape = CircleShape,
                             border = BorderStroke(1.dp, Hairline),
                             modifier = Modifier
-                                .size(38.dp)
-                                .appleSpringPressable(pressedScale = 0.90f, interactionSource = closeInteraction)
+                                .size(48.dp)
+                                .appleSpringPressable(pressedScale = 0.92f, enableHaptics = false, interactionSource = closeInteraction)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(Icons.Rounded.Close, "\u5173\u95ed", Modifier.size(18.dp))
@@ -166,8 +184,8 @@ fun AdConfirmDialog(
     onDismiss: () -> Unit,
     destructive: Boolean = false
 ) {
-    val emphasis = if (destructive) Danger else Accent
-    val onEmphasis = if (destructive) OnDanger else OnAccent
+    val emphasis = if (destructive) Danger else Ink
+    val onEmphasis = if (destructive) OnDanger else OnInk
     val soft = if (destructive) DangerSoft else AccentSoft
     val dismissInteraction = remember { MutableInteractionSource() }
     val confirmInteraction = remember { MutableInteractionSource() }
@@ -181,7 +199,7 @@ fun AdConfirmDialog(
         content = {
             Surface(
                 color = Surface,
-                shape = RoundedCornerShape(20.dp),
+                shape = AsterShape.card,
                 border = BorderStroke(1.dp, Hairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -195,34 +213,34 @@ fun AdConfirmDialog(
         },
         actions = {
             Surface(
-                onClick = onDismiss,
+                onClick = rememberAsterClick(onDismiss),
                 interactionSource = dismissInteraction,
                 color = Surface,
                 contentColor = Ink,
                 border = BorderStroke(1.dp, Hairline),
-                shape = RoundedCornerShape(22.dp),
+                shape = AsterShape.card,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .appleSpringPressable(pressedScale = 0.95f, interactionSource = dismissInteraction)
+                    .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = dismissInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(dismissLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 }
             }
             Surface(
-                onClick = onConfirm,
+                onClick = rememberAsterClick(onConfirm),
                 interactionSource = confirmInteraction,
                 color = emphasis,
                 contentColor = onEmphasis,
-                shape = RoundedCornerShape(22.dp),
+                shape = AsterShape.card,
                 modifier = Modifier
                     .weight(1f)
                     .height(48.dp)
-                    .appleSpringPressable(pressedScale = 0.95f, interactionSource = confirmInteraction)
+                    .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = confirmInteraction)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(confirmLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                    Text(confirmLabel, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -240,12 +258,13 @@ fun AdToggleCard(
     dark: Boolean = false,
     warning: Boolean = false
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     val palette = if (dark) AsterPaletteDark else LocalAsterPalette.current
     val selectedColor = if (warning) palette.dangerSoft else palette.accentSoft
     val idleColor = palette.surface
     val container by animateColorAsState(
         targetValue = if (checked) selectedColor else idleColor,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "toggleContainer"
     )
     val titleColor = if (enabled) palette.ink else palette.ink.copy(alpha = .38f)
@@ -259,15 +278,19 @@ fun AdToggleCard(
         checked && enabled -> palette.accent.copy(alpha = .42f)
         else -> palette.hairline
     }
+    val interactionSource = remember { MutableInteractionSource() }
 
     Surface(
-        modifier = modifier.fillMaxWidth().appleSpringPressable(pressedScale = 0.985f, enabled = enabled),
-        onClick = { onCheckedChange(!checked) },
+        modifier = modifier
+            .fillMaxWidth()
+            .appleSpringPressable(pressedScale = 0.985f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource),
+        onClick = rememberAsterClick({ onCheckedChange(!checked) }, enabled),
         enabled = enabled,
+        interactionSource = interactionSource,
         color = container,
         contentColor = titleColor,
         border = BorderStroke(1.dp, borderColor),
-        shape = RoundedCornerShape(18.dp)
+        shape = AsterShape.card
     ) {
         Row(
             Modifier.padding(horizontal = 14.dp, vertical = 13.dp),

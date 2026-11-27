@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.SpringSpec
@@ -83,6 +84,9 @@ object AsterSpring {
     fun <T> settle(): SpringSpec<T> = SETTLE as SpringSpec<T>
 
     fun <T> gentleBounce(): SpringSpec<T> = jelly()
+
+    fun <T> motion(enabled: Boolean, spec: () -> SpringSpec<T>): FiniteAnimationSpec<T> =
+        if (enabled) spec() else snap()
 }
 
 /** Provided once at the app root; Compose still applies the system duration scale. */
@@ -136,7 +140,7 @@ fun rememberAsterMotionEnabled(): Boolean {
 fun Modifier.appleSpringPressable(
     pressedScale: Float = 0.94f,
     enabled: Boolean = true,
-    enableHaptics: Boolean = true,
+    enableHaptics: Boolean = false,
     jellySquish: Boolean = true,
     interactionSource: InteractionSource? = null
 ): Modifier = composed {

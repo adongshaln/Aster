@@ -12,6 +12,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -99,7 +100,11 @@ val AsterPaletteDark = AsterPalette(
     amberSoft = Color(0xFF3E2D19)
 )
 
-val LocalAsterPalette = staticCompositionLocalOf { AsterPaletteLight }
+/** Warm ivory knob/glyph used on terracotta accents (e.g. checked AsterSwitch thumb & check marks). */
+val AsterIvoryThumb = Color(0xFFFFFDFA)
+val AsterDarkIdleThumb = Color(0xFFD6D3CC)
+
+val LocalAsterPalette = compositionLocalOf { AsterPaletteLight }
 val LocalThemeMode = staticCompositionLocalOf { THEME_MODE_ASTER }
 val LocalThemeDark = staticCompositionLocalOf { false }
 private val LocalAsterFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Serif }
