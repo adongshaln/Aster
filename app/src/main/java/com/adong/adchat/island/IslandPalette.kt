@@ -11,10 +11,13 @@ internal data class IslandPalette(
     val paper: Int,
     val edge: Int,
     val ink: Int,
+    val onInk: Int,
     val muted: Int,
     val well: Int,
     val clay: Int,
     val onClay: Int,
+    val accentInk: Int,
+    val accentSoft: Int,
     val shadow: Int
 ) {
     /** Platform glyph: ink at 86%. */
@@ -22,10 +25,17 @@ internal data class IslandPalette(
 
     companion object {
         private fun fromPalette(palette: AsterPalette, shadow: Int) = IslandPalette(
-            paper = palette.surface.toArgb(), edge = palette.hairline.toArgb(),
-            ink = palette.ink.toArgb(), muted = palette.mutedInk.toArgb(),
-            well = palette.surfaceInset.toArgb(), clay = palette.accent.toArgb(),
-            onClay = 0xFF141413.toInt(), shadow = shadow
+            paper = palette.surface.toArgb(),
+            edge = palette.hairline.toArgb(),
+            ink = palette.ink.toArgb(),
+            onInk = palette.warmWhite.toArgb(),
+            muted = palette.mutedInk.toArgb(),
+            well = palette.surfaceInset.toArgb(),
+            clay = palette.accent.toArgb(),
+            onClay = 0xFF141413.toInt(),
+            accentInk = palette.accentInk.toArgb(),
+            accentSoft = palette.accentSoft.toArgb(),
+            shadow = shadow
         )
         val Light = fromPalette(AsterPaletteLight, 0x29141413)
         val Dark = fromPalette(AsterPaletteDark, 0x80000000.toInt())

@@ -190,7 +190,7 @@ internal object IslandMarkdown {
                     val start = builder.length
                     builder.append(span.value)
                     builder.setSpan(StyleSpan(Typeface.BOLD), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                    builder.setSpan(ForegroundColorSpan(palette.clay), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    builder.setSpan(ForegroundColorSpan(palette.accentInk), start, builder.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 }
                 is ReadingSpan.Text -> appendInlineMarkdown(builder, span.value, palette)
             }
@@ -202,7 +202,7 @@ internal object IslandMarkdown {
             if (open < 0) break
             val close = source.indexOf('』', open + 1)
             if (close < 0) break
-            builder.setSpan(ForegroundColorSpan(palette.clay), open, close + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            builder.setSpan(ForegroundColorSpan(palette.accentInk), open, close + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
             cursor = close + 1
         }
         return builder
@@ -214,13 +214,13 @@ internal object IslandMarkdown {
         palette: IslandPalette,
     ) {
         var index = 0
-        val codeBg = blendColor(palette.well, palette.clay, 0.14f)
+        val codeBg = palette.accentSoft
         while (index < text.length) {
             val link = linkAt(text, index)
             if (link != null) {
                 val start = out.length
                 out.append(link.label)
-                out.setSpan(ForegroundColorSpan(palette.clay), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                out.setSpan(ForegroundColorSpan(palette.accentInk), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 out.setSpan(UnderlineSpan(), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 index = link.end
                 continue
@@ -236,7 +236,7 @@ internal object IslandMarkdown {
                         out.append("\u00A0").append(inner).append("\u00A0")
                         out.setSpan(TypefaceSpan("monospace"), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         out.setSpan(BackgroundColorSpan(codeBg), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-                        out.setSpan(ForegroundColorSpan(palette.clay), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        out.setSpan(ForegroundColorSpan(palette.accentInk), start, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     } else {
                         appendInlineMarkdown(out, inner, palette)
                         val span: Any = when (token) {
@@ -298,6 +298,7 @@ internal class IslandMarkdownView(
     private var renderedMarkdown: String? = null
     private var renderedPalette: IslandPalette? = null
     private var renderedPlaceholder: Boolean = false
+    private var renderedBlocks: List<IslandMarkdownBlock> = emptyList()
     private var titleTypeface: Typeface = IslandTypefaces.bold
 
     val rawMarkdown: String get() = renderedMarkdown.orEmpty()
@@ -317,44 +318,88 @@ internal class IslandMarkdownView(
         if (!force && renderedMarkdown == markdown && renderedPalette == currentPalette && renderedPlaceholder == placeholder) {
             return
         }
+        val canPatchIncrementally = !force && !placeholder && !renderedPlaceholder &&
+            renderedPalette == currentPalette && renderedBlocks.isNotEmpty()
         renderedMarkdown = markdown
         renderedPalette = currentPalette
         renderedPlaceholder = placeholder
         contentDescription = markdown
-        removeAllViews()
 
-        if (markdown.isBlank()) return
+        if (markdown.isBlank()) {
+            renderedBlocks = emptyList()
+            removeAllViews()
+            return
+        }
         if (placeholder) {
+            renderedBlocks = emptyList()
+            removeAllViews()
             addView(buildPlaceholderView(markdown), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             return
         }
 
         val blocks = IslandMarkdown.parseBlocks(markdown)
         if (blocks.isEmpty()) {
+            renderedBlocks = emptyList()
+            removeAllViews()
             addView(buildParagraphView(markdown), LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
             return
         }
 
-        blocks.forEachIndexed { index, block ->
-            val child = when (block) {
-                is IslandMarkdownBlock.Heading -> buildHeadingView(block)
-                is IslandMarkdownBlock.Paragraph -> buildParagraphView(block.text)
-                is IslandMarkdownBlock.ListItem -> buildListItemView(block)
-                is IslandMarkdownBlock.Quote -> buildQuoteView(block)
-                is IslandMarkdownBlock.CodeBlock -> buildCodeBlockView(block)
-                is IslandMarkdownBlock.Table -> buildTableView(block.table)
-                IslandMarkdownBlock.Divider -> buildDividerView()
+        if (canPatchIncrementally && childCount == renderedBlocks.size) {
+            var samePrefix = 0
+            val minCount = minOf(renderedBlocks.size, blocks.size)
+            while (samePrefix < minCount && renderedBlocks[samePrefix] == blocks[samePrefix]) {
+                samePrefix++
             }
-            val topGap = when {
-                index == 0 -> 0
-                block is IslandMarkdownBlock.Heading -> dp(10)
-                block is IslandMarkdownBlock.ListItem && blocks[index - 1] is IslandMarkdownBlock.ListItem -> dp(4)
-                else -> dp(7)
+            if (samePrefix > 0) {
+                // Streaming fast-path: update a growing final paragraph in-place with zero View churn.
+                if (samePrefix == blocks.size - 1 && blocks.size == renderedBlocks.size &&
+                    renderedBlocks.last() is IslandMarkdownBlock.Paragraph &&
+                    blocks.last() is IslandMarkdownBlock.Paragraph
+                ) {
+                    val lastView = getChildAt(samePrefix) as? TextView
+                    if (lastView != null) {
+                        lastView.text = IslandMarkdown.formatInline((blocks.last() as IslandMarkdownBlock.Paragraph).text, currentPalette)
+                        renderedBlocks = blocks
+                        return
+                    }
+                }
+                if (samePrefix < childCount) {
+                    removeViews(samePrefix, childCount - samePrefix)
+                }
+                for (index in samePrefix until blocks.size) {
+                    addBlockView(blocks, index)
+                }
+                renderedBlocks = blocks
+                return
             }
-            addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                topMargin = topGap
-            })
         }
+
+        removeAllViews()
+        renderedBlocks = blocks
+        blocks.indices.forEach { index -> addBlockView(blocks, index) }
+    }
+
+    private fun addBlockView(blocks: List<IslandMarkdownBlock>, index: Int) {
+        val block = blocks[index]
+        val child = when (block) {
+            is IslandMarkdownBlock.Heading -> buildHeadingView(block)
+            is IslandMarkdownBlock.Paragraph -> buildParagraphView(block.text)
+            is IslandMarkdownBlock.ListItem -> buildListItemView(block)
+            is IslandMarkdownBlock.Quote -> buildQuoteView(block)
+            is IslandMarkdownBlock.CodeBlock -> buildCodeBlockView(block)
+            is IslandMarkdownBlock.Table -> buildTableView(block.table)
+            IslandMarkdownBlock.Divider -> buildDividerView()
+        }
+        val topGap = when {
+            index == 0 -> 0
+            block is IslandMarkdownBlock.Heading -> dp(10)
+            block is IslandMarkdownBlock.ListItem && blocks[index - 1] is IslandMarkdownBlock.ListItem -> dp(4)
+            else -> dp(7)
+        }
+        addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+            topMargin = topGap
+        })
     }
 
     private fun buildPlaceholderView(text: String): TextView = TextView(context).apply {
@@ -415,7 +460,7 @@ internal class IslandMarkdownView(
             text = block.marker
             textSize = if (block.ordered) 12.5f else 13.5f
             typeface = if (block.ordered) Typeface.create("monospace", Typeface.BOLD) else IslandTypefaces.bold
-            setTextColor(currentPalette.clay)
+            setTextColor(currentPalette.accentInk)
             includeFontPadding = false
             gravity = Gravity.END
             minWidth = dp(if (block.ordered) 20 else 14)
@@ -436,7 +481,7 @@ internal class IslandMarkdownView(
     private fun buildQuoteView(block: IslandMarkdownBlock.Quote): View = LinearLayout(context).apply {
         orientation = HORIZONTAL
         background = GradientDrawable().apply {
-            setColor(IslandMarkdown.blendColor(currentPalette.paper, currentPalette.clay, 0.07f))
+            setColor(IslandMarkdown.blendColor(currentPalette.paper, currentPalette.accentSoft, 0.55f))
             cornerRadius = dpF(10f)
         }
         setPadding(dp(10), dp(7), dp(10), dp(7))
@@ -472,7 +517,7 @@ internal class IslandMarkdownView(
                 textSize = 10.5f
                 letterSpacing = 0.06f
                 typeface = Typeface.create("monospace", Typeface.BOLD)
-                setTextColor(currentPalette.clay)
+                setTextColor(currentPalette.accentInk)
                 includeFontPadding = false
             }
             addView(lang, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {

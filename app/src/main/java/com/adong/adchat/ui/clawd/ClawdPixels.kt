@@ -64,7 +64,14 @@ object ClawdPixels {
      * 小 Clawd：一只在指定形态下的全部像素（22x18 格内）。
      * 同格重复时后写的颜色覆盖先写的（与原版 DOM 叠放顺序一致）。
      */
-    fun pileCells(pile: PileData, name: String, eyes: PileEyes, pose: PilePose, face: Int): List<ClawdPixel> {
+    fun pileCells(
+        pile: PileData,
+        name: String,
+        eyes: PileEyes,
+        pose: PilePose,
+        face: Int,
+        pal: Map<String, String> = pile.pal,
+    ): List<ClawdPixel> {
         val up = when {
             pose == PilePose.CROUCH -> 0
             pose == PilePose.DANGLE_A || pose == PilePose.DANGLE_B -> 3
@@ -97,7 +104,6 @@ object ClawdPixels {
             val wand = if (eyes == PileEyes.OPEN) pile.wand.getValue("shine") else pile.wand.getValue("rest")
             cells.addAll(spans(wand, 15, by))
         }
-        val pal = pile.pal
         // 同格后写覆盖先写；键用 "y,x" 字符串——位压缩 (y shl 32)|x 对负 x 不保序且无必要
         val merged = LinkedHashMap<String, Int>()
         for ((x, y, ch) in cells) {

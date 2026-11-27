@@ -28,9 +28,12 @@ class IslandPaletteTest {
     @Test fun textMeetsAaContrastInBothThemes() {
         for (p in listOf(IslandPalette.Light, IslandPalette.Dark)) {
             assertTrue(contrast(p.ink, p.paper) >= 4.5)
+            assertTrue(contrast(p.onInk, p.ink) >= 4.5)
             assertTrue(contrast(p.muted, p.paper) >= 4.5)
             assertTrue(contrast(p.ink, p.well) >= 4.5)
             assertTrue(contrast(p.onClay, p.clay) >= 4.5)
+            assertTrue(contrast(p.accentInk, p.paper) >= 4.5)
+            assertTrue(contrast(p.accentInk, p.accentSoft) >= 4.5)
         }
     }
 

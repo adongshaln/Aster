@@ -1,11 +1,5 @@
 package com.adong.adchat.ui.clawd
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -23,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -35,14 +30,23 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.ForegroundEffect
+import com.adong.adchat.ui.theme.AsterIvoryThumb
+import com.adong.adchat.ui.theme.AsterPaletteDark
+import com.adong.adchat.ui.theme.AsterPaletteLight
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.roundToInt
 
 /**
@@ -73,31 +77,40 @@ fun ClawdPileOverlay(
     pile: ClawdPileState,
     modifier: Modifier = Modifier,
     night: Boolean = false,
+    motionEnabled: Boolean = true,
 ) {
     val data = pile.data
     val pal = if (night) data.palNight else data.pal
     val palArgb = remember(pal) { pal.mapValues { (_, v) -> ClawdLoader.colorArgb(v) } }
+    val haptics = LocalHapticFeedback.current
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop
 
-    // 形态位图缓存：key = name|eyes|pose|face
+    // 形态位图缓存：key = name|eyes|pose|face；遵循昼夜调色板 pal
     val bitmapCache = remember(palArgb) { HashMap<String, ImageBitmap>() }
     fun bitmapFor(name: String, eyes: PileEyes, pose: PilePose, face: Int): ImageBitmap =
         bitmapCache.getOrPut("$name|$eyes|$pose|$face") {
-            val pixels = ClawdPixels.pileCells(data, name, eyes, pose, face)
+            val pixels = ClawdPixels.pileCells(data, name, eyes, pose, face, pal)
             val bmp = android.graphics.Bitmap.createBitmap(data.w, data.h, android.graphics.Bitmap.Config.ARGB_8888)
             for (p in pixels) bmp.setPixel(p.x, p.y, p.argb)
             bmp.asImageBitmap()
         }
 
-    // 状态版本：状态机 onChanged 时 +1，触发 snapshot 重读
+    // 状态版本：状态机 onChanged 时 +1，触发 snapshot 重读并唤醒动画协程
     var version by remember { mutableIntStateOf(0) }
+    val animWake = remember(pile) { Channel<Unit>(Channel.CONFLATED) }
     DisposableEffect(pile) {
-        pile.onChanged = { version++ }
+        pile.onChanged = {
+            version++
+            animWake.trySend(Unit)
+        }
         onDispose { pile.onChanged = null }
     }
     val actors = remember(version) { pile.snapshot() }
+    val latestActors by rememberUpdatedState(actors)
 
     /** 拎起会话：origin = 拎起瞬间画布左上角（触摸 Box 冻结在此不动） */
     var dragInfo by remember { mutableStateOf<DragInfo?>(null) }
+    val isDragging by rememberUpdatedState(dragInfo != null)
     /** 拎着时画布左上角（dp，跟手）；手指位置 = heldPos + grab */
     var heldPos by remember { mutableStateOf<Offset?>(null) }
     var bandHeightDp by remember { mutableFloatStateOf(0f) }
@@ -109,25 +122,23 @@ fun ClawdPileOverlay(
     var dangleFrame by remember { mutableIntStateOf(0) }
     val hasFlights = remember(version) { pile.hasFlights }
     val dangling = dragInfo != null || hasFlights
-    ForegroundEffect(dangling) {
-        if (!dangling) return@ForegroundEffect
+    ForegroundEffect(dangling, motionEnabled) {
+        if (!dangling || !motionEnabled) return@ForegroundEffect
         while (true) {
             kotlinx.coroutines.delay(360)
             dangleFrame = 1 - dangleFrame
         }
     }
 
-    // 动画时钟：hop/squash/Z 飘/星星按 elapsed 采样（原版 Web Animations）
-    // 必须与 hopAt/squashAt 的 elapsedRealtime 同域——nanoTime 域相减恒负，动作全部冻结。
-    // 优化：当三只小爪没有走路、跳跃、挤压或拖拽时，只有 Z 飘特效需要 ~25fps 更新，
-    // 无需每 8ms (120Hz) 强制重绘全部 4 张全尺寸 Canvas。
+    // 动画时钟：hop/squash/Z 飘/星星/睡姿呼吸统一按 elapsed 采样；静止或减动效时挂起零唤醒。
     var animNow by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
-    ForegroundEffect(pile, version, dragInfo != null) {
+    ForegroundEffect(pile, motionEnabled) {
         while (true) {
             val now = android.os.SystemClock.elapsedRealtime()
-            val fastMotion = dragInfo != null ||
+            val currentActors = latestActors
+            val fastMotion = isDragging ||
                 pile.hasFlights ||
-                actors.any { a ->
+                currentActors.any { a ->
                     a.mode == ClawdPileState.Mode.WALK ||
                         (a.hopAt > 0L && now - a.hopAt in 0L..850L) ||
                         (a.squashAt > 0L && now - a.squashAt in 0L..350L)
@@ -135,9 +146,14 @@ fun ClawdPileOverlay(
             if (fastMotion) {
                 withFrameNanos { animNow = android.os.SystemClock.elapsedRealtime() }
             } else {
-                val anySleeping = actors.any { it.mode == ClawdPileState.Mode.SLEEP }
-                kotlinx.coroutines.delay(if (anySleeping) 40L else 120L)
-                animNow = android.os.SystemClock.elapsedRealtime()
+                val anySleeping = motionEnabled && currentActors.any { it.mode == ClawdPileState.Mode.SLEEP }
+                if (anySleeping) {
+                    kotlinx.coroutines.delay(50L)
+                    animNow = android.os.SystemClock.elapsedRealtime()
+                } else {
+                    animWake.receive()
+                    animNow = android.os.SystemClock.elapsedRealtime()
+                }
             }
         }
     }
@@ -174,7 +190,6 @@ fun ClawdPileOverlay(
         if (pile.isLaid) {
 
         // ===== 绘制层：后画的在上（lift 高的盖住低的；拎着的/在飞的最后画） =====
-        val breath = rememberInfiniteTransition(label = "clawdBreath")
         for (actor in actors.sortedBy {
             when {
                 it.name == heldName -> Int.MAX_VALUE
@@ -192,34 +207,8 @@ fun ClawdPileOverlay(
                 else -> actor.pose
             }
             val bmp = bitmapFor(actor.name, actor.eyes, poseNow, actor.face)
-            val visualX = visualXOf(actor)
+            val visualX = visualXOf(actor, pile)
             val sleeping = !isHeld && flight == null && actor.mode == ClawdPileState.Mode.SLEEP && actor.pose == PilePose.CROUCH
-
-            // 果冻呼吸（只对睡姿有形变）：三只各自独立时长+负相位错开
-            // （原版 473–476 行：3.1s；shades 3.5s/-1.2s；wizard 2.8s/-0.6s）
-            val (breathDurMs, breathDelayMs) = when (actor.name) {
-                "shades" -> 3500 to 1200
-                "wizard" -> 2800 to 600
-                else -> 3100 to 0
-            }
-            val breatheX by breath.animateFloat(
-                initialValue = 1f,
-                targetValue = if (sleeping) 1.07f else 1f,
-                animationSpec = infiniteRepeatable(
-                    tween(breathDurMs, delayMillis = breathDelayMs, easing = LinearEasing),
-                    RepeatMode.Reverse,
-                ),
-                label = "bx-${actor.name}",
-            )
-            val breatheY by breath.animateFloat(
-                initialValue = 1f,
-                targetValue = if (sleeping) 0.91f else 1f,
-                animationSpec = infiniteRepeatable(
-                    tween(breathDurMs, delayMillis = breathDelayMs, easing = LinearEasing),
-                    RepeatMode.Reverse,
-                ),
-                label = "by-${actor.name}",
-            )
 
             Canvas(Modifier.fillMaxSize()) {
                 val groundY = size.height
@@ -241,9 +230,22 @@ fun ClawdPileOverlay(
                         )
                     }
 
+                    // 果冻呼吸（仅睡姿且开启动效时在绘制阶段按时钟计算，零常驻 InfiniteTransition）
+                    val (breatheX, breatheY) = if (sleeping && motionEnabled) {
+                        val (durMs, delayMs) = when (actor.name) {
+                            "shades" -> 3500L to 1200L
+                            "wizard" -> 2800L to 600L
+                            else -> 3100L to 0L
+                        }
+                        val phase = ((animNow + delayMs) % (durMs * 2L)).toDouble() / durMs.toDouble()
+                        val tri = if (phase <= 1.0) phase else 2.0 - phase
+                        val eased = (0.5 - 0.5 * cos(tri * PI)).toFloat()
+                        lerp(1f, 1.07f, eased) to lerp(1f, 0.91f, eased)
+                    } else 1f to 1f
+
                     // 戳跳 HOP（460ms）与落地 squash（320ms）：原版 Web Animations 关键帧
-                    val (hopDy, hopSx, hopSy) = hopTransform(actor, animNow)
-                    val (sqSx, sqSy) = squashTransform(actor, animNow)
+                    val (hopDy, hopSx, hopSy) = if (motionEnabled) hopTransform(actor, animNow) else Triple(0f, 1f, 1f)
+                    val (sqSx, sqSy) = if (motionEnabled) squashTransform(actor, animNow) else 1f to 1f
 
                     // 原版 transform-origin: 8*PX 100% —— 绕"脚底、身体中心"做果冻缩放
                     val pivotX = (visualX + 8f * data.px) * density
@@ -268,7 +270,7 @@ fun ClawdPileOverlay(
                     // 画布顶 = 地面 - 画布高 - 抬升；腿的 top 是相对画布顶的 (TOP+13) 格。
                     if (walking) {
                         val canvasTop = groundY - (sheetHDp + lift) * density
-                        drawWalkLegs(actor, visualX, canvasTop, density, data, animNow)
+                        drawWalkLegs(actor, visualX, canvasTop, density, data, animNow, palArgb)
                     }
                 }
             }
@@ -276,8 +278,10 @@ fun ClawdPileOverlay(
         }
 
         // ===== 特效层：睡着的 Z 飘 + 巫师被戳的星星（原版 z-index:5）=====
-        Canvas(Modifier.fillMaxSize()) {
-            drawPileFx(pile, actors, animNow, bandHeightDp, density, night)
+        if (motionEnabled) {
+            Canvas(Modifier.fillMaxSize()) {
+                drawPileFx(pile, actors, animNow, bandHeightDp, density, night)
+            }
         }
 
         // ===== 触摸层：每只一个真实小 Box（画布 44x36dp 全区域），空白处穿透 =====
@@ -285,7 +289,7 @@ fun ClawdPileOverlay(
             key(actor.name) {
                 val frozen = dragInfo?.takeIf { it.name == actor.name }?.origin
                 val originDp = frozen ?: Offset(
-                    visualXOf(actor),
+                    visualXOf(actor, pile),
                     bandHeightDp - sheetHDp - pile.liftOf(actor.name),
                 )
                 Box(
@@ -297,7 +301,7 @@ fun ClawdPileOverlay(
                             )
                         }
                         .size(sheetWDp.dp, sheetHDp.dp)
-                        .pointerInput(actor.name) {
+                        .pointerInput(actor.name, touchSlopPx) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 // 按下即消费：爪子矩形就是触摸区（原版 .clawd-pile-c pointer-events:auto
@@ -306,22 +310,24 @@ fun ClawdPileOverlay(
                                 var dragging = false
                                 var grab = Offset.Zero
                                 var prevUptime = down.uptimeMillis
-                                drag(down.id) { change ->
-                                    if (!dragging && (change.position - down.position).getDistance() > 4f * density) {
+                                val dragCompleted = drag(down.id) { change ->
+                                    if (!dragging && (change.position - down.position).getDistance() > touchSlopPx) {
                                         dragging = true
                                         // 拎起瞬间取最新位置（闭包里的 actor 可能过期）
                                         val fresh = pile.snapshot().first { it.name == actor.name }
                                         val origin0 = Offset(
-                                            visualXOf(fresh),
+                                            visualXOf(fresh, pile),
                                             bandHeightDp - sheetHDp - pile.liftOf(actor.name),
                                         )
                                         grab = Offset(
                                             down.position.x / density - origin0.x,
                                             down.position.y / density - origin0.y,
                                         )
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         pile.pickUp(actor.name)
                                         heldPos = origin0
                                         dragInfo = DragInfo(actor.name, origin0)
+                                        animWake.trySend(Unit)
                                         throwVx = 0f; throwVy = 0f
                                     }
                                     if (dragging) {
@@ -342,14 +348,18 @@ fun ClawdPileOverlay(
                                     }
                                 }
                                 if (!dragging) {
-                                    pile.poke(actor.name)
+                                    if (dragCompleted) {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        pile.poke(actor.name)
+                                    }
                                 } else {
                                     val release = heldPos
                                     if (release != null) {
                                         // 松手 → 弹道飞行（落座/落地由 state 机在落地回调里判）
                                         pile.throwAt(
                                             actor.name, release.x.toDouble(), release.y.toDouble(),
-                                            throwVx.toDouble(), throwVy.toDouble(),
+                                            if (dragCompleted) throwVx.toDouble() else 0.0,
+                                            if (dragCompleted) throwVy.toDouble() else 0.0,
                                         ) { n, landX, target ->
                                             pile.drop(n, landX, target)
                                         }
@@ -368,9 +378,12 @@ fun ClawdPileOverlay(
 
 private data class DragInfo(val name: String, val origin: Offset)
 
-/** 走路中的视觉 x = base + off，否则 x（均为 dp，画布左缘） */
-private fun visualXOf(actor: ClawdPileState.Actor): Float =
-    if (actor.mode == ClawdPileState.Mode.WALK) (actor.walkBase + actor.walkOff).toFloat() else actor.x.toFloat()
+/** 走路中的视觉 x = base + off；骑在大爪头上时叠加大爪走路偏移 followDx（均为 dp，画布左缘） */
+private fun visualXOf(actor: ClawdPileState.Actor, pile: ClawdPileState): Float {
+    val base = if (actor.mode == ClawdPileState.Mode.WALK) (actor.walkBase + actor.walkOff).toFloat() else actor.x.toFloat()
+    val rideDx = if (pile.isOnBig(actor.name)) pile.followDx.toFloat() else 0f
+    return base + rideDx
+}
 
 /** dp 坐标画形态位图（画布左上角对齐 x,y） */
 private fun DrawScope.drawClawdAt(bmp: ImageBitmap, xDp: Float, yDp: Float, data: PileData) {
@@ -453,10 +466,13 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWalkLegs(
     density: Float,
     data: PileData,
     nowMs: Long,
+    palArgb: Map<String, Int>,
 ) {
     val dir = if (actor.face == 0) 1 else actor.face
     val cycle = 2.0 * data.stepMs
     val px = data.px
+    val frontLeg = palArgb["o"]?.let { Color(it) } ?: AsterPaletteLight.accent
+    val backLeg = palArgb["s"]?.let { Color(it) } ?: Color(0xFFBF684C)
     for ((i, legX) in data.legX.withIndex()) {
         // 相位用绝对时钟（原版 Web Animations 从开始走路那一刻起算；
         // 绝对时钟的差异只是两对腿的起始相位，视觉上等价）
@@ -474,7 +490,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWalkLegs(
         val w = px * density
         val h = 2 * px * density * scaleY
         drawRect(
-            color = if (i % 2 == 1) Color(0xFFBF684C) else Color(0xFFD97757),
+            color = if (i % 2 == 1) backLeg else frontLeg,
             topLeft = Offset(cx, topY),
             size = Size(w, h),
         )
@@ -498,9 +514,9 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPileFx(
     if (!pile.isLaid) return
     val sheetHDp = pile.data.h * pile.data.px
     val px = pile.data.px
-    val ink = if (night) Color(0xFFBDB7AE) else Color(0xFF6B6560)
+    val ink = if (night) AsterPaletteDark.mutedInk else AsterPaletteLight.mutedInk
     val starY = Color(0xFFFFF3C4)
-    val starW = Color(0xFFFFFFFF)
+    val starW = AsterIvoryThumb
 
     // ── Z 飘：5s 一轮，从「睡着的、没人驮的」里随机一只（原版 puffZ）──
     val zCycle = 5000L

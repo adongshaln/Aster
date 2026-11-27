@@ -27,14 +27,21 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.ForegroundEffect
+import com.adong.adchat.ui.theme.AsterPaletteDark
+import kotlinx.coroutines.channels.Channel
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -66,10 +73,12 @@ fun ClawdBigOverlay(
     rig: RigData,
     modifier: Modifier = Modifier,
     night: Boolean = false,
+    motionEnabled: Boolean = true,
 ) {
-    val palArgb = remember(night) {
+    val nightInkArgb = remember { AsterPaletteDark.ink.copy(alpha = 0.85f).toArgb() }
+    val palArgb = remember(night, nightInkArgb) {
         rig.pal.mapValues { (ch, v) ->
-            if (night && (ch == "e" || ch == "k")) NIGHT_INK else ClawdLoader.colorArgb(v)
+            if (night && (ch == "e" || ch == "k")) nightInkArgb else ClawdLoader.colorArgb(v)
         }
     }
     // 彩棒随机色（原版 clawdRigPickStickColors）：每次进入 glowstick 系列剪辑换一组
@@ -92,19 +101,27 @@ fun ClawdBigOverlay(
         Pair(rig.boxX + o.first + 0.5 - win.x0, rig.boxY + o.second + 2.5 - win.y0)
     }
 
+    val density = LocalDensity.current
+    val d = density.density
+    val cellDp = rig.px
+    val haptics = LocalHapticFeedback.current
+    val touchSlopPx = LocalViewConfiguration.current.touchSlop
+    val dragThresholdDp = (touchSlopPx / d).toDouble().coerceAtLeast(5.0)
+    runtime.dragThresholdDp = dragThresholdDp
+
     var version by remember { mutableIntStateOf(0) }
+    val frameWake = remember(runtime) { Channel<Unit>(Channel.CONFLATED) }
     DisposableEffect(runtime) {
-        runtime.onChanged = { version++ }
+        runtime.onChanged = {
+            version++
+            frameWake.trySend(Unit)
+        }
         runtime.start()
         onDispose {
             runtime.onChanged = null
             runtime.stop()
         }
     }
-
-    val density = LocalDensity.current
-    val d = density.density
-    val cellDp = rig.px
 
     var session by remember { mutableStateOf(ClipSession()) }
     var frame by remember { mutableStateOf(BigFrame.IDLE) }
@@ -116,7 +133,11 @@ fun ClawdBigOverlay(
     val phys = remember(version) { runtime.visualAt(android.os.SystemClock.elapsedRealtime()) }
     // ghost 活跃时使绘制失效；帧值只在 Canvas 内观察，不重组整个组件。
     var ghostTick by remember { mutableIntStateOf(0) }
-    ForegroundEffect(ghosts.isNotEmpty()) {
+    ForegroundEffect(ghosts.isNotEmpty(), motionEnabled) {
+        if (!motionEnabled) {
+            if (ghosts.isNotEmpty()) ghosts = emptyList()
+            return@ForegroundEffect
+        }
         while (ghosts.isNotEmpty()) {
             withFrameNanos {
                 val nowMs = android.os.SystemClock.elapsedRealtime()
@@ -126,8 +147,17 @@ fun ClawdBigOverlay(
         }
     }
 
-    ForegroundEffect(runtime, rig, night, palWithSticks) {
+    ForegroundEffect(runtime, rig, night, palWithSticks, motionEnabled) {
         var frameT = 0L
+        // Draw initial frame immediately on mount/theme change.
+        val initNow = android.os.SystemClock.elapsedRealtime()
+        val initVisual = runtime.visualAt(initNow)
+        session = ClipSession(initVisual.seq, initVisual.clipId, initVisual.mirror, initVisual.startMs, initVisual.rate)
+        frame = if (!motionEnabled && initVisual.clipId == null) {
+            staticRestFrame(rig, palWithSticks, bitmapCache, win, symPivot)
+        } else {
+            computeFrame(rig, palWithSticks, bitmapCache, win, symPivot, session, initVisual, initNow)
+        }
         while (true) {
             val checkNow = android.os.SystemClock.elapsedRealtime()
             val checkVisual = runtime.visualAt(checkNow)
@@ -135,7 +165,14 @@ fun ClawdBigOverlay(
                 checkVisual.rhythmDy == 0.0 &&
                 checkVisual.rhythmDx == 0.0 &&
                 ghosts.isEmpty()
-            if (isPureIdle) {
+            if (!motionEnabled) {
+                if (isPureIdle) {
+                    frame = staticRestFrame(rig, palWithSticks, bitmapCache, win, symPivot)
+                    frameWake.receive()
+                } else {
+                    withFrameNanos { }
+                }
+            } else if (isPureIdle) {
                 // Rest state: claws move by only 1 cell (3dp) over 1400ms and eyes blink every 4.4s.
                 // Sampling at ~24fps (42ms) during rest instead of 120fps cuts idle GPU/CPU wakeups by 80%
                 // while switching back to full 120Hz VSync immediately when any clip, typing, or drag starts.
@@ -146,23 +183,25 @@ fun ClawdBigOverlay(
                 withFrameNanos { }
             }
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs == frameT) continue
+            if (nowMs == frameT && motionEnabled) continue
             frameT = nowMs
             val v = runtime.visualAt(nowMs)
             var s = session
             if (s.seq != v.seq || s.clipId != v.clipId) {
                 // 换剪辑：上一帧还在的道具层甩出去（原版 clawdRigDropProps 的 drop 动画）
-                val props = frame.parts.filter { it.part == "propA" || it.part == "propB" }
-                if (props.isNotEmpty()) {
-                    ghosts = ghosts + props.map { p ->
-                        Ghost(
-                            part = p, bornAt = nowMs,
-                            dir = if (s.mirror) -1 else 1,
-                            id = ghostSpawn.incrementAndGet(),
-                        )
+                if (motionEnabled) {
+                    val props = frame.parts.filter { it.part == "propA" || it.part == "propB" }
+                    if (props.isNotEmpty()) {
+                        ghosts = ghosts + props.map { p ->
+                            Ghost(
+                                part = p, bornAt = nowMs,
+                                dir = if (s.mirror) -1 else 1,
+                                id = ghostSpawn.incrementAndGet(),
+                            )
+                        }
                     }
+                    ghosts = ghosts.filter { nowMs - it.bornAt < GHOST_MS }
                 }
-                ghosts = ghosts.filter { nowMs - it.bornAt < GHOST_MS }
                 s = ClipSession(seq = v.seq, clipId = v.clipId, mirror = v.mirror, startMs = v.startMs, rate = v.rate)
                 session = s
                 // 彩棒换色（原版：每次播 glowstick 系列重新掷）
@@ -179,34 +218,59 @@ fun ClawdBigOverlay(
                 s = ClipSession(s.seq, s.clipId, s.mirror, nowMs - (elapsed / s.rate * v.rate).toLong(), v.rate)
                 session = s
             }
-            frame = computeFrame(rig, palWithSticks, bitmapCache, win, symPivot, s, v, nowMs)
+            frame = if (!motionEnabled && s.clipId == null) {
+                staticRestFrame(rig, palWithSticks, bitmapCache, win, symPivot)
+            } else {
+                computeFrame(rig, palWithSticks, bitmapCache, win, symPivot, s, v, nowMs)
+            }
         }
     }
 
     Box(modifier) {
-        // ── 触摸层：与大爪同位置的 42×34 小盒（原版按钮命中区），空白处穿透 ──
+        // ── 触摸层：与大爪同位置的 42×34 小盒（原版按钮命中区），拖拽期间冻结锚点防止坐标抖动 ──
         // 底边贴带底（= 小爪脚线 = 地面）：原版按钮 inset:auto auto calc(100% - 5px)。
         var nodePosInWindow by remember { mutableStateOf(Offset.Zero) }
+        var dragAnchorOffset by remember { mutableStateOf<Offset?>(null) }
+        val touchOffset = dragAnchorOffset ?: Offset(phys.dx.toFloat(), phys.dy.toFloat())
         Box(
             Modifier
                 .align(Alignment.BottomEnd)
-                .offset { IntOffset((phys.dx * d).roundToInt(), (phys.dy * d).roundToInt()) }
+                .offset { IntOffset((touchOffset.x * d).roundToInt(), (touchOffset.y * d).roundToInt()) }
                 .size(42.dp, 34.dp)
-                .onGloballyPositioned { nodePosInWindow = it.positionInWindow() }
-                .pointerInput(runtime) {
+                .onGloballyPositioned {
+                    if (dragAnchorOffset == null) nodePosInWindow = it.positionInWindow()
+                }
+                .pointerInput(runtime, d, dragThresholdDp) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         down.consume()
-                        val sx = (nodePosInWindow.x + down.position.x) / d
-                        val sy = (nodePosInWindow.y + down.position.y) / d
-                        runtime.a2Down(sx, sy, down.id.value)
-                        drag(down.id) { change ->
-                            val cx = (nodePosInWindow.x + change.position.x) / d
-                            val cy = (nodePosInWindow.y + change.position.y) / d
-                            runtime.a2Move(cx, cy, change.id.value)
-                            change.consume()
+                        val startWindowPos = nodePosInWindow
+                        val latest = runtime.visualAt(android.os.SystemClock.elapsedRealtime())
+                        dragAnchorOffset = Offset(latest.dx.toFloat(), latest.dy.toFloat())
+                        val sx = (startWindowPos.x + down.position.x) / d
+                        val sy = (startWindowPos.y + down.position.y) / d
+                        var crossedDrag = false
+                        try {
+                            runtime.a2Down(sx, sy, down.id.value)
+                            val completed = drag(down.id) { change ->
+                                val cx = (startWindowPos.x + change.position.x) / d
+                                val cy = (startWindowPos.y + change.position.y) / d
+                                if (!crossedDrag && abs(cx - sx) + abs(cy - sy) > dragThresholdDp) {
+                                    crossedDrag = true
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                }
+                                runtime.a2Move(cx, cy, change.id.value)
+                                change.consume()
+                            }
+                            if (completed) {
+                                if (!crossedDrag) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                runtime.a2Up(down.id.value)
+                            } else {
+                                runtime.a2Cancel(down.id.value)
+                            }
+                        } finally {
+                            dragAnchorOffset = null
                         }
-                        runtime.a2Up(down.id.value)
                     }
                 }
         )
@@ -275,7 +339,6 @@ fun ClawdBigOverlay(
     }
 }
 
-private const val NIGHT_INK = 0xFFC3C2B7.toInt()
 private const val GHOST_MS = 800L
 
 /** 掉道具 ghost：换剪辑瞬间留下的道具层，抛物线甩出后淡出（原版 clawdRigDropProps）。 */
@@ -462,6 +525,25 @@ private fun applyRhythm(
 }
 
 private val UPPER_PARTS = listOf("body", "eyes", "clawL", "clawR", "sym")
+
+/** 减动效模式下的静止待机帧：睁眼 + 双钳自然停放，零轮询唤醒。 */
+private fun staticRestFrame(
+    rig: RigData,
+    pal: Map<String, Int>,
+    cache: HashMap<PartKey, ImageBitmap>,
+    win: RigWindow,
+    symPivot: Pair<Double, Double>,
+): BigFrame {
+    val out = ArrayList<Pair<Int, BigFrame.Part>>()
+    for (part in rig.parts) {
+        val rest = rig.restF[part] ?: continue
+        val f = if (part == "eyes") "open" else rest
+        makePart(rig, pal, cache, win, symPivot, part, f, win.x0.toDouble(), win.y0.toDouble(),
+            mirror = false, sc = 1f, r = 0f, a = 1f, z = rig.restZ.getValue(part))
+            ?.let { out.add(it) }
+    }
+    return BigFrame(out.sortedBy { it.first }.map { it.second }, 1f, 1f, 0f, 0f, 0f, false)
+}
 
 /** 待机帧：rest 姿势 + 眨眼（clr-blink 4400ms）+ 双钳呼吸（clr-breathe-claw 3200ms 平滑）。 */
 private fun restFrame(

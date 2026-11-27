@@ -893,10 +893,11 @@ class IslandService : Service(), IslandView.Callbacks {
         islandView?.refreshDisplayConfiguration(newConfig)
         updateOverlayVisibility()
         if (previous != null && previous.orientation != newConfig.orientation) return
+        // Palette/night changes are already applied smoothly in-place by refreshDisplayConfiguration;
+        // only recreate the window when density, font scale, or locale actually changes.
         if (previous == null || (previous.densityDpi == newConfig.densityDpi &&
                 previous.fontScale == newConfig.fontScale && previous.locales == newConfig.locales &&
-                previous.orientation == newConfig.orientation &&
-                IslandPalette.isNight(previous) == IslandPalette.isNight(newConfig))) return
+                previous.orientation == newConfig.orientation)) return
         recreateView()
         updateOverlayVisibility()
     }

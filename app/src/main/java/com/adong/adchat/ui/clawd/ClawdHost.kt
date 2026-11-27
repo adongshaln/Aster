@@ -12,6 +12,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalContext
@@ -21,7 +22,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.adong.adchat.ui.ForegroundEffect
+import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.LocalThemeDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -54,6 +55,8 @@ fun ClawdHost(
 ) {
     val context = LocalContext.current
     val night = LocalThemeDark.current
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val motionEnabledState = rememberUpdatedState(motionEnabled)
     val density = LocalDensity.current.density
 
     val bundle by produceState(ClawdBundleCache.cached, context.applicationContext) {
@@ -70,6 +73,7 @@ fun ClawdHost(
             data = data.pile,
             store = ClawdPilePositionStore(context),
             scope = scope,
+            isReducedMotion = { !motionEnabledState.value },
         )
     }
     val runtime = remember(data, pile, scope) {
@@ -77,6 +81,7 @@ fun ClawdHost(
             rig = data.rig,
             pile = pile,
             scope = scope,
+            isReducedMotion = { !motionEnabledState.value },
         )
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -123,14 +128,6 @@ fun ClawdHost(
         )
     }
 
-    // 大爪位置变化同步给 pile（它要知道障碍在哪；大爪在输入框上才算障碍）
-    ForegroundEffect(runtime) {
-        while (true) {
-            kotlinx.coroutines.delay(100)
-            pile.setBigGrounded(runtime.isBigGrounded(), runtime.bigLeftInBand(), walking = runtime.isWalking())
-        }
-    }
-
     // 输入联动
     LaunchedEffect(inputText) { runtime.onInputText(inputText) }
     LaunchedEffect(inputFocused) { runtime.onInputFocus(inputFocused) }
@@ -155,6 +152,7 @@ fun ClawdHost(
             ClawdPileOverlay(
                 pile = pile,
                 night = night,
+                motionEnabled = motionEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
             // 大爪：叠加在同画布，自身位置由 runtime.x/fy 驱动；默认钉在右侧内边
@@ -162,6 +160,7 @@ fun ClawdHost(
                 runtime = runtime,
                 rig = data.rig,
                 night = night,
+                motionEnabled = motionEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }

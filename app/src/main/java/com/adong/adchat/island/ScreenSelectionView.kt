@@ -69,6 +69,7 @@ internal class ScreenSelectionView(
     private var geometryReady = false
     private var gulped = true
     private var detectedBezelRadiusPx = 0f
+    private var detectedCutoutCenterYPx = 0f
     private var animationClock: TimeAnimator? = null
     private var transitionEnd: (() -> Unit)? = null
     private val inkSpring = IslandJellySpring(1f, 0.3f, 0.46f)
@@ -104,11 +105,12 @@ internal class ScreenSelectionView(
         hint = TextView(context).apply {
             text = "拖动框选要提问的区域"
             textSize = 14f
-            typeface = IslandTypefaces.regular
+            typeface = IslandTypefaces.uiMedium
             gravity = Gravity.CENTER
             setTextColor(palette.ink)
             setPadding(dp(18), dp(10), dp(18), dp(10))
             background = paperPill(24f)
+            elevation = dpF(8f)
             alpha = 0f
             scaleX = IslandJellyBody.CONTENT_REST_SCALE
             scaleY = IslandJellyBody.CONTENT_REST_SCALE
@@ -125,6 +127,7 @@ internal class ScreenSelectionView(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), dp(8), dp(8), dp(8))
             background = paperPill(28f)
+            elevation = dpF(8f)
             alpha = 0f
             scaleX = IslandJellyBody.CONTENT_REST_SCALE
             scaleY = IslandJellyBody.CONTENT_REST_SCALE
@@ -132,12 +135,13 @@ internal class ScreenSelectionView(
         fun button(label: String, primary: Boolean = false, action: () -> Unit) = TextView(context).apply {
             text = label
             textSize = 14f
-            typeface = IslandTypefaces.regular
+            typeface = IslandTypefaces.uiMedium
             gravity = Gravity.CENTER
-            setTextColor(if (primary) palette.onClay else palette.ink)
+            setTextColor(if (primary) palette.onInk else palette.ink)
             background = GradientDrawable().apply {
-                cornerRadius = dpF(22f)
-                setColor(if (primary) palette.clay else palette.well)
+                cornerRadius = dpF(24f)
+                setColor(if (primary) palette.ink else palette.well)
+                if (!primary) setStroke(max(1, dp(1)), palette.edge)
             }
             setOnClickListener {
                 if (!submitted && interactive) {
@@ -153,8 +157,13 @@ internal class ScreenSelectionView(
                     else -> return@setOnTouchListener false
                 }
                 view.animate().cancel()
+                if (!ValueAnimator.areAnimatorsEnabled()) {
+                    view.scaleX = 1f
+                    view.scaleY = 1f
+                    return@setOnTouchListener false
+                }
                 view.animate().scaleX(target).scaleY(target)
-                    .setDuration(if (ValueAnimator.areAnimatorsEnabled()) IslandSpring.BUTTON_MS else 0L)
+                    .setDuration(IslandSpring.BUTTON_MS)
                     .setInterpolator(SPRING_INTERPOLATOR)
                     .start()
                 false
@@ -177,7 +186,7 @@ internal class ScreenSelectionView(
             alpha = 0.45f
         }
         listOf(cancel, reset, confirm).forEachIndexed { index, button ->
-            actions.addView(button, LinearLayout.LayoutParams(0, dp(46), if (index == 2) 1.35f else 1f).apply {
+            actions.addView(button, LinearLayout.LayoutParams(0, dp(48), if (index == 2) 1.35f else 1f).apply {
                 if (index > 0) marginStart = dp(8)
             })
         }
@@ -204,6 +213,24 @@ internal class ScreenSelectionView(
         })
 
         setOnApplyWindowInsetsListener { _, insets ->
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val topCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    insets.displayCutout?.boundingRectTop
+                } else {
+                    insets.displayCutout?.boundingRects?.firstOrNull { it.top <= dp(12) && it.height() > 0 }
+                }
+                if (topCutout != null && topCutout.height() > 0 && topCutout.top >= 0) {
+                    val centerY = (topCutout.top + topCutout.bottom) / 2f
+                    if (abs(centerY - detectedCutoutCenterYPx) > 0.5f) {
+                        detectedCutoutCenterYPx = centerY
+                        (lensCore.layoutParams as LayoutParams).also {
+                            it.topMargin = (centerY - dpF(IslandInkRing.CORE_RADIUS_DP)).roundToInt()
+                            lensCore.layoutParams = it
+                        }
+                        if (width > 0 && height > 0) configureSheetGeometry(width, height)
+                    }
+                }
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
                 (hint.layoutParams as LayoutParams).also {
@@ -328,7 +355,8 @@ internal class ScreenSelectionView(
                     inkSpring.set(1f, frameTime, 0.0, 0.28f, 0.48f)
                     inkSpring.kick(GULP_KICK, frameTime)
                 }
-                morph.setInkState(inkSpring.value(frameTime), 1f, 1f)
+                val alpha = if (open) (body.progress / 0.16f).coerceIn(0f, 1f) else 1f
+                morph.setInkState(inkSpring.value(frameTime), 1f, alpha)
                 morph.render(frameTime)
                 updateContent()
                 // On close, hand off as soon as the sheet has tucked onto the camera core and the
@@ -359,8 +387,14 @@ internal class ScreenSelectionView(
         val after = transitionEnd
         transitionEnd = null
         if (!open) {
-            destroy()
+            // Hand ownership back to IslandView BEFORE detaching this overlay so the resident ring
+            // or question card composites underneath for one frame with zero black-gap flicker.
             after?.invoke()
+            if (attached && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()) {
+                postOnAnimation { destroy() }
+            } else {
+                destroy()
+            }
         } else {
             after?.invoke()
         }
@@ -387,9 +421,10 @@ internal class ScreenSelectionView(
         // Hug the exact physical display boundary (0, 0, w, h) and hardware rounded-corner radius
         // so 100% of the screen can be selected while the inward-stroked ink border frames the bezel.
         val bezelRadius = if (detectedBezelRadiusPx > 0f) detectedBezelRadiusPx else dpF(DEFAULT_BEZEL_RADIUS_DP)
+        val cutoutCenterY = if (detectedCutoutCenterYPx > 0f) detectedCutoutCenterYPx else dpF(CUTOUT_CENTER_Y_DP)
         morph.body.configure(
             centerX = w / 2f,
-            centerY = dpF(CUTOUT_CENTER_Y_DP),
+            centerY = cutoutCenterY,
             coreRadius = dpF(IslandInkRing.CORE_RADIUS_DP),
             expandedLeft = 0f,
             expandedTop = 0f,
@@ -409,7 +444,7 @@ internal class ScreenSelectionView(
         val now = nowSeconds()
         if (!wasReady) {
             morph.body.snap(false, now)
-            morph.setInkState(1f, 1f, 1f)
+            morph.setInkState(1f, 1f, if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f)
             morph.render(now)
             geometryReady = true
             if (attached && !dismissing && !interactive) {
@@ -456,7 +491,7 @@ internal class ScreenSelectionView(
         private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
         private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             textAlign = Paint.Align.CENTER
-            typeface = IslandTypefaces.regular
+            typeface = IslandTypefaces.uiMedium
             textSize = android.util.TypedValue.applyDimension(
                 android.util.TypedValue.COMPLEX_UNIT_SP, 12f, resources.displayMetrics
             )
@@ -475,6 +510,7 @@ internal class ScreenSelectionView(
         private var selectionAnimator: ValueAnimator? = null
         private var presenceAnimator: ValueAnimator? = null
         private var chromeAnimator: ValueAnimator? = null
+        private var readyPulseAnimator: ValueAnimator? = null
 
         var sheetReveal = 0f
             set(value) {
@@ -501,6 +537,8 @@ internal class ScreenSelectionView(
             selectionAnimator?.cancel()
             presenceAnimator?.cancel()
             chromeAnimator?.cancel()
+            readyPulseAnimator?.cancel()
+            readyPulseAnimator = null
         }
 
         fun onSheetDismissing() {
@@ -817,8 +855,12 @@ internal class ScreenSelectionView(
         }
 
         private fun triggerReadyPulse() {
-            if (!ValueAnimator.areAnimatorsEnabled()) return
-            ValueAnimator.ofFloat(0f, 1f, 0f).apply {
+            readyPulseAnimator?.cancel()
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                pulseProgress = 0f
+                return
+            }
+            readyPulseAnimator = ValueAnimator.ofFloat(0f, 1f, 0f).apply {
                 duration = 240L
                 addUpdateListener {
                     pulseProgress = it.animatedValue as Float

@@ -286,7 +286,7 @@ class IslandViewTest {
         assertEquals(IslandPalette.Dark.ink, view.outputColor)
         val darkActions = view.actionTextColors
         assertEquals(4, darkActions.size)
-        assertEquals(IslandPalette.Dark.onClay, darkActions.first())
+        assertEquals(IslandPalette.Dark.onInk, darkActions.first())
         assertTrue(darkActions.drop(1).all { it == IslandPalette.Dark.ink })
 
         view.setNightMode(false)
@@ -296,7 +296,7 @@ class IslandViewTest {
         assertEquals(IslandPalette.Light.ink, view.cardTitleColor)
         assertEquals(IslandPalette.Light.muted, view.cardSummaryColor)
         assertEquals(IslandPalette.Light.ink, view.outputColor)
-        assertEquals(IslandPalette.Light.onClay, view.actionTextColors.first())
+        assertEquals(IslandPalette.Light.onInk, view.actionTextColors.first())
         assertTrue(view.actionTextColors.drop(1).all { it == IslandPalette.Light.ink })
     }
 

@@ -22,6 +22,7 @@ class ClawdPileState(
     private val store: PositionStore,
     private val scope: CoroutineScope,
     private val random: Random = Random.Default,
+    private val isReducedMotion: () -> Boolean = { false },
 ) {
     /** 位置持久化：状态机不知道 Android，存取由外部注入 */
     interface PositionStore {
@@ -100,9 +101,15 @@ class ClawdPileState(
 
     /** 原版 later/clear（78–79 行）：每只独立管理自己的定时器，动的时候一键清 */
     private fun later(k: Inner, ms: Long, block: () -> Unit): Job {
-        val job = scope.launch {
-            activityGate.delayWhileActive(ms)
-            block()
+        k.jobs.removeAll { !it.isActive }
+        lateinit var job: Job
+        job = scope.launch {
+            try {
+                activityGate.delayWhileActive(ms)
+                block()
+            } finally {
+                k.jobs.remove(job)
+            }
         }
         k.jobs.add(job)
         return job
@@ -333,6 +340,13 @@ class ClawdPileState(
 
     private fun stroll(k: Inner) {
         clear(k)
+        if (isReducedMotion()) {
+            k.mode = Mode.SIT
+            k.eyes = PileEyes.OPEN
+            changed()
+            later(k, rnd(4000, 7000).toLong()) { doze(k) }
+            return
+        }
         if (carriers(k).isNotEmpty()) {
             k.mode = Mode.SIT
             k.eyes = PileEyes.OPEN
@@ -561,12 +575,12 @@ class ClawdPileState(
         changed()
         later(k, 1000) {
             if (k.mode == Mode.HELD) return@later
-            if (wasWalking) {
+            if (w != null) {
                 // 走到一半被戳：看你一眼，1s 后继续走（原版 300-302 行）
                 k.face = dir
                 changed()
                 later(k, 300) {
-                    if (k.mode == Mode.WALK && w != null) steps(k, w.target, w.onArrive ?: {})
+                    if (k.mode == Mode.WALK) steps(k, w.target, w.onArrive ?: {})
                 }
                 return@later
             }
@@ -906,6 +920,9 @@ class ClawdPileState(
 
     /** 间接或直接坐在大 Clawd 头上（on 链里含 'big'）。 */
     private fun onBig(k: Inner): Boolean = k.on.any { it == "big" || onBig(actors.getValue(it)) }
+
+    /** 渲染层读取：这只小爪是否正骑在大 Clawd 头上（需要跟随大爪走路偏移 followDx）。 */
+    fun isOnBig(name: String): Boolean = actors[name]?.let { onBig(it) } == true
 
     /** 大 Clawd 掉下来时，哪些小爪头上能坐：屏幕中心 x、身宽、坐上去离地多高（dp）。 */
     fun seats(): List<ClawdBigRuntime.SeatInfo> {
