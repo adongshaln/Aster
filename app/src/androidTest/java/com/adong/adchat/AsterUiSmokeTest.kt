@@ -26,13 +26,14 @@ class AsterUiSmokeTest {
         lateinit var vm: MainViewModel
         rule.runOnIdle {
             vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
+            vm.skipUserNamePrompt()
             vm.newConversation()
             vm.selectChatModel(vm.chatProfile.id, "gpt-5.6")
         }
-        rule.onNodeWithText("理清思路").assertIsDisplayed()
+        rule.onNodeWithText("一起想想").assertIsDisplayed()
         screenshot("01-chat-home")
         val compactHeight = rule.onNodeWithTag("chat-composer").fetchSemanticsNode().boundsInRoot.height
-        rule.onNodeWithText("理清思路").performClick()
+        rule.onNodeWithText("一起想想").performClick()
         rule.onNodeWithTag("chat-input").assertIsFocused()
         rule.waitUntil(10_000) { imeVisible() }
         rule.runOnIdle {

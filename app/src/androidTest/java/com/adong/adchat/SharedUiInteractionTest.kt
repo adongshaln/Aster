@@ -318,9 +318,15 @@ class SharedUiInteractionTest {
             awaitSelection()
             rule.onNodeWithTag(tag).performScrollTo().assertIsOn()
             rule.onNodeWithText("停用", substring = false).performScrollTo().performClick()
-            rule.waitUntil(10_000) { runtime.selected("native-discussion").isEmpty() }
+            rule.waitUntil(10_000) {
+                runtime.selected("native-discussion").isEmpty() && runtime.selection("native-discussion").isEmpty()
+            }
+            rule.onNodeWithTag(tag).performScrollTo().assertIsOff().assertIsNotEnabled()
+            rule.onNodeWithText("启用", substring = false).performScrollTo().performClick()
             awaitSelection()
-            rule.onNodeWithTag(tag).assertIsOn().performScrollTo().performClick()
+            rule.onNodeWithTag(tag).performScrollTo().assertIsOff().performClick()
+            rule.waitUntil(10_000) { runtime.selected("native-discussion").isNotEmpty() }
+            rule.onNodeWithTag(tag).assertIsOn().performClick()
             rule.waitUntil(10_000) { runtime.selection("native-discussion").isEmpty() }
             rule.onNodeWithTag(tag).assertIsOff()
         } finally {
@@ -628,8 +634,8 @@ class SharedUiInteractionTest {
         rule.runOnIdle { redesigned = true }
         rule.onNodeWithText("对话记录").assertIsDisplayed()
         screenshot("drawer-after")
-        rule.onNodeWithText("故事").performClick()
-        rule.runOnIdle { assertEquals(AppPage.Story, destination) }
+        rule.onNodeWithText("剧情").performClick()
+        rule.runOnIdle { assertEquals(AppPage.Rp, destination) }
         rule.onNode(hasSetTextAction()).performTextReplacement("林间")
         rule.onNodeWithText("晨间笔记").assertDoesNotExist()
         rule.onNodeWithText("林间回声 · 第一幕").performClick()
