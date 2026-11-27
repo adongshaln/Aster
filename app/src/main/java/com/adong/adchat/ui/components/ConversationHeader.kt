@@ -42,13 +42,13 @@ fun ConversationHeader(
 
         val modelInteraction = androidx.compose.runtime.remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
         Surface(
-            onClick = onModelClick,
+            onClick = rememberAsterClick(onModelClick),
             interactionSource = modelInteraction,
             color = Color.Transparent,
-            shape = RoundedCornerShape(12.dp),
+            shape = AsterShape.control,
             modifier = Modifier.weight(1f)
                 .testTag("conversation-model-selector")
-                .appleSpringPressable(pressedScale = 0.985f, interactionSource = modelInteraction)
+                .appleSpringPressable(pressedScale = 0.985f, enableHaptics = false, interactionSource = modelInteraction)
         ) {
             Column(Modifier.heightIn(min = 56.dp).padding(start = 8.dp, end = 6.dp), verticalArrangement = Arrangement.Center) {
                 Text(

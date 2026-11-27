@@ -30,36 +30,49 @@ fun ChatIllustrationServiceCard(
     modifier: Modifier = Modifier
 ) {
     var showServices by remember { mutableStateOf(false) }
-    Surface(color = Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(0.8.dp, Hairline),
+    val selectInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(0.8.dp, Hairline),
         modifier = modifier.fillMaxWidth().testTag("illustration-service-card")) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("剧情插图服务", color = Ink, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
             Text("独立选择绘图服务，画面提炼仍使用该轮对话模型。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-            Surface(onClick = { showServices = true }, color = Canvas, shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth().testTag("illustration-service-select")) {
-                Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.Dns, null, Modifier.size(20.dp), tint = Accent)
+            Surface(
+                onClick = rememberAsterClick({ showServices = true }),
+                interactionSource = selectInteraction,
+                color = Canvas,
+                shape = AsterShape.control,
+                border = BorderStroke(0.8.dp, Hairline.copy(alpha = 0.7f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("illustration-service-select")
+                    .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = selectInteraction)
+            ) {
+                Row(Modifier.heightIn(min = 52.dp).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Dns, null, Modifier.size(20.dp), tint = AccentInk)
                     Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(profile?.name ?: "选择服务", color = Ink, style = MaterialTheme.typography.bodyMedium)
                         Text(profile?.baseUrl?.takeIf { it.isNotBlank() } ?: "尚未配置地址与密钥",
                             color = MutedInk, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
-                    Text("切换", color = Accent, style = MaterialTheme.typography.labelMedium)
+                    Text("切换", color = AccentInk, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
                 }
             }
             Text("模型 · $CHAT_ILLUSTRATION_MODEL", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (profile != null) TextButton(onClick = onEdit) {
-                    Icon(Icons.Rounded.Edit, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("编辑服务")
-                }
-                TextButton(onClick = onCreate, modifier = Modifier.testTag("illustration-service-create")) {
-                    Icon(Icons.Rounded.Add, null, Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("新建专用服务")
-                }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (profile != null) AsterPillButton(
+                    text = "编辑服务",
+                    icon = Icons.Rounded.Edit,
+                    compact = true,
+                    onClick = onEdit
+                )
+                AsterPillButton(
+                    text = "新建专用服务",
+                    icon = Icons.Rounded.Add,
+                    compact = true,
+                    onClick = onCreate,
+                    modifier = Modifier.testTag("illustration-service-create")
+                )
             }
         }
     }

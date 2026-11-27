@@ -2,11 +2,11 @@ package com.adong.adchat.ui.components
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +31,8 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.adong.adchat.data.ChatImageAttachment
 import com.adong.adchat.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** A live view of the existing draft, never a second copy requiring a save step. */
 @Composable
@@ -48,27 +50,48 @@ fun ConversationDraftEditor(
     testTag: String
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
-    var entered by remember { mutableStateOf(!motionEnabled) }
-    LaunchedEffect(Unit) { entered = true }
+    val scope = rememberCoroutineScope()
+    var visible by remember { mutableStateOf(!motionEnabled) }
+    var exiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+
+    fun finishExit(after: () -> Unit) {
+        if (exiting) return
+        if (!motionEnabled) {
+            after()
+            return
+        }
+        exiting = true
+        visible = false
+        scope.launch {
+            delay(145)
+            after()
+        }
+    }
+
     val scaleX by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.92f,
-        animationSpec = if (motionEnabled) AsterSpring.releaseHorizontal() else snap(),
+        targetValue = if (visible) 1f else 0.93f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.releaseHorizontal() else tween(140, easing = AsterEase),
         label = "draft-editor-scale-x"
     )
     val scaleY by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.84f,
-        animationSpec = if (motionEnabled) AsterSpring.releaseVertical() else snap(),
+        targetValue = if (visible) 1f else 0.88f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.releaseVertical() else tween(140, easing = AsterEase),
         label = "draft-editor-scale-y"
     )
     val alpha by animateFloatAsState(
-        targetValue = if (entered) 1f else 0f,
-        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.editorial() else tween(130, easing = AsterEase),
         label = "draft-editor-alpha"
     )
 
-    Dialog(onDismissRequest = { onDismiss(value.copy(composition = null)) }, properties = DialogProperties(
-        usePlatformDefaultWidth = false, decorFitsSystemWindows = false
-    )) {
+    Dialog(
+        onDismissRequest = {
+            val retained = value.copy(composition = null)
+            finishExit { onDismiss(retained) }
+        },
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
         val focus = LocalFocusManager.current
         val requester = remember { FocusRequester() }
         LaunchedEffect(Unit) { requester.requestFocus() }
@@ -89,9 +112,15 @@ fun ConversationDraftEditor(
                 verticalAlignment = Alignment.CenterVertically) {
                 AsterIconButton(Icons.Rounded.CloseFullscreen, "收起草稿", {
                     // Dismiss with the selection before CoreTextField collapses it on blur.
-                    onDismiss(value.copy(composition = null))
+                    val retained = value.copy(composition = null)
+                    finishExit { onDismiss(retained) }
                 })
-                Text("编辑草稿", Modifier.weight(1f).padding(start = 6.dp), style = MaterialTheme.typography.titleMedium)
+                Text(
+                    "编辑草稿",
+                    Modifier.weight(1f).padding(start = 6.dp),
+                    color = Ink,
+                    style = MaterialTheme.typography.titleLarge
+                )
                 AsterPillButton(
                     text = if (loading) "停止生成" else if (configureRequired) "选择模型" else "发送",
                     primary = true,
@@ -99,14 +128,18 @@ fun ConversationDraftEditor(
                     enabled = loading || (!attachmentLoading &&
                         (value.text.isNotBlank() || attachments.isNotEmpty() || configureRequired)),
                     onClick = {
-                        if (loading) onStop() else { focus.clearFocus(); onSend() }
+                        if (loading) onStop()
+                        else {
+                            focus.clearFocus()
+                            finishExit(onSend)
+                        }
                     }
                 )
             }
             HorizontalDivider(color = Hairline)
             Surface(
                 color = Surface,
-                shape = RoundedCornerShape(24.dp),
+                shape = AsterShape.editor,
                 border = BorderStroke(1.dp, Hairline),
                 modifier = Modifier
                     .weight(1f)

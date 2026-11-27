@@ -18,8 +18,12 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
@@ -236,7 +240,11 @@ fun ConversationComposer(
         ) {
             Column {
                 // Attachments remain reachable when the keyboard is closed and are part of the shell.
-                if (attachments.isNotEmpty()) {
+                AnimatedVisibility(
+                    visible = attachments.isNotEmpty(),
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
                     ConversationAttachmentPreview(attachments, attachmentLoading, onRemoveImage)
                 }
                 Layout(
@@ -280,7 +288,7 @@ fun ConversationComposer(
                             }
                         )
                         IconButton(
-                            onClick = { focus.clearFocus(); onOptionsClick() },
+                            onClick = rememberAsterClick({ focus.clearFocus(); onOptionsClick() }, !loading && !attachmentLoading),
                             enabled = !loading && !attachmentLoading,
                             interactionSource = optionsInteraction,
                             modifier = Modifier.layoutId("options").size(48.dp)
@@ -291,6 +299,7 @@ fun ConversationComposer(
                                 Modifier.size(22.dp).appleSpringPressable(
                                     pressedScale = 0.90f,
                                     enabled = !loading && !attachmentLoading,
+                                    enableHaptics = false,
                                     interactionSource = optionsInteraction
                                 ),
                                 tint = MutedInk
@@ -367,12 +376,12 @@ fun ConversationComposer(
                         ) {
                             if (keepTools) {
                                 IconButton(
-                                    onClick = {
+                                    onClick = rememberAsterClick({
                                         val retained = fieldValue.copy(composition = null)
                                         editorOpen = true
                                         focus.clearFocus()
                                         fieldValue = retained
-                                    },
+                                    }, expanded),
                                     enabled = expanded,
                                     interactionSource = expandInteraction,
                                     modifier = Modifier.fillMaxSize()
@@ -380,7 +389,7 @@ fun ConversationComposer(
                                     Icon(
                                         Icons.Rounded.OpenInFull, "展开草稿",
                                         Modifier.size(19.dp).appleSpringPressable(
-                                            pressedScale = 0.92f, interactionSource = expandInteraction
+                                            pressedScale = 0.92f, enableHaptics = false, interactionSource = expandInteraction
                                         ),
                                         tint = MutedInk
                                     )
@@ -455,27 +464,36 @@ fun ConversationComposer(
  */
 @Composable
 fun ConversationThinkingIndicator() {
+    val motionEnabled = LocalAsterMotionEnabled.current
     val density = LocalDensity.current
-    val transition = rememberInfiniteTransition(label = "aster-thinking")
-    val float by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), repeatMode = RepeatMode.Restart),
-        label = "aster-thinking-float"
-    )
-    val sway by transition.animateFloat(
-        initialValue = -12f,
-        targetValue = 12f,
-        animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse),
-        label = "aster-thinking-sway"
-    )
-    val pulseScale by transition.animateFloat(
-        initialValue = 0.90f,
-        targetValue = 1.08f,
-        animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse),
-        label = "aster-thinking-scale"
-    )
     val liftPx = with(density) { 2.5.dp.toPx() }
+    val artworkMotion = if (motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "aster-thinking")
+        val float by transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(2400, easing = LinearEasing), repeatMode = RepeatMode.Restart),
+            label = "aster-thinking-float"
+        )
+        val sway by transition.animateFloat(
+            initialValue = -12f,
+            targetValue = 12f,
+            animationSpec = infiniteRepeatable(tween(1800, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse),
+            label = "aster-thinking-sway"
+        )
+        val pulseScale by transition.animateFloat(
+            initialValue = 0.90f,
+            targetValue = 1.08f,
+            animationSpec = infiniteRepeatable(tween(1100, easing = FastOutSlowInEasing), repeatMode = RepeatMode.Reverse),
+            label = "aster-thinking-scale"
+        )
+        Modifier.graphicsLayer {
+            translationY = -liftPx * sin(PI * float).toFloat()
+            rotationZ = sway
+            scaleX = pulseScale
+            scaleY = pulseScale
+        }
+    } else Modifier
 
     Row(
         Modifier
@@ -484,16 +502,7 @@ fun ConversationThinkingIndicator() {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.size(26.dp), contentAlignment = Alignment.Center) {
-            AsterArtwork(
-                Modifier
-                    .size(22.dp)
-                    .graphicsLayer {
-                        translationY = -liftPx * sin(PI * float).toFloat()
-                        rotationZ = sway
-                        scaleX = pulseScale
-                        scaleY = pulseScale
-                    }
-            )
+            AsterArtwork(Modifier.size(22.dp).then(artworkMotion))
         }
         Spacer(Modifier.width(8.dp))
         Text(
@@ -519,6 +528,7 @@ fun ConversationReasoningPanel(
     bodyStarted: Boolean = false
 ) {
     if (reasoning.isBlank()) return
+    val motionEnabled = LocalAsterMotionEnabled.current
     val thinkingLive = streaming && !bodyStarted
     var expanded by remember { mutableStateOf(thinkingLive) }
     var wasLive by remember { mutableStateOf(false) }
@@ -530,27 +540,29 @@ fun ConversationReasoningPanel(
 
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = AsterSpring.jelly(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.jelly() },
         label = "ReasoningChevronJelly"
     )
     val interactionSource = remember { MutableInteractionSource() }
+    val guideColor = Hairline
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .padding(bottom = 8.dp)
     ) {
-        // 极简无框触发行（对齐 Claude App 原生 "Thought for X seconds ›"）
+        // 极简无框触发行（对齐 Claude App 原生 "Thought for X seconds ›"），保证 48dp 可触达高度
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .heightIn(min = 44.dp)
+                .clip(AsterShape.icon)
                 .clickable(
                     interactionSource = interactionSource,
                     indication = null,
-                    onClick = { expanded = !expanded }
+                    onClick = rememberAsterClick({ expanded = !expanded })
                 )
-                .appleSpringPressable(pressedScale = 0.94f)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = interactionSource)
+                .padding(vertical = 8.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -568,38 +580,44 @@ fun ConversationReasoningPanel(
                 contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
                 modifier = Modifier
                     .size(16.dp)
-                    .graphicsLayer { rotationZ = chevronRotation },
+                    .graphicsLayer { rotationZ = if (motionEnabled) chevronRotation else if (expanded) 90f else 0f },
                 tint = MutedInk.copy(alpha = 0.72f)
             )
         }
 
-        // 粘滞阻尼展开正文：仅保留左侧 1.5dp 极细竖线，彻底告别笨重卡片感
+        // 粘滞阻尼展开正文：用 drawBehind 绘制左侧 1.5dp 极细导引线，避免 IntrinsicSize.Min 二次测量开销
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(animationSpec = AsterSpring.editorial()) +
-                expandVertically(
-                    expandFrom = Alignment.Top,
-                    animationSpec = AsterSpring.spatial()
-                ),
-            exit = fadeOut(animationSpec = tween(120)) +
-                shrinkVertically(
-                    shrinkTowards = Alignment.Top,
-                    animationSpec = AsterSpring.spatial()
-                )
+            enter = if (motionEnabled) {
+                fadeIn(animationSpec = AsterSpring.editorial()) +
+                    expandVertically(
+                        expandFrom = Alignment.Top,
+                        animationSpec = AsterSpring.spatial()
+                    )
+            } else EnterTransition.None,
+            exit = if (motionEnabled) {
+                fadeOut(animationSpec = AsterSpring.snappy()) +
+                    shrinkVertically(
+                        shrinkTowards = Alignment.Top,
+                        animationSpec = AsterSpring.spatial()
+                    )
+            } else ExitTransition.None
         ) {
-            Row(
+            Box(
                 modifier = Modifier
-                    .padding(top = 6.dp, start = 4.dp, bottom = 4.dp)
-                    .height(IntrinsicSize.Min)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, start = 4.dp, bottom = 4.dp)
+                    .drawBehind {
+                        val barW = 1.5.dp.toPx()
+                        drawRoundRect(
+                            color = guideColor,
+                            topLeft = Offset.Zero,
+                            size = Size(barW, size.height),
+                            cornerRadius = CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                    .padding(start = 13.5.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .width(1.5.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(Hairline)
-                )
-                Spacer(Modifier.width(12.dp))
                 Text(
                     text = reasoning,
                     style = MaterialTheme.typography.bodySmall,
@@ -618,14 +636,16 @@ fun ConversationMessageAction(
     onClick: () -> Unit,
     accent: Boolean = false
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
+        onClick = rememberAsterClick(onClick),
+        interactionSource = interaction,
         color = Color.Transparent,
-        contentColor = if (accent) Accent else MutedInk.copy(alpha = 0.82f),
-        shape = RoundedCornerShape(10.dp),
+        contentColor = if (accent) AccentInk else MutedInk.copy(alpha = 0.82f),
+        shape = AsterShape.icon,
         modifier = Modifier
-            .size(44.dp)
-            .appleSpringPressable(pressedScale = 0.86f)
+            .size(48.dp)
+            .appleSpringPressable(pressedScale = 0.90f, enableHaptics = false, interactionSource = interaction)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(icon, contentDescription = label, modifier = Modifier.size(18.dp))
@@ -672,27 +692,40 @@ fun ConversationAttachmentPreview(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         attachments.forEach { attachment ->
-            Box(Modifier.size(74.dp)) {
+            val removeInteraction = remember(attachment.id) { MutableInteractionSource() }
+            Box(Modifier.size(76.dp)) {
                 AsyncImage(
                     model = attachment.uri,
                     contentDescription = attachment.name,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(RoundedCornerShape(15.dp))
+                        .clip(AsterShape.content)
                 )
-                Surface(
-                    onClick = { onRemove(attachment.id) },
-                    enabled = !loading,
-                    color = Night.copy(alpha = 0.78f),
-                    contentColor = Color.White,
-                    shape = CircleShape,
+                // 48dp invisible hit area wrapping a restrained 22dp badge so thumbnails stay unobstructed.
+                Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .size(48.dp)
-                        .appleSpringPressable(pressedScale = 0.86f, enabled = !loading)
+                        .clickable(
+                            interactionSource = removeInteraction,
+                            indication = null,
+                            enabled = !loading,
+                            onClick = rememberAsterClick({ onRemove(attachment.id) }, !loading)
+                        ),
+                    contentAlignment = Alignment.TopEnd
                 ) {
-                    Icon(Icons.Rounded.Close, "移除 ${attachment.name}", Modifier.padding(15.dp).size(18.dp))
+                    Box(
+                        modifier = Modifier
+                            .padding(top = 5.dp, end = 5.dp)
+                            .size(22.dp)
+                            .appleSpringPressable(pressedScale = 0.88f, enabled = !loading, enableHaptics = false, interactionSource = removeInteraction)
+                            .clip(CircleShape)
+                            .background(Night.copy(alpha = 0.82f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(Icons.Rounded.Close, "移除 ${attachment.name}", Modifier.size(13.dp), tint = AsterIvoryThumb)
+                    }
                 }
             }
         }
@@ -740,18 +773,16 @@ fun ConversationSheetAction(
 
 @Composable
 fun ConversationReadingVeil(modifier: Modifier = Modifier) {
-    // Claude 官方 7 档非线性 Alpha 渐变（逆向规范）：28dp 羽化距离内按 y≈x^1.5 幂律采样，
-    // 消除高分屏线性渐变的色阶断层。
+    // 7-stop power-law fade starting at 0f alpha so messages dissolve smoothly with no hard seam.
     Box(
         modifier.background(
             Brush.verticalGradient(
-                0f to Canvas.copy(alpha = 0.72f),
-                0.15f to Canvas.copy(alpha = 0.76f),
-                0.30f to Canvas.copy(alpha = 0.82f),
-                0.45f to Canvas.copy(alpha = 0.88f),
-                0.60f to Canvas.copy(alpha = 0.93f),
-                0.75f to Canvas.copy(alpha = 0.97f),
-                0.87f to Canvas.copy(alpha = 0.99f),
+                0f to Canvas.copy(alpha = 0f),
+                0.18f to Canvas.copy(alpha = 0.08f),
+                0.35f to Canvas.copy(alpha = 0.24f),
+                0.52f to Canvas.copy(alpha = 0.48f),
+                0.70f to Canvas.copy(alpha = 0.76f),
+                0.86f to Canvas.copy(alpha = 0.94f),
                 1f to Canvas
             )
         )
@@ -809,22 +840,29 @@ fun ConversationJumpToBottom(
     fadeMillisIn: Int = 140,
     fadeMillisOut: Int = 100
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val interaction = remember { MutableInteractionSource() }
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = scaleIn(
-            initialScale = 0.65f,
-            animationSpec = AsterSpring.jelly()
-        ) + slideInVertically(animationSpec = AsterSpring.spatial()) { it / 2 } +
-            fadeIn(animationSpec = tween(fadeMillisIn)),
-        exit = scaleOut(
-            targetScale = 0.72f,
-            animationSpec = AsterSpring.snappy()
-        ) + slideOutVertically(animationSpec = AsterSpring.snappy()) { it / 3 } +
-            fadeOut(animationSpec = tween(fadeMillisOut))
+        enter = if (motionEnabled) {
+            scaleIn(
+                initialScale = 0.68f,
+                animationSpec = AsterSpring.jelly()
+            ) + slideInVertically(animationSpec = AsterSpring.spatial()) { it / 2 } +
+                fadeIn(animationSpec = AsterSpring.editorial())
+        } else EnterTransition.None,
+        exit = if (motionEnabled) {
+            scaleOut(
+                targetScale = 0.74f,
+                animationSpec = AsterSpring.snappy()
+            ) + slideOutVertically(animationSpec = AsterSpring.snappy()) { it / 3 } +
+                fadeOut(animationSpec = AsterSpring.snappy())
+        } else ExitTransition.None
     ) {
         Surface(
-            onClick = onClick,
+            onClick = rememberAsterClick(onClick),
+            interactionSource = interaction,
             color = Surface,
             contentColor = Ink,
             shape = CircleShape,
@@ -832,8 +870,8 @@ fun ConversationJumpToBottom(
             tonalElevation = 0.dp,
             shadowElevation = 4.dp,
             modifier = Modifier
-                .size(44.dp)
-                .appleSpringPressable(pressedScale = 0.86f)
+                .size(48.dp)
+                .appleSpringPressable(pressedScale = 0.90f, enableHaptics = false, interactionSource = interaction)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
@@ -854,11 +892,11 @@ fun ComposerToolToggle(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
 ) {
-    Surface(color = Surface, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
+    Surface(color = Surface, shape = AsterShape.card, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.clickable(onClick = rememberAsterClick({ onCheckedChange(!checked) }))
             .heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(36.dp).clip(RoundedCornerShape(11.dp)).background(if (checked) AccentSoft else SurfaceInset), contentAlignment = Alignment.Center) {
-                Icon(icon, null, Modifier.size(19.dp), tint = if (checked) Accent else MutedInk)
+            Box(Modifier.size(36.dp).clip(AsterShape.icon).background(if (checked) AccentSoft else SurfaceInset), contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(19.dp), tint = if (checked) AccentInk else MutedInk)
             }
             Spacer(Modifier.width(11.dp))
             Column(Modifier.weight(1f)) {

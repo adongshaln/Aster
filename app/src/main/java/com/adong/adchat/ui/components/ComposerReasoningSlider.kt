@@ -175,9 +175,10 @@ fun ComposerReasoningControl(
     } else {
         rememberDshEffortTintColor(levels, levelIndex, enabled)
     }
+    val motion = LocalAsterMotionEnabled.current
     val animatedTriggerColor by animateColorAsState(
         targetValue = triggerTint,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motion) { AsterSpring.editorial() },
         label = "effort-trigger-color"
     )
     val triggerLabel = if (automatic) "自动" else choice?.label ?: "自动"
@@ -188,10 +189,24 @@ fun ComposerReasoningControl(
     val expandedChangeState = rememberUpdatedState(onExpandedChange)
     val chevronRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
-        animationSpec = AsterSpring.snappy(),
+        animationSpec = AsterSpring.motion(motion) { AsterSpring.snappy() },
         label = "effort-trigger-chevron"
     )
     BackHandler(expanded) { onExpandedChange(false) }
+
+    // Keep the popup mounted briefly during exit so closing smoothly reverses the spring entrance.
+    var popupMounted by remember { mutableStateOf(expanded && enabled) }
+    val entrance = remember { Animatable(if (expanded && enabled && !motion) 1f else 0f) }
+    LaunchedEffect(expanded, enabled, motion) {
+        val show = expanded && enabled
+        if (show) {
+            popupMounted = true
+            if (motion) entrance.animateTo(1f, AsterSpring.spatial()) else entrance.snapTo(1f)
+        } else if (popupMounted) {
+            if (motion) entrance.animateTo(0f, tween(135, easing = AsterEase)) else entrance.snapTo(0f)
+            popupMounted = false
+        }
+    }
 
     Box(modifier.onGloballyPositioned { coordinates ->
         val origin = coordinates.positionInWindow()
@@ -202,22 +217,22 @@ fun ComposerReasoningControl(
     }) {
         val triggerInteraction = remember { MutableInteractionSource() }
         Surface(
-            onClick = { onExpandedChange(!expanded) },
+            onClick = rememberAsterClick({ onExpandedChange(!expanded) }, enabled),
             enabled = enabled,
             interactionSource = triggerInteraction,
-            shape = RoundedCornerShape(8.dp),
+            shape = AsterShape.icon,
             color = if (expanded) SurfaceInset.copy(alpha = 0.85f) else SurfaceInset.copy(alpha = 0.55f),
             contentColor = animatedTriggerColor,
             modifier = Modifier
-                .heightIn(min = 34.dp)
-                .appleSpringPressable(enabled = enabled, pressedScale = 0.95f, interactionSource = triggerInteraction)
+                .heightIn(min = 38.dp)
+                .appleSpringPressable(enabled = enabled, pressedScale = 0.95f, enableHaptics = false, interactionSource = triggerInteraction)
                 .semantics {
                     contentDescription = "选择思考强度"
                     stateDescription = "$triggerLabel，${if (expanded) "已展开" else "已收起"}"
                 }
         ) {
             Row(
-                Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
@@ -237,17 +252,12 @@ fun ComposerReasoningControl(
                     contentDescription = null,
                     modifier = Modifier
                         .size(15.dp)
-                        .graphicsLayer { rotationZ = chevronRotation },
+                        .graphicsLayer { rotationZ = if (motion) chevronRotation else if (expanded) 180f else 0f },
                     tint = MutedInk.copy(alpha = 0.78f)
                 )
             }
         }
-        if (expanded && enabled) {
-            val motion = LocalAsterMotionEnabled.current
-            val entrance = remember { Animatable(if (motion) 0f else 1f) }
-            LaunchedEffect(Unit) {
-                entrance.animateTo(1f, if (motion) AsterSpring.spatial() else snap())
-            }
+        if (popupMounted) {
             Popup(
                 popupPositionProvider = position,
                 onDismissRequest = { onExpandedChange(false) },
@@ -265,19 +275,18 @@ fun ComposerReasoningControl(
                             detectTapGestures { expandedChangeState.value(false) }
                         })
                     }
-                    // Matches `.dsh-claude-popover-card.dsh-claude-effort-popover`:
-                    // 12dp radius, 1dp border-l1, compact 264..320dp width, bottom-right transform origin.
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = AsterShape.control,
                         color = Surface,
                         contentColor = Ink,
                         border = BorderStroke(1.dp, Hairline),
                         shadowElevation = 10.dp,
                         modifier = Modifier
                             .graphicsLayer {
-                                alpha = entrance.value.coerceIn(0f, 1f)
-                                scaleX = 0.97f + 0.03f * entrance.value
-                                scaleY = 0.95f + 0.05f * entrance.value
+                                val p = if (motion) entrance.value.coerceIn(0f, 1f) else 1f
+                                alpha = p
+                                scaleX = 0.96f + 0.04f * p
+                                scaleY = 0.94f + 0.06f * p
                                 transformOrigin = TransformOrigin(0.5f, 1f)
                             }
                             .testTag("reasoning-popover")
@@ -401,11 +410,11 @@ fun ComposerReasoningSlider(
     val currentAccent = Accent
     val currentInk = Ink
     val apexColor = remember(dark, currentAccent, currentInk) { lerp(currentInk, currentAccent, 0.82f) }
-    val apexFlashColor = remember(dark, currentAccent) { lerp(Color.White, currentAccent, 0.52f) }
+    val apexFlashColor = remember(dark, currentAccent) { lerp(AsterIvoryThumb, currentAccent, 0.52f) }
     val valueTint = if (automatic) MutedInk else rememberDshEffortTintColor(levels, sliderIndex, enabled)
     val animatedValueColor by animateColorAsState(
         targetValue = valueTint,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motion) { AsterSpring.editorial() },
         label = "dsh-effort-value-color"
     )
     val trackBg = Ink.copy(alpha = if (dark) 0.11f else 0.075f)
@@ -424,14 +433,18 @@ fun ComposerReasoningSlider(
         label = "dsh-apex-progress"
     )
 
-    // Continuous time clock for the top-rung dot matrix (`--dsh-claude-period-flash: 1450ms`, `--dsh-claude-period-flow: 4000ms`)
-    val infiniteTransition = rememberInfiniteTransition(label = "dsh-apex-matrix")
-    val matrixClockSec by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = if (highest && motion) 58f else 0f,
-        animationSpec = infiniteRepeatable(tween(58_000, easing = LinearEasing), RepeatMode.Restart),
-        label = "dsh-matrix-clock"
-    )
+    // Only run the infinite clock while the apex matrix is actively animating.
+    val matrixClockSec = if (highest && motion) {
+        val infiniteTransition = rememberInfiniteTransition(label = "dsh-apex-matrix")
+        val v by infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 58f,
+            animationSpec = infiniteRepeatable(tween(58_000, easing = LinearEasing), RepeatMode.Restart),
+            label = "dsh-matrix-clock"
+        )
+        v
+    } else 0f
+    val reusableTrackPath = remember { Path() }
     val frontWave = remember { Animatable(1f) }
     LaunchedEffect(highest, peakEntry, motion) {
         if (highest && motion) {
@@ -538,27 +551,33 @@ fun ComposerReasoningSlider(
             Spacer(Modifier.weight(1f))
             if (!automatic) {
                 val autoInteraction = remember { MutableInteractionSource() }
-                Text(
-                    text = "默认",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    color = MutedInk.copy(alpha = 0.85f),
+                Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .heightIn(min = 32.dp)
+                        .clip(AsterShape.icon)
                         .clickable(
                             enabled = enabled,
                             interactionSource = autoInteraction,
-                            indication = null
-                        ) {
-                            settleJob?.cancel()
-                            previousIndex = sliderIndex
-                            selection = ReasoningPolicy.DEFAULT
-                            pending = false
-                            position = (levels.lastIndex / 2).toFloat()
-                            if (resolved != ReasoningPolicy.DEFAULT) onEffortChange(ReasoningPolicy.DEFAULT)
-                        }
-                        .appleSpringPressable(pressedScale = 0.93f, interactionSource = autoInteraction)
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+                            indication = null,
+                            onClick = rememberAsterClick({
+                                settleJob?.cancel()
+                                previousIndex = sliderIndex
+                                selection = ReasoningPolicy.DEFAULT
+                                pending = false
+                                position = (levels.lastIndex / 2).toFloat()
+                                if (resolved != ReasoningPolicy.DEFAULT) onEffortChange(ReasoningPolicy.DEFAULT)
+                            }, enabled)
+                        )
+                        .appleSpringPressable(pressedScale = 0.93f, enableHaptics = false, interactionSource = autoInteraction)
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "默认",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                        color = MutedInk.copy(alpha = 0.85f)
+                    )
+                }
             }
         }
 
@@ -670,17 +689,18 @@ fun ComposerReasoningSlider(
             thumb = {
                 // `.dsh-claude-effort-knob`: width 16dp, height 30dp, border-radius 5dp, scale 1.1 on drag, apex glow
                 val knobShape = RoundedCornerShape(5.dp)
+                val baseKnob = if (dark) AsterPaletteDark.ink else AsterIvoryThumb
                 val knobBg = if (automatic) {
-                    Color.White.copy(alpha = if (dark) 0.72f else 0.88f)
+                    baseKnob.copy(alpha = if (dark) 0.78f else 0.92f)
                 } else if (highest) {
-                    lerp(Color.White, apexColor, 0.22f)
+                    lerp(baseKnob, apexColor, 0.22f)
                 } else {
-                    Color.White
+                    baseKnob
                 }
                 val knobBorder = when {
                     highest -> apexColor.copy(alpha = 0.48f)
-                    dark -> Color.Black.copy(alpha = 0.42f)
-                    else -> Color(0xFF141413).copy(alpha = 0.14f)
+                    dark -> Hairline.copy(alpha = 0.75f)
+                    else -> Ink.copy(alpha = 0.14f)
                 }
                 Box(
                     Modifier
@@ -712,7 +732,8 @@ fun ComposerReasoningSlider(
                     val trackRight = size.width + halfKnob
                     val trackWidth = trackRight - trackLeft
                     val corner = CornerRadius(8.dp.toPx(), 8.dp.toPx())
-                    val trackPath = Path().apply {
+                    val trackPath = reusableTrackPath.apply {
+                        reset()
                         addRoundRect(RoundRect(trackLeft, 0f, trackRight, size.height, corner))
                     }
 
@@ -852,14 +873,15 @@ fun ComposerReasoningSlider(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(7.dp))
+                .heightIn(min = 40.dp)
+                .clip(AsterShape.icon)
                 .clickable(
                     interactionSource = modelInteraction,
                     indication = null,
-                    onClick = onModelClick
+                    onClick = rememberAsterClick(onModelClick)
                 )
-                .appleSpringPressable(pressedScale = 0.96f, interactionSource = modelInteraction)
-                .padding(horizontal = 4.dp, vertical = 5.dp),
+                .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = modelInteraction)
+                .padding(horizontal = 4.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AsterInlineBrandGlyph(

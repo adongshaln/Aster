@@ -49,7 +49,11 @@ import com.adong.adchat.ui.theme.Canvas
 import com.adong.adchat.ui.theme.SurfaceInset
 import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.AsterEase
+import com.adong.adchat.ui.theme.claudeStreamingPulse
 import java.util.concurrent.atomic.AtomicLong
+
+private val REMOTE_IMAGE_URL_REGEX = Regex("\\.(png|jpe?g|gif|webp|svg|avif|bmp)(\\?|$)", RegexOption.IGNORE_CASE)
+private val REMOTE_MEDIA_URL_REGEX = Regex("\\.(mp3|ogg|wav|m4a|mp4|webm)(\\?|$)", RegexOption.IGNORE_CASE)
 
 internal typealias HelperHost = com.adong.adchat.data.rp.helper.HelperHost
 
@@ -71,7 +75,7 @@ internal fun OfflineArtifactPreview(
     }
     if (failedDocument == document) {
         Box(modifier, contentAlignment = Alignment.Center) {
-            Text("预览无法显示，可保存后用其他应用打开", color = MutedInk)
+            Text("预览无法显示，可保存后用其他应用打开", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
         }
     } else {
         Box(modifier) {
@@ -114,9 +118,9 @@ internal fun HtmlPreviewPlaceholder(modifier: Modifier, showProgress: Boolean = 
                 if (showProgress) AsterLoadingIndicator(size = 18.dp)
                 Text("正在加载预览…", color = MutedInk, style = MaterialTheme.typography.labelMedium)
             }
-            Spacer(Modifier.fillMaxWidth(0.84f).height(10.dp).background(SurfaceInset, RoundedCornerShape(5.dp)))
-            Spacer(Modifier.fillMaxWidth(0.66f).height(10.dp).background(SurfaceInset, RoundedCornerShape(5.dp)))
-            Spacer(Modifier.fillMaxWidth(0.74f).height(10.dp).background(SurfaceInset, RoundedCornerShape(5.dp)))
+            Spacer(Modifier.fillMaxWidth(0.84f).height(10.dp).claudeStreamingPulse().background(SurfaceInset, RoundedCornerShape(5.dp)))
+            Spacer(Modifier.fillMaxWidth(0.66f).height(10.dp).claudeStreamingPulse().background(SurfaceInset, RoundedCornerShape(5.dp)))
+            Spacer(Modifier.fillMaxWidth(0.74f).height(10.dp).claudeStreamingPulse().background(SurfaceInset, RoundedCornerShape(5.dp)))
         }
     }
 }
@@ -264,12 +268,21 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
                     // Card pages may only reach vendored assets (and https images); everything else is denied.
                     override fun shouldInterceptRequest(view: WebView?, request: WebResourceRequest?): WebResourceResponse? {
                         val url = request?.url?.toString() ?: return null
+                        if (url == MermaidPreviewDocument.ASSET_SCRIPT_URL) {
+                            return runCatching {
+                                WebResourceResponse(
+                                    "application/javascript",
+                                    "utf-8",
+                                    context.assets.open("mermaid.min.js")
+                                )
+                            }.getOrElse { TavernHelperAssets.blocked() }
+                        }
                         TavernHelperAssets.resolve(context, url)?.let { return it }
                         val accept = request.requestHeaders?.get("Accept").orEmpty()
                         if (!remoteMedia) return if (url.startsWith("data:") || url.startsWith("blob:")) null else TavernHelperAssets.blocked()
                         val image = url.startsWith("https://") && (accept.startsWith("image/") ||
-                            Regex("\\.(png|jpe?g|gif|webp|svg|avif|bmp)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(url))
-                        val media = url.startsWith("https://") && Regex("\\.(mp3|ogg|wav|m4a|mp4|webm)(\\?|$)", RegexOption.IGNORE_CASE).containsMatchIn(url)
+                            REMOTE_IMAGE_URL_REGEX.containsMatchIn(url))
+                        val media = url.startsWith("https://") && REMOTE_MEDIA_URL_REGEX.containsMatchIn(url)
                         return if (image || media || url.startsWith("data:") || url.startsWith("blob:")) null else TavernHelperAssets.blocked()
                     }
 
@@ -365,8 +378,10 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
         val currentRevision = ++revision
         view.stopLoading()
         view.settings.javaScriptEnabled = allowScripts || onHeight != null
-        if (bridgeEnabled) view.addJavascriptInterface(if (allowScripts) bridge else OfflineHeightBridge(bridge), "Aster")
-        else view.removeJavascriptInterface("Aster")
+        if (bridgeEnabled) {
+            if (allowScripts) view.addJavascriptInterface(bridge, "Aster")
+            else view.addJavascriptInterface(OfflineHeightBridge(bridge), "Aster")
+        } else view.removeJavascriptInterface("Aster")
         // Preserve the dialog's first Compose frame before starting Chromium drawing.
         view.postOnAnimation {
             view.post {

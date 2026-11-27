@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -52,73 +53,63 @@ internal fun HtmlArtifactCard(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var fullscreen by rememberSaveable { mutableStateOf(false) }
-    var pendingExport by remember { mutableStateOf<String?>(null) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-        val source = pendingExport ?: code
-        pendingExport = null
-        if (uri != null) scope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) {
-                requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use {
-                    it.write(source.toByteArray(Charsets.UTF_8))
-                }
-            } }
-            Toast.makeText(context, if (result.isSuccess) "已保存 $filename" else "保存失败，请重试", Toast.LENGTH_SHORT).show()
-        }
-    }
     val canPreview = ready && code.length <= HtmlPreviewDocument.MAX_PREVIEW_CHARS
     var contentHeightDp by remember(heightKey ?: code) {
         mutableStateOf(heightKey?.let(HtmlHeightCache::get) ?: if (adaptiveHeight) HtmlPreviewDocument.initialHeightDp(code) else 340)
     }
-    Column(Modifier.fillMaxWidth()) {
-        if (canPreview && !fullscreen) {
-            HtmlPreview(
-                code,
-                Modifier.fillMaxWidth().height((if (adaptiveHeight) contentHeightDp else 340).dp),
-                allowScripts,
-                panelActions,
-                onHeight = if (adaptiveHeight) { { h ->
-                    contentHeightDp = h.coerceIn(48, 20000)
-                    heightKey?.let { HtmlHeightCache.put(it, contentHeightDp) }
-                } } else null,
-                helper = helper,
-                messageId = messageId,
-                revision = revision,
-                remoteMedia = remoteMedia
-            )
-        } else if (fullscreen) {
-            // Retain the card's footprint while its engine is owned by the dialog. Keeping a second
-            // scripted WebView alive here would run the same helper actions twice.
-            Spacer(Modifier.fillMaxWidth().height((if (adaptiveHeight) contentHeightDp else 340).dp))
-        } else {
-            // 只在真的看不到预览时才占位：能预览时那一行本来就只是重复信息。
-            Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
-                Text(
-                    if (ready) "文件较大，保存后可用其他应用打开" else "正在生成预览…",
-                    color = MutedInk, style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(20.dp)
+    val body: @Composable () -> Unit = {
+        Column(Modifier.fillMaxWidth()) {
+            if (canPreview && !fullscreen) {
+                HtmlPreview(
+                    code,
+                    Modifier.fillMaxWidth().height((if (adaptiveHeight) contentHeightDp else 340).dp),
+                    allowScripts,
+                    panelActions,
+                    onHeight = if (adaptiveHeight) { { h ->
+                        contentHeightDp = h.coerceIn(48, 20000)
+                        heightKey?.let { HtmlHeightCache.put(it, contentHeightDp) }
+                    } } else null,
+                    helper = helper,
+                    messageId = messageId,
+                    revision = revision,
+                    remoteMedia = remoteMedia
+                )
+            } else if (fullscreen) {
+                // Retain the card's footprint while its engine is owned by the dialog. Keeping a second
+                // scripted WebView alive here would run the same helper actions twice.
+                Spacer(Modifier.fillMaxWidth().height((if (adaptiveHeight) contentHeightDp else 340).dp))
+            } else {
+                // 只在真的看不到预览时才占位：能预览时那一行本来就只是重复信息。
+                Box(Modifier.fillMaxWidth().height(240.dp), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (ready) "文件较大，保存后可用其他应用打开" else "正在生成预览…",
+                        color = MutedInk, style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(20.dp)
+                    )
+                }
+            }
+            if (actions) {
+                // Only register CreateDocument launcher when export actions are actually shown,
+                // avoiding ActivityResultRegistry churn on every RP HTML block while scrolling.
+                HtmlArtifactActionsBar(
+                    code = code,
+                    filename = filename,
+                    ready = ready,
+                    canPreview = canPreview,
+                    onOpenFullscreen = { fullscreen = true }
                 )
             }
         }
-        if (actions) Row(
-            Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(filename, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis, color = MutedInk)
-            IconButton(onClick = { fullscreen = true }, enabled = canPreview) {
-                Icon(Icons.Rounded.OpenInFull, "全屏预览 HTML", tint = MutedInk)
-            }
-            IconButton(onClick = {
-                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(filename, code))
-            }) { Icon(Icons.Rounded.ContentCopy, "复制 HTML 代码", tint = MutedInk, modifier = Modifier.size(18.dp)) }
-            AsterPillButton(
-                text = "下载 HTML",
-                icon = Icons.Rounded.Download,
-                compact = true,
-                enabled = ready,
-                onClick = { pendingExport = code; export.launch(filename) }
-            )
-        }
+    }
+    if (actions) {
+        Surface(
+            color = Surface,
+            shape = AsterShape.card,
+            border = BorderStroke(0.8.dp, Hairline),
+            modifier = Modifier.fillMaxWidth()
+        ) { body() }
+    } else {
+        body()
     }
     if (fullscreen && canPreview) {
         val motionEnabled = LocalAsterMotionEnabled.current
@@ -129,7 +120,7 @@ internal fun HtmlArtifactCard(
             val target = if (closing) 0f else 1f
             if (motionEnabled) {
                 if (!closing) withFrameNanos { }
-                progress.animateTo(target, tween(if (closing) 140 else 240, easing = AsterEase))
+                progress.animateTo(target, tween(if (closing) 140 else 220, easing = AsterEase))
             } else progress.snapTo(target)
             if (closing) fullscreen = false
         }
@@ -153,14 +144,10 @@ internal fun HtmlArtifactCard(
                         Text(
                             filename,
                             Modifier.weight(1f).padding(start = 6.dp),
-                            style = MaterialTheme.typography.titleMedium,
+                            color = Ink,
+                            style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                        AsterPillButton(
-                            text = "收起",
-                            compact = true,
-                            onClick = { closing = true }
                         )
                     }
                     HorizontalDivider(color = Hairline)
@@ -168,6 +155,75 @@ internal fun HtmlArtifactCard(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun HtmlArtifactActionsBar(
+    code: String,
+    filename: String,
+    ready: Boolean,
+    canPreview: Boolean,
+    onOpenFullscreen: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var copied by remember(code) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1600)
+            copied = false
+        }
+    }
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+        val source = pendingExport ?: code
+        pendingExport = null
+        if (uri != null) scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) {
+                requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use {
+                    it.write(source.toByteArray(Charsets.UTF_8))
+                }
+            } }
+            Toast.makeText(context, if (result.isSuccess) "已保存 $filename" else "保存失败，请重试", Toast.LENGTH_SHORT).show()
+        }
+    }
+    HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
+    Row(
+        Modifier.fillMaxWidth().padding(start = 14.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            filename,
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            color = MutedInk
+        )
+        AsterIconButton(
+            icon = Icons.Rounded.OpenInFull,
+            contentDescription = "全屏预览 HTML",
+            enabled = canPreview,
+            tint = MutedInk,
+            onClick = onOpenFullscreen
+        )
+        AsterIconButton(
+            icon = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+            contentDescription = if (copied) "已复制 HTML 代码" else "复制 HTML 代码",
+            tint = if (copied) AccentInk else MutedInk,
+            onClick = {
+                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(filename, code))
+                copied = true
+            }
+        )
+        AsterPillButton(
+            text = "下载 HTML",
+            icon = Icons.Rounded.Download,
+            compact = true,
+            enabled = ready,
+            onClick = { pendingExport = code; export.launch(filename) }
+        )
     }
 }
 
@@ -191,7 +247,7 @@ private data class PreparedHtmlPreview(val input: HtmlPreviewInput, val html: St
 
 // Never initialize several Chromium views on the same frame after a fling. Waiting requests are
 // cancelled with their list item, and a new drag postpones any work that has not mounted yet.
-private val htmlMountMutex = Mutex()
+internal val sharedHtmlMountMutex = Mutex()
 
 @Composable
 private fun HtmlPreview(
@@ -242,7 +298,7 @@ private fun HtmlPreview(
     if (!mounted && prepared != null) LaunchedEffect(scrolling) {
         while (!mounted) {
             snapshotFlow { scrolling?.value ?: false }.first { !it }
-            htmlMountMutex.withLock {
+            sharedHtmlMountMutex.withLock {
                 withFrameNanos { }
                 if (scrolling?.value != true) mounted = true
             }

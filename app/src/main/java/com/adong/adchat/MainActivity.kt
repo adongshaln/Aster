@@ -15,6 +15,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.expandVertically
@@ -46,6 +49,7 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -117,8 +121,8 @@ class MainActivity : ComponentActivity() {
                     followSystem = themeMode == THEME_MODE_SYSTEM
                 )
             }
-            AsterTheme(themeMode = themeMode) {
-                CompositionLocalProvider(LocalAsterMotionEnabled provides rememberAsterMotionEnabled()) {
+            CompositionLocalProvider(LocalAsterMotionEnabled provides rememberAsterMotionEnabled()) {
+                AsterTheme(themeMode = themeMode) {
                     AsterApp(
                         vm = viewModel,
                         incomingMediaText = pendingMediaShare,
@@ -270,6 +274,7 @@ private fun AsterApp(
 
     ModalNavigationDrawer(
         drawerState = drawerState,
+        scrimColor = Night.copy(alpha = 0.36f),
         // Opening by swipe anywhere on screen is too trigger-happy; a narrow
         // edge strip below gates it instead, closing keeps the built-in gesture.
         gesturesEnabled = drawerState.isOpen,
@@ -288,7 +293,34 @@ private fun AsterApp(
             )
         }
     ) {
-        Scaffold(containerColor = Canvas) { padding ->
+        val motionEnabled = LocalAsterMotionEnabled.current
+        val drawerOpening = drawerState.targetValue == DrawerValue.Open || drawerState.isOpen
+        val stageCorner by animateDpAsState(
+            targetValue = if (drawerOpening && motionEnabled) 24.dp else 0.dp,
+            animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+            label = "stage-drawer-corner"
+        )
+        val stageShiftPx = with(LocalDensity.current) { 12.dp.toPx() }
+        val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val stageShift by animateFloatAsState(
+            targetValue = if (drawerOpening && motionEnabled) (if (rtl) -stageShiftPx else stageShiftPx) else 0f,
+            animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+            label = "stage-drawer-shift"
+        )
+        // Translate + round corners without scaling so Clawd's window-relative composer anchor stays exact.
+        Scaffold(
+            containerColor = Canvas,
+            modifier = Modifier.graphicsLayer {
+                translationX = if (motionEnabled) stageShift else 0f
+                val radius = if (motionEnabled) stageCorner.coerceAtLeast(0.dp) else 0.dp
+                if (radius > 0.dp) {
+                    shape = RoundedCornerShape(radius)
+                    clip = true
+                } else {
+                    clip = false
+                }
+            }
+        ) { padding ->
             val edgeToEdgePage = page == AppPage.Chat || page == AppPage.Story || page == AppPage.Rp
             val pageBottomPadding = if (edgeToEdgePage) 0.dp else padding.calculateBottomPadding()
             val drawerOpen: () -> Unit = openDrawer
@@ -299,22 +331,21 @@ private fun AsterApp(
                     .drawerEdgeSwipe(drawerOpen),
                 contentAlignment = Alignment.TopCenter
             ) {
-                val motionEnabled = LocalAsterMotionEnabled.current
-                val pageTravelPx = with(LocalDensity.current) { 18.dp.roundToPx() }
+                val pageTravelPx = with(LocalDensity.current) { 20.dp.roundToPx() }
                 AnimatedContent(
                     targetState = page,
                     modifier = Modifier.widthIn(max = 900.dp).fillMaxSize(),
                     transitionSpec = {
                         val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
                         val enter = if (motionEnabled) {
-                            fadeIn(tween(220, delayMillis = 40, easing = AsterEase)) +
-                                slideInHorizontally(tween(260, easing = AsterEase)) { width ->
+                            fadeIn(AsterSpring.editorial()) +
+                                slideInHorizontally(AsterSpring.spatial()) { width ->
                                     minOf(width / 14, pageTravelPx) * direction
                                 }
                         } else EnterTransition.None
                         val exit = if (motionEnabled) {
-                            fadeOut(tween(100, easing = AsterEase)) +
-                                slideOutHorizontally(tween(140, easing = AsterEase)) { width ->
+                            fadeOut(AsterSpring.snappy()) +
+                                slideOutHorizontally(AsterSpring.snappy()) { width ->
                                     -minOf(width / 32, pageTravelPx / 2) * direction
                                 }
                         } else ExitTransition.None
@@ -369,15 +400,14 @@ private fun AsterApp(
             onDismiss = { showStoryCreator = false },
             content = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    OutlinedTextField(
+                    AsterTextField(
                         value = storyTitle,
                         onValueChange = { if (it.length <= 60) storyTitle = it },
                         modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        label = { Text("故事名称") },
-                        placeholder = { Text("例如：庄园物语") },
-                        supportingText = { Text("${storyTitle.length}/60") },
-                        shape = RoundedCornerShape(17.dp)
+                        label = "故事名称",
+                        placeholder = "例如：庄园物语",
+                        supportingText = "${storyTitle.length}/60",
+                        showClearButton = true
                     )
                     if (vm.chatProfile.chatModel.isBlank()) {
                         Text("当前没有可用的对话模型，请先在设置中完成服务配置。", color = Danger, style = MaterialTheme.typography.bodySmall)
@@ -455,8 +485,12 @@ private fun Modifier.drawerEdgeSwipe(onOpen: () -> Unit): Modifier = composed {
 @Composable
 private fun DrawerWorkspaceEntry(page: AppPage, selected: Boolean, onNavigate: (AppPage) -> Unit, modifier: Modifier) {
     val interaction = remember(page) { MutableInteractionSource() }
-    val fill by animateColorAsState(if (selected) Ink else Surface,
-        AsterSpring.editorial(), label = "workspace-fill")
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val fill by animateColorAsState(
+        if (selected) Ink else Surface,
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "workspace-fill"
+    )
     Surface(onClick = rememberAsterClick({ onNavigate(page) }), interactionSource = interaction,
         color = fill, contentColor = contrastingContent(fill), shape = AsterShape.control,
         modifier = modifier.semantics { this.selected = selected }
@@ -507,17 +541,23 @@ internal fun AppDrawer(
         }.sortedByDescending { it.updatedAt }
     }
     LaunchedEffect(normalizedQuery, conversationFilter) { historyState.scrollToItem(0) }
-    val pinnedConversations = visibleConversations.filter { it.pinned && conversationFilter != "archived" }
-    val unpinnedConversations = if (conversationFilter == "archived") visibleConversations
-        else visibleConversations.filterNot { it.pinned }
-    val today = java.time.LocalDate.now()
-    val groupedConversations = unpinnedConversations.groupBy { conversation ->
-        val day = java.time.Instant.ofEpochMilli(conversation.updatedAt).atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-        when {
-            day == today -> "今天"
-            day == today.minusDays(1) -> "昨天"
-            day >= today.minusDays(7) -> "最近七天"
-            else -> "更早"
+    val pinnedConversations = remember(visibleConversations, conversationFilter) {
+        if (conversationFilter == "archived") emptyList()
+        else visibleConversations.filter { it.pinned }
+    }
+    val groupedConversations = remember(visibleConversations, conversationFilter) {
+        val unpinned = if (conversationFilter == "archived") visibleConversations
+            else visibleConversations.filterNot { it.pinned }
+        val today = java.time.LocalDate.now()
+        val zone = java.time.ZoneId.systemDefault()
+        unpinned.groupBy { conversation ->
+            val day = java.time.Instant.ofEpochMilli(conversation.updatedAt).atZone(zone).toLocalDate()
+            when {
+                day == today -> "今天"
+                day == today.minusDays(1) -> "昨天"
+                day >= today.minusDays(7) -> "最近七天"
+                else -> "更早"
+            }
         }
     }
 
@@ -540,27 +580,20 @@ internal fun AppDrawer(
                     modifier = Modifier.semantics { contentDescription = history.newLabel })
                 AsterIconButton(Icons.Rounded.Close, "关闭侧栏", onClose)
             }
-            OutlinedTextField(
+            AsterTextField(
                 value = query,
                 onValueChange = { query = it },
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                singleLine = true,
-                textStyle = MaterialTheme.typography.bodyMedium,
+                placeholder = history.searchHint,
+                showClearButton = true,
+                clearContentDescription = "清空搜索",
                 leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(19.dp)) },
-                trailingIcon = { if (query.isNotEmpty()) AsterIconButton(Icons.Rounded.Close, "清空搜索", { query = "" }) },
-                placeholder = { Text(history.searchHint, style = MaterialTheme.typography.bodyMedium) },
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = Surface,
-                    unfocusedContainerColor = Surface,
-                    focusedBorderColor = Accent,
-                    unfocusedBorderColor = Color.Transparent
-                )
+                shape = AsterShape.content
             )
             AnimatedVisibility(
                 visible = normalizedQuery.isBlank() && !keyboardVisible,
-                enter = if (motionEnabled) fadeIn(tween(140)) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(tween(100)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -573,7 +606,12 @@ internal fun AppDrawer(
                     }
                 }
             }
-            HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = if (keyboardVisible) 4.dp else 10.dp), color = Hairline)
+            val dividerPad by animateDpAsState(
+                targetValue = if (keyboardVisible) 4.dp else 10.dp,
+                animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+                label = "drawer-divider-pad"
+            )
+            HorizontalDivider(Modifier.padding(horizontal = 20.dp, vertical = dividerPad), color = Hairline)
             Row(
                 Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, top = 2.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -629,28 +667,28 @@ internal fun AppDrawer(
                             }
                         )
                         if (normalizedQuery.isNotBlank() || conversationFilter != "all") {
-                            TextButton(
+                            AsterPillButton(
+                                text = if (conversationFilter != "all") "查看全部对话" else "清除搜索",
                                 onClick = {
                                     if (conversationFilter != "all") conversationFilter = "all"
                                     else { query = ""; focusManager.clearFocus() }
                                 },
-                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                            ) {
-                                Text(if (conversationFilter != "all") "查看全部对话" else "清除搜索", color = Ink)
-                            }
+                                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
+                            )
                         }
                     }
                 }
                 if (pinnedConversations.isNotEmpty()) {
                     item(key = "pinned-header") {
                         Text("置顶", color = MutedInk, style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 6.dp))
+                            modifier = Modifier.animateItem().padding(start = 12.dp, top = 12.dp, bottom = 6.dp))
                     }
                     items(pinnedConversations, key = { it.id }) { conversation ->
                         ConversationRow(
                             conversation = conversation,
                             selected = currentPage == history.page && history.activeId() == conversation.id,
                             generating = history.busy() && history.activeId() == conversation.id,
+                            modifier = Modifier.animateItem(),
                             onClick = { (history.onSelect ?: onConversation)(conversation.id) },
                             onRename = { renameCandidate = conversation; renameText = conversation.title },
                             onDelete = { deleteCandidate = conversation },
@@ -663,13 +701,14 @@ internal fun AppDrawer(
                 }
                 groupedConversations.forEach { (period, conversations) ->
                     item(key = "period-$period") {
-                        Text(period, color = MutedInk, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(start = 12.dp, top = 12.dp, bottom = 6.dp))
+                        Text(period, color = MutedInk, style = MaterialTheme.typography.labelMedium, modifier = Modifier.animateItem().padding(start = 12.dp, top = 12.dp, bottom = 6.dp))
                     }
                     items(conversations, key = { it.id }) { conversation ->
                         ConversationRow(
-                            conversation,
+                            conversation = conversation,
                             selected = currentPage == history.page && history.activeId() == conversation.id,
                             generating = history.busy() && history.activeId() == conversation.id,
+                            modifier = Modifier.animateItem(),
                             onClick = { (history.onSelect ?: onConversation)(conversation.id) },
                             onRename = { renameCandidate = conversation; renameText = conversation.title },
                             onDelete = { deleteCandidate = conversation },
@@ -681,28 +720,42 @@ internal fun AppDrawer(
                     }
                 }
             }
-            if (!keyboardVisible) {
-                HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = Hairline)
-                val settingsSelected = currentPage == AppPage.Settings
-                val settingsInteraction = remember { MutableInteractionSource() }
-                val settingsFill by animateColorAsState(
-                    if (settingsSelected) AccentSoft else Color.Transparent,
-                    AsterSpring.editorial(), label = "settings-nav-color"
-                )
-                Surface(
-                    onClick = { onNavigate(AppPage.Settings) },
-                    interactionSource = settingsInteraction,
-                    color = settingsFill,
-                    contentColor = if (settingsSelected) OnAccentSoft else Ink,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.padding(12.dp).semantics { selected = settingsSelected }
-                ) {
-                    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .appleSpringPressable(pressedScale = 0.96f, interactionSource = settingsInteraction)
-                        .padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.Tune, null, Modifier.size(21.dp))
-                        Text("设置", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
-                        Text("Aster ${BuildConfig.VERSION_NAME}", color = MutedInk, style = MaterialTheme.typography.labelSmall)
+            AnimatedVisibility(
+                visible = !keyboardVisible,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                Column {
+                    HorizontalDivider(Modifier.padding(horizontal = 20.dp), color = Hairline)
+                    val settingsSelected = currentPage == AppPage.Settings
+                    val settingsInteraction = remember { MutableInteractionSource() }
+                    val settingsFill by animateColorAsState(
+                        if (settingsSelected) Ink else Color.Transparent,
+                        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+                        label = "settings-nav-color"
+                    )
+                    val settingsContent = if (settingsSelected) contrastingContent(settingsFill) else Ink
+                    Surface(
+                        onClick = rememberAsterClick({ onNavigate(AppPage.Settings) }),
+                        interactionSource = settingsInteraction,
+                        color = settingsFill,
+                        contentColor = settingsContent,
+                        shape = AsterShape.control,
+                        modifier = Modifier
+                            .padding(12.dp)
+                            .semantics { selected = settingsSelected }
+                            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = settingsInteraction)
+                    ) {
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp))
+                            Text("设置", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+                            Text(
+                                "Aster ${BuildConfig.VERSION_NAME}",
+                                color = if (settingsSelected) settingsContent.copy(alpha = 0.72f) else MutedInk,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
                     }
                 }
             }
@@ -735,7 +788,7 @@ internal fun AppDrawer(
         AdConfirmDialog(
             title = "删除这段对话？",
             // 撤销是真实存在的，别写成「永久删除」把人逼着急着点确认。
-            message = "“${conversation.title}”及其中的全部消息将被删除，删除后底部会出现一次撤销机会。",
+            message = "“${conversation.title}”及其中的全部消息将被删除，删除后顶部会出现一次撤销机会。",
             confirmLabel = "删除",
             dismissLabel = "取消",
             icon = Icons.Rounded.DeleteOutline,
@@ -752,20 +805,13 @@ internal fun AppDrawer(
             icon = Icons.Rounded.Edit,
             onDismiss = { renameCandidate = null },
             content = {
-                OutlinedTextField(
+                AsterTextField(
                     value = renameText,
                     onValueChange = { if (it.length <= 40) renameText = it },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("输入新的任务名称") },
-                    supportingText = { Text("${renameText.length}/40") },
-                    shape = RoundedCornerShape(17.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Surface,
-                        unfocusedContainerColor = Surface,
-                        focusedBorderColor = Accent,
-                        unfocusedBorderColor = Color.Transparent
-                    )
+                    placeholder = "输入新的任务名称",
+                    supportingText = "${renameText.length}/40",
+                    showClearButton = true
                 )
             },
             actions = {
@@ -793,19 +839,12 @@ internal fun AppDrawer(
             icon = Icons.Rounded.Label,
             onDismiss = { tagsCandidate = null },
             content = {
-                OutlinedTextField(
+                AsterTextField(
                     value = tagsText,
                     onValueChange = { tagsText = it.take(160) },
                     modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    placeholder = { Text("例如：灵感，待办，项目") },
-                    shape = RoundedCornerShape(17.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = Surface,
-                        unfocusedContainerColor = Surface,
-                        focusedBorderColor = Accent,
-                        unfocusedBorderColor = Color.Transparent
-                    )
+                    placeholder = "例如：灵感，待办，项目",
+                    showClearButton = true
                 )
             },
             actions = {
@@ -838,6 +877,7 @@ private fun ConversationRow(
     conversation: Conversation,
     selected: Boolean,
     generating: Boolean,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -848,28 +888,39 @@ private fun ConversationRow(
 ) {
     var showActions by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
+    val motionEnabled = LocalAsterMotionEnabled.current
     val fill by animateColorAsState(
         if (selected) Surface else Color.Transparent,
-        AsterSpring.editorial(), label = "conversation-selection"
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "conversation-selection"
     )
     val preview = remember(conversation.messages, generating) {
         if (generating) "正在生成…" else conversation.messages.lastOrNull { it.content.isNotBlank() }
             ?.content?.take(180)?.replace(Regex("\\s+"), " ")?.trim().orEmpty().ifBlank { "还没有消息" }
     }
-    Surface(onClick = onClick, color = fill, interactionSource = interactionSource,
-        shape = RoundedCornerShape(14.dp),
+    Surface(
+        onClick = rememberAsterClick(onClick),
+        color = fill,
+        interactionSource = interactionSource,
+        shape = AsterShape.control,
         border = null,
-        modifier = Modifier.fillMaxWidth().semantics { this.selected = selected }) {
+        modifier = modifier
+            .fillMaxWidth()
+            .semantics { this.selected = selected }
+            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = interactionSource)
+    ) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .appleSpringPressable(pressedScale = 0.975f, interactionSource = interactionSource)
             .padding(start = 10.dp, end = 2.dp, top = 9.dp, bottom = 9.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(3.dp).height(26.dp).clip(RoundedCornerShape(2.dp))
                 .background(if (selected) AccentInk else Color.Transparent))
             Column(Modifier.weight(1f).padding(start = 10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (conversation.pinned) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = Accent)
-                    if (conversation.favorite) Icon(Icons.Rounded.Star, "已收藏", Modifier.size(14.dp), tint = Accent)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    if (conversation.pinned) Icon(Icons.Rounded.PushPin, "已置顶", Modifier.size(14.dp), tint = AccentInk)
+                    if (conversation.favorite) Icon(Icons.Rounded.Star, "已收藏", Modifier.size(14.dp), tint = AccentInk)
                     Text(conversation.title.ifBlank { "未命名对话" },
                         Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
                         style = MaterialTheme.typography.bodyMedium,
@@ -877,7 +928,7 @@ private fun ConversationRow(
                 }
                 Spacer(Modifier.height(4.dp))
                 Text(preview, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    color = if (generating) Accent else MutedInk, style = MaterialTheme.typography.labelMedium)
+                    color = if (generating) AccentInk else MutedInk, style = MaterialTheme.typography.labelMedium)
                 if (conversation.tags.isNotEmpty()) {
                     Spacer(Modifier.height(4.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
