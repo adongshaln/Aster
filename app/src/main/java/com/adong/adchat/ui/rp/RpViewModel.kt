@@ -824,9 +824,11 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         updateSession(session.copy(reasoningEffort = effort))
     }
 
-    /** The session's effort, falling back to the service profile's own setting. */
-    fun reasoningEffortFor(session: RpSession): String =
-        session.reasoningEffort.ifBlank { availableProfiles().firstOrNull { it.id == session.profileId }?.reasoningEffort.orEmpty() }
+    /** The session's effort, falling back to the service profile's own setting without disk I/O when profiles are supplied. */
+    fun reasoningEffortFor(session: RpSession, profiles: List<ApiProfile>? = null): String =
+        session.reasoningEffort.ifBlank {
+            (profiles ?: availableProfiles()).firstOrNull { it.id == session.profileId }?.reasoningEffort.orEmpty()
+        }
 
     /** Folds the preset's in-chat system messages into a shape the selected protocol accepts. */
     private fun sendable(route: Route, prepared: com.adong.adchat.data.rp.RpPromptResult, type: RpGenerationType): com.adong.adchat.data.rp.prompt.RpPromptPostProcess.Result {
@@ -842,7 +844,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         val profile = config.profiles.firstOrNull { it.id == session.profileId } ?: runCatching { config.chatProfile() }.getOrNull()
         val model = session.model.ifBlank { profile?.chatModel.orEmpty() }
         if (profile == null || model.isBlank()) {
-            error = "请先在配置面板选择模型"
+            error = "请先点击顶部或工具栏选择剧情模型"
             return null
         }
         val effort = session.reasoningEffort
@@ -996,6 +998,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                 sessionById(base.id)?.let { updateSession(it.copy(timedWorldInfo = prepared.timedState)) }
                 val injection = if (base.injectionEnabled) injectionStore.loadPreset().takeIf { it.enabledCount > 0 } else null
                 val wire = sendable(route, prepared, type)
+                var lastUiPushMs = 0L
                 val result = api.streamChat(
                     profile = route.profile,
                     model = route.model,
@@ -1006,14 +1009,28 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                     skillsAllowed = false,
                     generationOptions = prepared.generationOptions,
                     injectionPreset = injection,
-                    onReasoning = { delta -> reasoning += delta; streamingReasoning = reasoning },
+                    onReasoning = { delta ->
+                        reasoning += delta
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastUiPushMs >= 55L || streamingReasoning.isEmpty()) {
+                            lastUiPushMs = now
+                            streamingReasoning = reasoning
+                        }
+                    },
                     onDelta = { delta ->
                         content += delta
-                        streamingContent = content
+                        val now = android.os.SystemClock.uptimeMillis()
+                        if (now - lastUiPushMs >= 55L || streamingContent.isEmpty()) {
+                            lastUiPushMs = now
+                            streamingContent = content
+                            streamingReasoning = reasoning
+                        }
                         helper?.emitEvent("stream_token_received", content)
                         if (type != RpGenerationType.Impersonate) store.checkpoint(sessionById(base.id) ?: base, pending())
                     }
                 )
+                streamingContent = content
+                streamingReasoning = reasoning
                 val swipe = RpSwipe(
                     content = result.text.ifBlank { content },
                     reasoning = result.reasoning.ifBlank { reasoning },

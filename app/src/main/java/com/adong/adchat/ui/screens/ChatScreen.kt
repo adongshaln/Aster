@@ -7,6 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -47,6 +50,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.WrapText
+import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -55,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
@@ -179,7 +184,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val userDragging by listState.interactionSource.collectIsDraggedAsState()
     // 滚动信号：给 Clawd 的 peek（原版监听滚动）。仅在实际的拖拽/惯性滚动且位置真正变化时计数，
     // 排除首次组合、程序化定位与回弹无位移的干扰。
-    var clawdScrollTick by remember { mutableIntStateOf(0) }
+    val clawdScrollTickState = remember { mutableIntStateOf(0) }
     LaunchedEffect(listState, vm.activeConversationId) {
         var manualScroll = false
         var previousPosition = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
@@ -193,7 +198,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             if (dragging) manualScroll = true
             if (!inProgress && !dragging) manualScroll = false
             if (inProgress && manualScroll && position != previousPosition) {
-                clawdScrollTick++
+                clawdScrollTickState.intValue++
             }
             previousPosition = position
         }
@@ -242,8 +247,8 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val imageFrames = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var composerFocused by remember { mutableStateOf(false) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
-    var formAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-    var chatAnchor by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val formAnchorState = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val chatAnchorState = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     var pendingFileExport by remember { mutableStateOf<ChatFileAttachment?>(null) }
     val fileExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val file = pendingFileExport
@@ -394,7 +399,9 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             }
         )
         Box(Modifier.weight(1f).fillMaxWidth().imePadding()
-            .onGloballyPositioned { chatAnchor = it.boundsInWindow() }) {
+            .onGloballyPositioned { chatAnchorState.value = it.boundsInWindow() }) {
+            val hasPendingQuestion = vm.pendingQuestion != null
+            val clawdExtraClearance = if (hasPendingQuestion) 0.dp else ClawdPileBandHeight
             Box(
                 Modifier.fillMaxSize()
             ) {
@@ -404,116 +411,122 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                         onConfigure = onOpenSettings,
                         onStart = { vm.updateChatInput(it); composerFocusRequester.requestFocus() },
                         compact = composerFocused,
-                        modifier = Modifier.fillMaxSize().padding(bottom = composerClearance)
+                        modifier = Modifier.fillMaxSize().padding(bottom = composerClearance + ClawdPileBandHeight)
                     )
                 } else {
                     val customBillingRows = remember(vm.appConfig.customBillingRows) {
                         com.adong.adchat.data.CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
                     }
                     val billingCurrency = vm.appConfig.billingCurrency
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier.fillMaxSize().testTag("chat-messages"),
-                        contentPadding = PaddingValues(
-                            start = 22.dp,
-                            end = 22.dp,
-                            top = 24.dp,
-                            bottom = composerClearance + 24.dp
-                        ),
-                        verticalArrangement = Arrangement.spacedBy(30.dp)
+                    CompositionLocalProvider(
+                        LocalImageFrames provides imageFrames,
+                        com.adong.adchat.ui.components.LocalHtmlPreviewDeferral provides htmlPreviewScrolling
                     ) {
-                        items(
-                            items = vm.messages,
-                            key = { it.id },
-                            contentType = { it.role }
-                        ) { message ->
-                        CompositionLocalProvider(
-                            LocalImageFrames provides imageFrames,
-                            com.adong.adchat.ui.components.LocalHtmlPreviewDeferral provides htmlPreviewScrolling
+                        LazyColumn(
+                            state = listState,
+                            modifier = Modifier.fillMaxSize().testTag("chat-messages"),
+                            contentPadding = PaddingValues(
+                                start = 22.dp,
+                                end = 22.dp,
+                                top = 24.dp,
+                                bottom = composerClearance + clawdExtraClearance + 20.dp
+                            ),
+                            verticalArrangement = Arrangement.spacedBy(30.dp)
                         ) {
-                        ChatMessageItem(
-                            message = message,
-                            canRegenerate = message.id == regeneratableMessageId,
-                            canRetry = message.id == retryableMessageId,
-                            billingCurrency = billingCurrency,
-                            customBillingRows = customBillingRows,
-                            onRetry = { vm.retryMessage(message.id) },
-                            onRegenerate = { vm.regenerateMessage(message.id) },
-                            onCancelIllustration = { vm.cancelChatIllustration(message.id) },
-                            onRetryIllustration = { vm.retryChatIllustration(message.id) },
-                            onSaveIllustration = { vm.saveChatIllustration(message.id) },
-                            onEditResend = {
-                                val index = vm.messages.indexOfFirst { it.id == message.id }
-                                val removedAfter = (vm.messages.size - index - 1).coerceAtLeast(0)
-                                if (removedAfter > 0) pendingEditResend = message
-                                else {
-                                    vm.editUserMessage(message.id)
-                                    composerFocusRequester.requestFocus()
-                                }
-                            },
-                            onConfigureContext = { showContextDialog = true },
-                            onQuoteReply = {
-                                val snippet = message.content
-                                    .replace(Regex("\\s+"), " ")
-                                    .trim()
-                                    .take(96)
-                                    .let { if (message.content.length > 96) "$it…" else it }
-                                val prefix = "> $snippet\n\n"
-                                val nextInput = if (vm.chatInput.isBlank()) prefix else "${vm.chatInput.trimEnd()}\n\n$prefix"
-                                vm.updateChatInput(nextInput)
-                                scope.launch {
-                                    withFrameNanos { }
-                                    composerFocusRequester.requestFocus()
-                                }
-                            },
-                            onSaveFile = { file ->
-                                pendingFileExport = file
-                                fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                    type = file.mimeType
-                                    putExtra(Intent.EXTRA_TITLE, file.name)
-                                })
-                            },
-                            onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
-                            onDetailsExpanded = {
-                                autoFollow = false
-                                val index = vm.messages.indexOfFirst { it.id == message.id }
-                                if (index >= 0) scope.launch {
-                                    listState.revealConversationDetails(
-                                        index,
-                                        with(density) { (composerHeight + 12.dp).toPx() }
-                                    )
-                                }
+                            items(
+                                items = vm.messages,
+                                key = { it.id },
+                                contentType = { it.role }
+                            ) { message ->
+                                ChatMessageItem(
+                                    message = message,
+                                    canRegenerate = message.id == regeneratableMessageId,
+                                    canRetry = message.id == retryableMessageId,
+                                    billingCurrency = billingCurrency,
+                                    customBillingRows = customBillingRows,
+                                    modifier = Modifier.animateItem(),
+                                    onRetry = { vm.retryMessage(message.id) },
+                                    onRegenerate = { vm.regenerateMessage(message.id) },
+                                    onCancelIllustration = { vm.cancelChatIllustration(message.id) },
+                                    onRetryIllustration = { vm.retryChatIllustration(message.id) },
+                                    onSaveIllustration = { vm.saveChatIllustration(message.id) },
+                                    onEditResend = {
+                                        val index = vm.messages.indexOfFirst { it.id == message.id }
+                                        val removedAfter = (vm.messages.size - index - 1).coerceAtLeast(0)
+                                        if (removedAfter > 0) pendingEditResend = message
+                                        else {
+                                            vm.editUserMessage(message.id)
+                                            composerFocusRequester.requestFocus()
+                                        }
+                                    },
+                                    onConfigureContext = { showContextDialog = true },
+                                    onQuoteReply = {
+                                        val snippet = message.content
+                                            .replace(WHITESPACE_COLLAPSE_REGEX, " ")
+                                            .trim()
+                                            .take(96)
+                                            .let { if (message.content.length > 96) "$it…" else it }
+                                        val prefix = "> $snippet\n\n"
+                                        val nextInput = if (vm.chatInput.isBlank()) prefix else "${vm.chatInput.trimEnd()}\n\n$prefix"
+                                        vm.updateChatInput(nextInput)
+                                        scope.launch {
+                                            withFrameNanos { }
+                                            composerFocusRequester.requestFocus()
+                                        }
+                                    },
+                                    onSaveFile = { file ->
+                                        pendingFileExport = file
+                                        fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                            addCategory(Intent.CATEGORY_OPENABLE)
+                                            type = file.mimeType
+                                            putExtra(Intent.EXTRA_TITLE, file.name)
+                                        })
+                                    },
+                                    onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
+                                    onDetailsExpanded = {
+                                        autoFollow = false
+                                        val index = vm.messages.indexOfFirst { it.id == message.id }
+                                        if (index >= 0) scope.launch {
+                                            listState.revealConversationDetails(
+                                                index,
+                                                with(density) { (composerHeight + clawdExtraClearance + 16.dp).toPx() }
+                                            )
+                                        }
+                                    }
+                                )
                             }
-                        )
+                            item { Spacer(Modifier.height(4.dp)) }
                         }
-                        }
-                        item { Spacer(Modifier.height(4.dp)) }
                     }
                 }
             }
-            ConversationReadingVeil(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight))
-            ConversationJumpToBottom(
-                visible = jumpToBottomVisible, loading = vm.isChatLoading,
-                onClick = { autoFollow = true; scope.launch { listState.animateScrollToItem(vm.messages.size) } },
-                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 8.dp),
-                fadeMillisIn = 220,
-                fadeMillisOut = 220
+            ConversationReadingVeil(
+                Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 28.dp)
             )
             Box(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth()
                     .onSizeChanged { composerHeightPx = it.height }
                     .navigationBarsPadding()
             ) {
+                val motionEnabled = LocalAsterMotionEnabled.current
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                    vm.pendingQuestion?.let { prompt ->
-                        AskUserCard(
-                            prompt = prompt,
-                            draft = vm.questionDraft,
-                            onDraft = vm::updateQuestionDraft,
-                            onChoose = vm::chooseQuestionOption,
-                            onSubmitDraft = vm::submitQuestionDraft
-                        )
+                    AnimatedVisibility(
+                        visible = vm.pendingQuestion != null,
+                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    ) {
+                        vm.pendingQuestion?.let { prompt ->
+                            // Leave room below AskUserCard so Clawd stays perched on the composer without colliding.
+                            Box(Modifier.padding(bottom = ClawdPileBandHeight)) {
+                                AskUserCard(
+                                    prompt = prompt,
+                                    draft = vm.questionDraft,
+                                    onDraft = vm::updateQuestionDraft,
+                                    onChoose = vm::chooseQuestionOption,
+                                    onSubmitDraft = vm::submitQuestionDraft
+                                )
+                            }
+                        }
                     }
                     ChatComposer(
                     skillScope = "adchat-${vm.activeConversationId ?: "new"}",
@@ -564,39 +577,31 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     onSend = { autoFollow = true; vm.sendMessage() },
                     onStop = vm::stopGeneration,
                     onFocusChange = { composerFocused = it },
-                    onSurfaceBounds = { formAnchor = it },
+                    onSurfaceBounds = { formAnchorState.value = it },
                     modifier = Modifier.fillMaxWidth()
                 )
                 }
             }
-            // Use the moving shell, not the surrounding toolbar/attachment envelope, as the
-            // ground. Ghost suggestions never change this geometry or enter Clawd's input state.
-            val surface = formAnchor
-            val viewport = chatAnchor
-            if (surface != null && viewport != null) {
-                val insetPx = with(density) { 22.dp.toPx() }.coerceAtMost(surface.width * .08f)
-                val ground = androidx.compose.ui.geometry.Rect(
-                    surface.left + insetPx, surface.top, surface.right - insetPx, surface.bottom
-                )
-                val bandHeightPx = with(density) { ClawdPileBandHeight.toPx() }
-                ClawdHost(
-                    modifier = Modifier.align(AbsoluteAlignment.TopLeft)
-                        .absoluteOffset {
-                            androidx.compose.ui.unit.IntOffset(
-                                (ground.left - viewport.left).roundToInt(),
-                                (ground.top - viewport.top - bandHeightPx).roundToInt()
-                            )
-                        }
-                        .width(with(density) { ground.width.toDp() }),
-                    inputText = vm.chatInput,
-                    inputFocused = composerFocused,
-                    generating = vm.isChatLoading,
-                    lastText = vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "",
-                    formAnchor = ground,
-                    chatAnchor = viewport,
-                    scrollTick = clawdScrollTick,
-                )
-            }
+            // Isolate Clawd's fast-changing scroll/streaming/anchor reads from ChatScreen's root scope.
+            ChatClawdLayer(
+                vm = vm,
+                composerFocused = composerFocused,
+                formAnchorState = formAnchorState,
+                chatAnchorState = chatAnchorState,
+                scrollTickState = clawdScrollTickState,
+                modifier = Modifier.align(AbsoluteAlignment.TopLeft)
+            )
+            // Keep Jump-to-Bottom above Clawd in both position and z-order so Clawd never obscures or steals taps.
+            ConversationJumpToBottom(
+                visible = jumpToBottomVisible,
+                loading = vm.isChatLoading,
+                onClick = { autoFollow = true; scope.launch { listState.animateScrollToItem(vm.messages.size) } },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = composerHeight + clawdExtraClearance + 10.dp),
+                fadeMillisIn = 220,
+                fadeMillisOut = 220
+            )
         }
     }
     pendingEditResend?.let { candidate ->
@@ -659,6 +664,52 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
 
 /** 输入框上的 Clawd 层由 ui/clawd/ClawdHost.kt 接管：原生 Compose 宿主。 */
 
+private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
+private val CODE_LANGUAGE_REGEX = Regex("[A-Za-z0-9_+.#-]{1,20}")
+private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
+private val MARKDOWN_ORDERED_LIST_REGEX = Regex("""^\d+[.)]\s+.*""")
+private val INLINE_MARKDOWN_TOKENS = listOf("**", "__", "~~", "`", "*", "_")
+private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
+
+@Composable
+private fun ChatClawdLayer(
+    vm: MainViewModel,
+    composerFocused: Boolean,
+    formAnchorState: State<androidx.compose.ui.geometry.Rect?>,
+    chatAnchorState: State<androidx.compose.ui.geometry.Rect?>,
+    scrollTickState: State<Int>,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val surface = formAnchorState.value ?: return
+    val viewport = chatAnchorState.value ?: return
+    val insetPx = with(density) { 22.dp.toPx() }.coerceAtMost(surface.width * .08f)
+    val ground = androidx.compose.ui.geometry.Rect(
+        surface.left + insetPx, surface.top, surface.right - insetPx, surface.bottom
+    )
+    val bandHeightPx = with(density) { ClawdPileBandHeight.toPx() }
+    val lastAssistantText by remember(vm) {
+        derivedStateOf { vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "" }
+    }
+    ClawdHost(
+        modifier = modifier
+            .absoluteOffset {
+                androidx.compose.ui.unit.IntOffset(
+                    (ground.left - viewport.left).roundToInt(),
+                    (ground.top - viewport.top - bandHeightPx).roundToInt()
+                )
+            }
+            .width(with(density) { ground.width.toDp() }),
+        inputText = vm.chatInput,
+        inputFocused = composerFocused,
+        generating = vm.isChatLoading,
+        lastText = lastAssistantText,
+        formAnchor = ground,
+        chatAnchor = viewport,
+        scrollTick = scrollTickState.value,
+    )
+}
+
 @Composable
 private fun ChatHeader(
     vm: MainViewModel,
@@ -678,10 +729,15 @@ private fun ChatHeader(
         model = vm.chatProfile.chatModel.ifBlank { "选择对话模型" },
         onOpenDrawer = onOpenDrawer, onModelClick = onSwitchModel
     ) {
-        if (showNavigation || canExportMarkdown) {
+        val motionEnabled = LocalAsterMotionEnabled.current
+        AnimatedVisibility(
+            visible = showNavigation || canExportMarkdown,
+            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
+            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+        ) {
             AsterIconButton(Icons.Rounded.MoreHoriz, "对话操作", { showActions = true })
         }
-        AsterIconButton(Icons.Rounded.AddComment, "新建对话", { vm.newConversation() }, enabled = !vm.isChatLoading)
+        AsterIconButton(Icons.Outlined.AddComment, "新建对话", { vm.newConversation() }, enabled = !vm.isChatLoading)
     }
     if (showActions) AdActionSheet(
         title = "对话操作", subtitle = "按提问定位，或导出整段对话",
@@ -723,14 +779,15 @@ internal fun EmptyChat(model: String, onConfigure: () -> Unit, modifier: Modifie
 
     // 星标是可点的实体：每点一次角速度加一档，惯性旋转并摩擦减速，越点越快。
     // 旋转通过 graphicsLayer 的延迟读取应用在绘制阶段，不触发每帧重组。
+    val motionEnabled = LocalAsterMotionEnabled.current
     val haptics = LocalHapticFeedback.current
     var angle by remember { mutableFloatStateOf(0f) }
     var spinSpeed by remember { mutableFloatStateOf(0f) }
-    val spinning by remember { derivedStateOf { spinSpeed > 0f } }
+    val spinning by remember { derivedStateOf { spinSpeed > 0f && motionEnabled } }
     ForegroundEffect(spinning) {
         if (!spinning) return@ForegroundEffect
         var last = withFrameNanos { it }
-        while (spinSpeed > 0f) {
+        while (spinSpeed > 0f && motionEnabled) {
             val now = withFrameNanos { it }
             val dt = ((now - last) / 1_000_000_000.0).toFloat()
             last = now
@@ -741,49 +798,65 @@ internal fun EmptyChat(model: String, onConfigure: () -> Unit, modifier: Modifie
         }
     }
     val topInset by androidx.compose.animation.core.animateDpAsState(
-        if (compact) 24.dp else 64.dp, AsterSpring.editorial(), label = "welcome-inset")
+        if (compact) 24.dp else 64.dp,
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "welcome-inset"
+    )
+    val starSize by androidx.compose.animation.core.animateDpAsState(
+        if (compact) 40.dp else 56.dp,
+        AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+        label = "welcome-star-size"
+    )
     Box(modifier, contentAlignment = Alignment.TopStart) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = topInset),
             horizontalAlignment = Alignment.Start
         ) {
             Box(
-                Modifier.size(if (compact) 36.dp else 56.dp)
+                Modifier
+                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                    .size(starSize)
                     .claudeBreathingFloat(amplitudeDp = 2.dp, durationMillis = 3200)
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClickLabel = "旋转星标"
-                    ) {
-                        spinSpeed = (spinSpeed + 120f).coerceAtMost(540f)
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    }
+                        onClickLabel = "旋转星标",
+                        onClick = rememberAsterClick({
+                            if (motionEnabled) spinSpeed = (spinSpeed + 120f).coerceAtMost(540f)
+                        })
+                    )
                     .semantics { contentDescription = "Aster 星标" },
                 contentAlignment = Alignment.Center
             ) {
                 AsterMark(
-                    Modifier.fillMaxSize().graphicsLayer { rotationZ = angle }
+                    Modifier.size(starSize).graphicsLayer { rotationZ = if (motionEnabled) angle else 0f }
                 )
             }
-            Spacer(Modifier.height(28.dp))
+            Spacer(Modifier.height(24.dp))
             Text(
                 text = emptyChatGreeting(hourOfDay, roll),
                 style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
                 color = Ink,
                 textAlign = TextAlign.Start
             )
-            if (!compact) {
-                Spacer(Modifier.height(12.dp))
-                Text("写作、思考，或开启一段对话。", color = MutedInk,
-                    style = MaterialTheme.typography.bodyMedium)
-                if (model.isNotBlank()) {
-                    Spacer(Modifier.height(28.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        AsterPillButton("一起想想", { onStart("帮我梳理一下这个想法：") }, compact = true,
-                            icon = Icons.Rounded.Lightbulb)
-                        AsterPillButton("写点什么", { onStart("我想写一段文字，帮我从这里开始：") }, compact = true,
-                            icon = Icons.Rounded.EditNote)
+            AnimatedVisibility(
+                visible = !compact,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                Column {
+                    Spacer(Modifier.height(12.dp))
+                    Text("写作、思考，或开启一段对话。", color = MutedInk,
+                        style = MaterialTheme.typography.bodyMedium)
+                    if (model.isNotBlank()) {
+                        Spacer(Modifier.height(28.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            AsterPillButton("一起想想", { onStart("帮我梳理一下这个想法：") }, compact = true,
+                                icon = Icons.Rounded.Lightbulb)
+                            AsterPillButton("写点什么", { onStart("我想写一段文字，帮我从这里开始：") }, compact = true,
+                                icon = Icons.Rounded.EditNote)
+                        }
                     }
                 }
             }
@@ -915,7 +988,12 @@ private fun ChatMessageItem(
                 if (message.citations.isNotEmpty()) {
                     CitationPanel(message.citations)
                 }
-                AnimatedVisibility(message.streamRecoveryCount > 0) {
+                val motionEnabled = LocalAsterMotionEnabled.current
+                AnimatedVisibility(
+                    visible = message.streamRecoveryCount > 0,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
                     StreamRecoveryStatus(
                         recovering = message.isRecovering,
                         streaming = message.isStreaming,
@@ -924,7 +1002,11 @@ private fun ChatMessageItem(
                         count = message.streamRecoveryCount
                     )
                 }
-                if (message.isInterrupted || message.isStopped) {
+                AnimatedVisibility(
+                    visible = message.isInterrupted || message.isStopped,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
                     Row(
                         Modifier.padding(top = 6.dp, start = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -933,7 +1015,7 @@ private fun ChatMessageItem(
                             if (message.isStopped) Icons.Rounded.StopCircle else Icons.Rounded.CloudOff,
                             null,
                             Modifier.size(14.dp),
-                            tint = if (message.isStopped) MutedInk else Accent
+                            tint = if (message.isStopped) MutedInk else AccentInk
                         )
                         Spacer(Modifier.width(6.dp))
                         Text(
@@ -943,7 +1025,11 @@ private fun ChatMessageItem(
                         )
                     }
                 }
-                if (message.isError) {
+                AnimatedVisibility(
+                    visible = message.isError,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
                     Row(
                         Modifier.padding(top = 6.dp, start = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -958,9 +1044,13 @@ private fun ChatMessageItem(
                         )
                     }
                 }
-                AnimatedVisibility(!message.isStreaming && message.content.isNotBlank()) {
-                    Column(Modifier.fillMaxWidth().padding(top = 9.dp)) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                AnimatedVisibility(
+                    visible = !message.isStreaming && message.content.isNotBlank(),
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
+                    Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             ConversationCopyAction(message.content)
                             if (!message.isError) {
                                 ConversationMessageAction(Icons.Rounded.FormatQuote, "引用追问", onQuoteReply)
@@ -994,8 +1084,8 @@ private fun ChatMessageItem(
                         }
                         AnimatedVisibility(
                             visible = showDetails,
-                            enter = fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()),
-                            exit = fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy())
+                            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                         ) {
                             Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
                                 RequestTransparencyPanel(message)
@@ -1007,12 +1097,12 @@ private fun ChatMessageItem(
                                     )
                                     AnimatedVisibility(
                                         visible = showPrevious,
-                                        enter = fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()),
-                                        exit = fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy())
+                                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                                     ) {
                                         Surface(
                                             color = SurfaceInset.copy(alpha = .7f), contentColor = Ink,
-                                            shape = RoundedCornerShape(13.dp),
+                                            shape = AsterShape.control,
                                             modifier = Modifier.fillMaxWidth().padding(top = 7.dp)
                                         ) {
                                             Text(
@@ -1096,12 +1186,14 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
         failed -> Danger
         else -> MutedInk
     }
+    val motionEnabled = LocalAsterMotionEnabled.current
     val chevronRotation by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
-        animationSpec = AsterSpring.jelly(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.jelly() },
         label = "tool-chevron"
     )
     val interactionSource = remember { MutableInteractionSource() }
+    val guideColor = Hairline
     val iconState = when {
         waiting -> "waiting"
         running -> "running"
@@ -1109,25 +1201,31 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
         else -> "completed"
     }
 
-    // 调用中与完成态完全统一：零外框、零胶囊背景盒，与思考面板同构；展开时以左侧 1.5dp 极细导引线承接。
+    // 调用中与完成态完全统一：零外框、零胶囊背景盒，与思考面板同构；展开时以 drawBehind 绘制左侧 1.5dp 导引线。
     Column(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
         Row(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .heightIn(min = 44.dp)
+                .clip(AsterShape.icon)
                 .clickable(
                     enabled = expandable,
                     interactionSource = interactionSource,
-                    indication = null
-                ) { expanded = !expanded }
-                .appleSpringPressable(pressedScale = 0.94f, enabled = expandable)
-                .padding(vertical = 4.dp, horizontal = 2.dp),
+                    indication = null,
+                    onClick = rememberAsterClick({ expanded = !expanded }, expandable)
+                )
+                .appleSpringPressable(pressedScale = 0.96f, enabled = expandable, enableHaptics = false, interactionSource = interactionSource)
+                .padding(vertical = 8.dp, horizontal = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             androidx.compose.animation.AnimatedContent(
                 targetState = iconState,
                 transitionSpec = {
-                    (fadeIn(AsterSpring.editorial()) + androidx.compose.animation.scaleIn(AsterSpring.jelly(), initialScale = 0.72f)) togetherWith
-                        (fadeOut(AsterSpring.snappy()) + androidx.compose.animation.scaleOut(AsterSpring.snappy(), targetScale = 0.72f))
+                    if (motionEnabled) {
+                        (fadeIn(AsterSpring.editorial()) + androidx.compose.animation.scaleIn(AsterSpring.jelly(), initialScale = 0.72f)) togetherWith
+                            (fadeOut(AsterSpring.snappy()) + androidx.compose.animation.scaleOut(AsterSpring.snappy(), targetScale = 0.72f))
+                    } else {
+                        fadeIn(androidx.compose.animation.core.snap()) togetherWith fadeOut(androidx.compose.animation.core.snap())
+                    }
                 },
                 label = "tool-status-icon"
             ) { state ->
@@ -1157,56 +1255,59 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
                 Icon(
                     Icons.Rounded.ChevronRight,
                     contentDescription = if (expanded) "收起工具详情" else "展开工具详情",
-                    modifier = Modifier.size(16.dp).graphicsLayer { rotationZ = chevronRotation },
+                    modifier = Modifier.size(16.dp).graphicsLayer {
+                        rotationZ = if (motionEnabled) chevronRotation else if (expanded) 90f else 0f
+                    },
                     tint = MutedInk.copy(alpha = 0.72f)
                 )
             }
         }
         AnimatedVisibility(
             visible = expanded,
-            enter = fadeIn(AsterSpring.editorial()) + expandVertically(expandFrom = Alignment.Top, animationSpec = AsterSpring.spatial()),
-            exit = fadeOut(AsterSpring.snappy()) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = AsterSpring.snappy())
+            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(expandFrom = Alignment.Top, animationSpec = AsterSpring.spatial()) else EnterTransition.None,
+            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = AsterSpring.snappy()) else ExitTransition.None
         ) {
-            Row(
+            Column(
                 Modifier
-                    .padding(top = 5.dp, start = 4.dp, bottom = 4.dp)
-                    .height(IntrinsicSize.Min)
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, start = 4.dp, bottom = 4.dp)
+                    .drawBehind {
+                        val barW = 1.5.dp.toPx()
+                        drawRoundRect(
+                            color = guideColor,
+                            topLeft = Offset.Zero,
+                            size = androidx.compose.ui.geometry.Size(barW, size.height),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(barW / 2f, barW / 2f)
+                        )
+                    }
+                    .padding(start = 13.5.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Box(
-                    Modifier
-                        .width(1.5.dp)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(Hairline)
-                )
-                Spacer(Modifier.width(12.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    activities.forEach { activity ->
-                        val itemRunning = activity.status == TOOL_STATUS_RUNNING
-                        val itemFailed = activity.status == TOOL_STATUS_FAILED
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            when {
-                                itemRunning -> AsterLoadingIndicator(size = 13.dp, tint = Accent)
-                                itemFailed -> Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(14.dp), tint = Danger)
-                                else -> Icon(
-                                    if (activity.name in setOf("web_search", DELEGATED_WEB_SEARCH_TOOL, FETCH_WEB_TOOL)) {
-                                        Icons.Rounded.TravelExplore
-                                    } else {
-                                        Icons.Rounded.Description
-                                    },
-                                    null,
-                                    Modifier.size(14.dp),
-                                    tint = MutedInk
-                                )
-                            }
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = activity.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (itemFailed) Danger else MutedInk,
-                                modifier = if (itemRunning) Modifier.claudeStreamingPulse() else Modifier
+                activities.forEach { activity ->
+                    val itemRunning = activity.status == TOOL_STATUS_RUNNING
+                    val itemFailed = activity.status == TOOL_STATUS_FAILED
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when {
+                            itemRunning -> AsterLoadingIndicator(size = 13.dp, tint = Accent)
+                            itemFailed -> Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(14.dp), tint = Danger)
+                            else -> Icon(
+                                if (activity.name in setOf("web_search", DELEGATED_WEB_SEARCH_TOOL, FETCH_WEB_TOOL)) {
+                                    Icons.Rounded.TravelExplore
+                                } else {
+                                    Icons.Rounded.Description
+                                },
+                                null,
+                                Modifier.size(14.dp),
+                                tint = MutedInk
                             )
                         }
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = activity.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (itemFailed) Danger else MutedInk,
+                            modifier = if (itemRunning) Modifier.claudeStreamingPulse() else Modifier
+                        )
                     }
                 }
             }
@@ -1216,6 +1317,9 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
 
 @Composable
 private fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (ChatFileAttachment) -> Unit) {
+    val dark = LocalThemeDark.current
+    val svgBg = if (dark) "#232320" else "#FFFDFA"
+    val svgFg = if (dark) "#F0EFEA" else "#141413"
     Column(Modifier.fillMaxWidth().padding(top = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         files.forEach { file ->
             if (file.mimeType.substringBefore(';') == "text/html") {
@@ -1223,9 +1327,9 @@ private fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (Ch
                 return@forEach
             }
             if (file.mimeType.substringBefore(';') == "image/svg+xml") {
-                // SVG 不是完整 HTML：包一层可自适应缩放的壳再交给 HtmlArtifactCard。
+                // SVG 不是完整 HTML：包一层自适应浅/深主题纸面壳再交给 HtmlArtifactCard。
                 HtmlArtifactCard(
-                    code = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;padding:8px;background:#fff;display:flex;justify-content:center}svg{max-width:100%;height:auto}</style></head><body>" +
+                    code = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;padding:8px;background:$svgBg;color:$svgFg;display:flex;justify-content:center}svg{max-width:100%;height:auto}</style></head><body>" +
                         file.content + "</body></html>",
                     filename = file.name
                 )
@@ -1233,24 +1337,26 @@ private fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (Ch
             }
             Surface(
                 color = Surface,
-                shape = RoundedCornerShape(15.dp),
+                shape = AsterShape.content,
                 border = BorderStroke(1.dp, Hairline.copy(alpha = .8f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(Modifier.padding(start = 12.dp, end = 7.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Description, null, Modifier.size(18.dp), tint = Accent)
+                Row(Modifier.padding(start = 12.dp, end = 8.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(36.dp).clip(AsterShape.icon).background(AccentSoft), contentAlignment = Alignment.Center) {
+                        Icon(Icons.Rounded.Description, null, Modifier.size(18.dp), tint = AccentInk)
                     }
-                    Spacer(Modifier.width(9.dp))
+                    Spacer(Modifier.width(10.dp))
                     Column(Modifier.weight(1f)) {
                         Text(file.name, style = MaterialTheme.typography.labelLarge, color = Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(formatFileSize(file.sizeBytes), style = MaterialTheme.typography.labelSmall, color = MutedInk)
                     }
-                    TextButton(onClick = { onSaveFile(file) }) {
-                        Icon(Icons.Rounded.Download, null, Modifier.size(17.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("下载")
-                    }
+                    Spacer(Modifier.width(8.dp))
+                    AsterPillButton(
+                        text = "下载",
+                        icon = Icons.Rounded.Download,
+                        compact = true,
+                        onClick = { onSaveFile(file) }
+                    )
                 }
             }
         }
@@ -1259,7 +1365,7 @@ private fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (Ch
 
 @Composable
 private fun CitationPanel(citations: List<ChatCitation>) {
-    val uriHandler = LocalUriHandler.current
+    val confirmLink = LocalConfirmLink.current
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Public, null, Modifier.size(13.dp), tint = MutedInk.copy(alpha = 0.78f))
@@ -1274,17 +1380,18 @@ private fun CitationPanel(citations: List<ChatCitation>) {
                     runCatching { URI(citation.url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
                 }
                 Surface(
-                    onClick = { runCatching { uriHandler.openUri(citation.url) } },
+                    onClick = rememberAsterClick({ confirmLink(citation.url) }),
                     interactionSource = interaction,
                     color = Surface,
                     contentColor = Ink,
                     border = BorderStroke(0.8.dp, Hairline),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.appleSpringPressable(pressedScale = 0.95f, interactionSource = interaction)
+                    shape = AsterShape.control,
+                    modifier = Modifier.appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = interaction)
                 ) {
                     Row(
                         Modifier
                             .widthIn(min = 148.dp, max = 252.dp)
+                            .heightIn(min = 48.dp)
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1297,7 +1404,7 @@ private fun CitationPanel(citations: List<ChatCitation>) {
                         ) {
                             Text(
                                 "${index + 1}",
-                                color = Accent,
+                                color = AccentInk,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
                             )
                         }
@@ -1362,9 +1469,16 @@ internal fun TokenUsagePanel(
     }
     val accentColor = when {
         hasCache -> Sage
-        hasCacheWrite || (waitingForReuse && usage.cacheEligible) -> Accent
+        hasCacheWrite || (waitingForReuse && usage.cacheEligible) -> AccentInk
         else -> MutedInk
     }
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val panelInteraction = remember { MutableInteractionSource() }
+    val chevronRotation by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.jelly() },
+        label = "token-usage-chevron"
+    )
     val title = when {
         hasCache -> "缓存命中 $hitPercent%"
         hasCacheWrite -> "已写入缓存 ${formatTokens(usage.cacheWriteTokens)}"
@@ -1386,13 +1500,17 @@ internal fun TokenUsagePanel(
     // 结果态退到描边线：命中与否靠图标和文字的颜色区分，不再发一整块色块
     // 和过程态、异常态争视觉权重。
     Surface(
-        onClick = { expanded = !expanded },
+        onClick = rememberAsterClick({ expanded = !expanded }),
+        interactionSource = panelInteraction,
         color = SurfaceInset.copy(alpha = 0.55f),
         contentColor = Ink,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+        shape = AsterShape.control,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp)
+            .appleSpringPressable(pressedScale = 0.985f, enableHaptics = false, interactionSource = panelInteraction)
     ) {
-        Column(Modifier.padding(horizontal = 11.dp, vertical = 9.dp)) {
+        Column(Modifier.heightIn(min = 48.dp).padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.Center) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     when {
@@ -1409,21 +1527,28 @@ internal fun TokenUsagePanel(
                 Text(title, color = accentColor, style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
                 Text(summary, color = MutedInk, style = MaterialTheme.typography.labelMedium)
                 Spacer(Modifier.width(4.dp))
-                Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = MutedInk, modifier = Modifier.size(17.dp))
+                Icon(
+                    Icons.Rounded.ExpandMore,
+                    null,
+                    tint = MutedInk,
+                    modifier = Modifier.size(17.dp).graphicsLayer {
+                        rotationZ = if (motionEnabled) chevronRotation else if (expanded) 180f else 0f
+                    }
+                )
             }
             if (hasCache || hasCacheWrite) {
                 Spacer(Modifier.height(7.dp))
-                LinearProgressIndicator(
-                    progress = { (if (hasCache) usage.cacheHitRate else usage.cacheWriteTokens.toFloat() / usage.inputTokens.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
+                AsterProgressBar(
+                    progress = (if (hasCache) usage.cacheHitRate else usage.cacheWriteTokens.toFloat() / usage.inputTokens.coerceAtLeast(1)).coerceIn(0f, 1f),
+                    height = 4.dp,
                     color = if (hasCache) Sage else Accent,
-                    trackColor = if (hasCache) SageSoft else AccentSoft
+                    trackColor = if (hasCache) Sage.copy(alpha = 0.16f) else Accent.copy(alpha = 0.18f)
                 )
             }
             AnimatedVisibility(
                 visible = expanded,
-                enter = fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()),
-                exit = fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy())
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column(Modifier.padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     UsageLine(
@@ -1746,7 +1871,7 @@ internal fun StructuredMessageText(
                 key(index) {
                     if (index % 2 == 1) {
                         val lines = raw.trim('\n').lines()
-                        val language = lines.firstOrNull()?.takeIf { it.matches(Regex("[A-Za-z0-9_+.#-]{1,20}")) }
+                        val language = lines.firstOrNull()?.takeIf { it.matches(CODE_LANGUAGE_REGEX) }
                         val code = if (language != null) lines.drop(1).joinToString("\n") else raw.trim('\n')
                         if (language?.lowercase() in setOf("html", "htm")) {
                             HtmlArtifactCard(
@@ -1794,18 +1919,21 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
             copied = false
         }
     }
+    val motionEnabled = LocalAsterMotionEnabled.current
     Surface(
         color = SurfaceInset,
         contentColor = Ink,
-        shape = RoundedCornerShape(16.dp),
+        shape = AsterShape.content,
         border = BorderStroke(1.dp, Hairline),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .animateContentSize(AsterSpring.motion(motionEnabled) { AsterSpring.spatial() })
     ) {
         Column {
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(start = 14.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -1820,15 +1948,17 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                 )
                 val wrapInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    onClick = { softWrap = !softWrap },
+                    onClick = rememberAsterClick({ softWrap = !softWrap }),
                     interactionSource = wrapInteraction,
                     color = Color.Transparent,
-                    contentColor = if (softWrap) Accent else MutedInk,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.appleSpringPressable(pressedScale = 0.92f, interactionSource = wrapInteraction)
+                    contentColor = if (softWrap) AccentInk else MutedInk,
+                    shape = AsterShape.icon,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .appleSpringPressable(pressedScale = 0.93f, enableHaptics = false, interactionSource = wrapInteraction)
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                        Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.AutoMirrored.Rounded.WrapText, "自动换行", Modifier.size(14.dp))
@@ -1838,19 +1968,21 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                 }
                 val copyInteraction = remember { MutableInteractionSource() }
                 Surface(
-                    onClick = {
+                    onClick = rememberAsterClick({
                         context.getSystemService(android.content.ClipboardManager::class.java)
                             .setPrimaryClip(android.content.ClipData.newPlainText("code", code))
                         copied = true
-                    },
+                    }),
                     interactionSource = copyInteraction,
                     color = Color.Transparent,
-                    contentColor = if (copied) Accent else MutedInk,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.appleSpringPressable(pressedScale = 0.92f, interactionSource = copyInteraction)
+                    contentColor = if (copied) AccentInk else MutedInk,
+                    shape = AsterShape.icon,
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .appleSpringPressable(pressedScale = 0.93f, enableHaptics = false, interactionSource = copyInteraction)
                 ) {
                     Row(
-                        Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -1876,7 +2008,7 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                     softWrap = softWrap,
                     modifier = Modifier
                         .then(if (softWrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(rememberScrollState()))
-                        .padding(start = 14.dp, end = 14.dp, bottom = if (collapsible) 6.dp else 14.dp, top = 4.dp)
+                        .padding(start = 14.dp, end = 14.dp, bottom = if (collapsible) 4.dp else 14.dp, top = 4.dp)
                 )
             }
             if (selectable) SelectionContainer { contentBlock() } else contentBlock()
@@ -1885,15 +2017,20 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .clickable(interactionSource = expandInteraction, indication = null) { collapsed = !collapsed }
-                        .appleSpringPressable(pressedScale = 0.97f, interactionSource = expandInteraction)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                        .heightIn(min = 44.dp)
+                        .clickable(
+                            interactionSource = expandInteraction,
+                            indication = null,
+                            onClick = rememberAsterClick({ collapsed = !collapsed })
+                        )
+                        .appleSpringPressable(pressedScale = 0.97f, enableHaptics = false, interactionSource = expandInteraction)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         if (collapsed) "展开全部 $totalLines 行代码" else "收起长代码",
-                        color = Accent,
+                        color = AccentInk,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium)
                     )
                 }
@@ -1967,7 +2104,7 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                 flushQuote()
                 result += MarkdownBlock(1, line.trim(), level = 2)
             }
-            line.matches(Regex("""^#{1,6}\s+.*""")) -> {
+            line.matches(MARKDOWN_HEADING_REGEX) -> {
                 flushParagraph()
                 flushQuote()
                 val level = line.takeWhile { it == '#' }.length
@@ -1978,7 +2115,7 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                 flushQuote()
                 result += MarkdownBlock(2, line.drop(2).trim(), marker = "•")
             }
-            line.matches(Regex("""^\d+[.)]\s+.*""")) -> {
+            line.matches(MARKDOWN_ORDERED_LIST_REGEX) -> {
                 flushParagraph()
                 flushQuote()
                 result += MarkdownBlock(2, line.substringAfter(' ').trim(), marker = line.substringBefore(' ').trim())
@@ -2060,9 +2197,11 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
         if (loaded != null) bytes = loaded else downloadFailed = true
     }
     val shown = bytes ?: url
-    val request = ImageRequest.Builder(context).data(shown).crossfade(false)
-    if (bytes == null) chatImageHeaders(url).forEach { (name, value) -> request.addHeader(name, value) }
-    val model = request.build()
+    val model = remember(context, shown, bytes == null) {
+        val request = ImageRequest.Builder(context).data(shown).crossfade(false)
+        if (bytes == null) chatImageHeaders(url).forEach { (name, value) -> request.addHeader(name, value) }
+        request.build()
+    }
     if (zoomed) ZoomedChatImage(model, alt.ifBlank { "图片" }) { zoomed = false }
     val fitted = known?.let { fittedImageDp(it.first, it.second, maxWidth = 440f, maxHeight = 480f) }
     val frame = when {
@@ -2110,65 +2249,82 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
 
 @Composable
 private fun ZoomedChatImage(model: ImageRequest, description: String, onDismiss: () -> Unit) {
-    var scale by remember { mutableFloatStateOf(1f) }
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember { androidx.compose.animation.core.Animatable(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
-    val animatedScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = scale,
-        animationSpec = AsterSpring.spatial(),
-        label = "zoomed-image-pinch-scale"
-    )
     val animatedDragY by androidx.compose.animation.core.animateFloatAsState(
         targetValue = dismissDragY,
-        animationSpec = AsterSpring.spatial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
         label = "zoomed-image-drag-y"
     )
-    val transform = rememberTransformableState { zoom, pan, _ ->
-        scale = (scale * zoom).coerceIn(1f, 5f)
-        offset = if (scale <= 1f) Offset.Zero else offset + pan
+    var visible by remember { mutableStateOf(!motionEnabled) }
+    var exiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    fun requestDismiss() {
+        if (exiting) return
+        if (!motionEnabled) { onDismiss(); return }
+        exiting = true
+        visible = false
+        scope.launch { delay(145); onDismiss() }
     }
-    val motionEnabled = LocalAsterMotionEnabled.current
-    var entered by remember { mutableStateOf(!motionEnabled) }
-    LaunchedEffect(Unit) { entered = true }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val next = (scaleAnim.value * zoom).coerceIn(1f, 5f)
+        scope.launch { scaleAnim.snapTo(next) }
+        offset = if (next <= 1f) Offset.Zero else offset + pan
+    }
     val entryScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (entered) 1f else 0.90f,
-        animationSpec = if (motionEnabled) AsterSpring.jelly() else androidx.compose.animation.core.snap(),
+        targetValue = if (visible) 1f else 0.90f,
+        animationSpec = if (!motionEnabled) androidx.compose.animation.core.snap()
+            else if (visible) AsterSpring.jelly() else tween(140, easing = AsterEase),
         label = "zoomed-image-scale"
     )
-    val backdropAlpha = (0.94f * (1f - (abs(animatedDragY) / 720f).coerceIn(0f, 0.55f)))
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    val entryAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!motionEnabled) androidx.compose.animation.core.snap()
+            else if (visible) AsterSpring.editorial() else tween(135, easing = AsterEase),
+        label = "zoomed-image-alpha"
+    )
+    val backdropBase = Night
+    Dialog(onDismissRequest = ::requestDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(
             Modifier
                 .fillMaxSize()
-                .background(Night.copy(alpha = backdropAlpha))
+                .drawBehind {
+                    val dragFade = 1f - (abs(animatedDragY) / 720f).coerceIn(0f, 0.55f)
+                    val a = 0.94f * dragFade * (if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f)
+                    drawRect(backdropBase.copy(alpha = a))
+                }
                 .pointerInput(Unit) {
                     detectTapGestures(
                         onDoubleTap = {
-                            if (scale > 1.05f) {
-                                scale = 1f
-                                offset = Offset.Zero
-                            } else {
-                                scale = 2.4f
+                            val target = if (scaleAnim.value > 1.05f) 1f else 2.4f
+                            if (target == 1f) offset = Offset.Zero
+                            scope.launch {
+                                if (motionEnabled) scaleAnim.animateTo(target, AsterSpring.spatial())
+                                else scaleAnim.snapTo(target)
                             }
                         },
-                        onTap = { if (scale <= 1.02f) onDismiss() }
+                        onTap = { if (scaleAnim.value <= 1.02f) requestDismiss() }
                     )
                 }
-                .pointerInput(scale) {
-                    if (scale <= 1.02f) {
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (abs(dismissDragY) > 160f) onDismiss() else dismissDragY = 0f
-                            },
-                            onDragCancel = { dismissDragY = 0f }
-                        ) { _, dragAmount ->
-                            dismissDragY += dragAmount
-                        }
+                .pointerInput(Unit) {
+                    detectVerticalDragGestures(
+                        onDragEnd = {
+                            if (scaleAnim.value <= 1.02f && abs(dismissDragY) > 160f) requestDismiss()
+                            else dismissDragY = 0f
+                        },
+                        onDragCancel = { dismissDragY = 0f }
+                    ) { _, dragAmount ->
+                        if (scaleAnim.value <= 1.02f) dismissDragY += dragAmount
                     }
                 }
                 .graphicsLayer {
-                    scaleX = if (motionEnabled) entryScale else 1f
-                    scaleY = if (motionEnabled) entryScale else 1f
+                    val s = if (motionEnabled) entryScale else 1f
+                    scaleX = s
+                    scaleY = s
+                    alpha = if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f
                 },
             contentAlignment = Alignment.Center
         ) {
@@ -2177,8 +2333,8 @@ private fun ZoomedChatImage(model: ImageRequest, description: String, onDismiss:
                 contentDescription = description,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().graphicsLayer {
-                    scaleX = animatedScale
-                    scaleY = animatedScale
+                    scaleX = scaleAnim.value
+                    scaleY = scaleAnim.value
                     translationX = offset.x
                     translationY = offset.y + animatedDragY
                 }.transformable(transform)
@@ -2322,27 +2478,34 @@ private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error:
                         modifier = Modifier.weight(1f), color = MutedInk,
                         style = MaterialTheme.typography.labelSmall
                     )
+                    var tableCopied by remember(table) { mutableStateOf(false) }
+                    LaunchedEffect(tableCopied) {
+                        if (tableCopied) {
+                            kotlinx.coroutines.delay(1600)
+                            tableCopied = false
+                        }
+                    }
                     if (horizontallyScrollable) {
                         Icon(
                             Icons.Rounded.SwapHoriz,
                             contentDescription = "左右滑动查看完整表格",
-                            tint = Accent,
+                            tint = AccentInk,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(3.dp))
                     }
-                    IconButton(
+                    AsterIconButton(
+                        icon = if (tableCopied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        contentDescription = if (tableCopied) "已复制表格" else "复制表格",
+                        tint = if (tableCopied) AccentInk else MutedInk,
                         onClick = {
                             context.getSystemService(android.content.ClipboardManager::class.java)
                                 .setPrimaryClip(
                                     android.content.ClipData.newPlainText("Aster 表格", markdownTableToTsv(table))
                                 )
-                            Toast.makeText(context, "表格已复制", Toast.LENGTH_SHORT).show()
-                        },
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Icon(Icons.Outlined.ContentCopy, "复制表格", Modifier.size(17.dp), tint = MutedInk)
-                    }
+                            tableCopied = true
+                        }
+                    )
                 }
                 HorizontalDivider(color = Hairline)
                 Column(
@@ -2511,20 +2674,22 @@ private fun ReadableText(
             appendInlineContent(ASTER_CURSOR_TAG, "✦")
         }
     }
-    val inlineContent = if (showWritingCursor) {
-        mapOf(
-            ASTER_CURSOR_TAG to InlineTextContent(
-                Placeholder(
-                    width = 14.sp,
-                    height = 14.sp,
-                    placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
-                )
-            ) {
-                AsterMark(Modifier.fillMaxSize().graphicsLayer { alpha = 0.72f })
-            }
-        )
-    } else {
-        emptyMap()
+    val inlineContent = remember(showWritingCursor) {
+        if (showWritingCursor) {
+            mapOf(
+                ASTER_CURSOR_TAG to InlineTextContent(
+                    Placeholder(
+                        width = 14.sp,
+                        height = 14.sp,
+                        placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                    )
+                ) {
+                    AsterMark(Modifier.fillMaxSize().graphicsLayer { alpha = 0.72f })
+                }
+            )
+        } else {
+            emptyMap()
+        }
     }
     val contentBlock: @Composable () -> Unit = {
         Text(
@@ -2555,19 +2720,21 @@ private fun AsterWritingCursorLine(error: Boolean) {
 
 @Composable
 internal fun ModelWorkingFoot(caption: String) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     val density = LocalDensity.current
-    val transition = rememberInfiniteTransition(label = "model-working")
-    val beat by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Restart),
-        label = "model-working-beat"
-    )
-    val lift = with(density) { 4.dp.toPx() } * sin(PI * beat).toFloat()
-    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-        AsterMark(
-            Modifier.size(18.dp).graphicsLayer { translationY = -lift }
+    val maxLiftPx = with(density) { 4.dp.toPx() }
+    val motionModifier = if (motionEnabled) {
+        val transition = rememberInfiniteTransition(label = "model-working")
+        val beat = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing), RepeatMode.Restart),
+            label = "model-working-beat"
         )
+        Modifier.graphicsLayer { translationY = -maxLiftPx * sin(PI * beat.value).toFloat() }
+    } else Modifier
+    Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        AsterMark(Modifier.size(18.dp).then(motionModifier))
         Spacer(Modifier.width(8.dp))
         Text(caption, color = MutedInk, style = MaterialTheme.typography.labelLarge)
     }
@@ -2599,52 +2766,65 @@ private fun LinkConfirm(content: @Composable () -> Unit) {
 
 @Composable
 private fun inlineMarkdown(text: String): AnnotatedString {
-    val base = buildAnnotatedString {
-        readingSpans(text).forEach { span ->
-            when (span) {
-                is ReadingSpan.Name -> {
-                    pushStyle(SpanStyle(color = NameInk, fontWeight = FontWeight.Medium))
-                    append(span.value)
-                    pop()
+    val confirmLink = LocalConfirmLink.current
+    val citations = LocalMessageCitations.current
+    val nameInk = NameInk
+    val accentInk = AccentInk
+    val accentSoft = AccentSoft
+    return remember(text, citations, nameInk, accentInk, accentSoft, confirmLink) {
+        val base = buildAnnotatedString {
+            readingSpans(text).forEach { span ->
+                when (span) {
+                    is ReadingSpan.Name -> {
+                        pushStyle(SpanStyle(color = nameInk, fontWeight = FontWeight.Medium))
+                        append(span.value)
+                        pop()
+                    }
+                    is ReadingSpan.Text -> append(
+                        buildBasicInlineMarkdown(span.value, confirmLink, citations, nameInk, accentInk, accentSoft)
+                    )
                 }
-                is ReadingSpan.Text -> append(basicInlineMarkdown(span.value))
             }
         }
-    }
-    val source = base.text
-    return buildAnnotatedString {
-        append(base)
-        var cursor = 0
-        while (cursor < source.length) {
-            val start = source.indexOf('『', cursor)
-            if (start < 0) break
-            val end = source.indexOf('』', start + 1)
-            if (end < 0) break
-            addStyle(
-                SpanStyle(color = AccentInk),
-                start = start,
-                end = end + 1
-            )
-            cursor = end + 1
+        val source = base.text
+        buildAnnotatedString {
+            append(base)
+            var cursor = 0
+            while (cursor < source.length) {
+                val start = source.indexOf('『', cursor)
+                if (start < 0) break
+                val end = source.indexOf('』', start + 1)
+                if (end < 0) break
+                addStyle(
+                    SpanStyle(color = accentInk),
+                    start = start,
+                    end = end + 1
+                )
+                cursor = end + 1
+            }
         }
     }
 }
 
-@Composable
-private fun basicInlineMarkdown(text: String): AnnotatedString = buildAnnotatedString {
+private fun buildBasicInlineMarkdown(
+    text: String,
+    confirmLink: (String) -> Unit,
+    citations: List<ChatCitation>,
+    nameInk: Color,
+    accentInk: Color,
+    accentSoft: Color
+): AnnotatedString = buildAnnotatedString {
     var index = 0
-    val confirmLink = LocalConfirmLink.current
-    val citations = LocalMessageCitations.current
-    val linkStyle = TextLinkStyles(SpanStyle(color = NameInk, textDecoration = TextDecoration.Underline))
+    val linkStyle = TextLinkStyles(SpanStyle(color = nameInk, textDecoration = TextDecoration.Underline))
     val citationStyle = TextLinkStyles(
         SpanStyle(
-            color = Accent,
-            background = AccentSoft.copy(alpha = 0.72f),
+            color = accentInk,
+            background = accentSoft.copy(alpha = 0.78f),
             fontWeight = FontWeight.SemiBold,
             fontSize = 11.5.sp
         )
     )
-    val tokens = listOf("**", "__", "~~", "`", "*", "_")
+    val tokens = INLINE_MARKDOWN_TOKENS
     while (index < text.length) {
         val link = linkAt(text, index)
         if (link != null) {
@@ -2655,7 +2835,7 @@ private fun basicInlineMarkdown(text: String): AnnotatedString = buildAnnotatedS
             continue
         }
         if (citations.isNotEmpty() && text[index] == '[') {
-            val match = INLINE_CITATION_REGEX.find(text.substring(index))
+            val match = INLINE_CITATION_REGEX.find(text, index)?.takeIf { it.range.first == index }
             val num = match?.groupValues?.get(1)?.toIntOrNull()
             if (match != null && num != null && num in 1..citations.size) {
                 val targetCitation = citations[num - 1]
@@ -2670,16 +2850,16 @@ private fun basicInlineMarkdown(text: String): AnnotatedString = buildAnnotatedS
         if (token != null) {
             val end = text.indexOf(token, index + token.length)
             val inner = if (end > index + token.length) text.substring(index + token.length, end) else null
-            val allowed = inner != null && (token !in setOf("*", "_") || emphasisSpanAllowed(inner))
+            val allowed = inner != null && (token !in INLINE_EMPHASIS_TOKENS || emphasisSpanAllowed(inner))
             if (inner != null && allowed) {
                 val style = when (token) {
                     "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
                     "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    "`" -> SpanStyle(fontFamily = FontFamily.Monospace, color = AccentInk)
+                    "`" -> SpanStyle(fontFamily = FontFamily.Monospace, color = accentInk)
                     else -> SpanStyle(fontStyle = FontStyle.Italic)
                 }
                 pushStyle(style)
-                append(basicInlineMarkdown(text.substring(index + token.length, end)))
+                append(buildBasicInlineMarkdown(inner, confirmLink, citations, nameInk, accentInk, accentSoft))
                 pop()
                 index = end + token.length
             } else {
@@ -2706,7 +2886,7 @@ private fun AskUserCard(
     Surface(
         color = Surface,
         contentColor = Ink,
-        shape = RoundedCornerShape(22.dp),
+        shape = AsterShape.card,
         border = BorderStroke(1.dp, Hairline),
         shadowElevation = 4.dp,
         modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, bottom = 8.dp)
@@ -2716,18 +2896,13 @@ private fun AskUserCard(
             prompt.options.forEach { option ->
                 val custom = option == ASK_USER_CUSTOM_OPTION
                 if (custom && writing) {
-                    OutlinedTextField(
+                    AsterTextField(
                         value = draft,
                         onValueChange = onDraft,
-                        placeholder = { Text(option) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedContainerColor = Canvas,
-                            unfocusedContainerColor = Canvas,
-                            focusedBorderColor = Accent,
-                            unfocusedBorderColor = Hairline
-                        ),
+                        placeholder = option,
+                        showClearButton = true,
+                        containerColor = Canvas,
+                        shape = AsterShape.content,
                         modifier = Modifier.fillMaxWidth()
                     )
                     AsterPillButton(
@@ -2979,23 +3154,26 @@ private fun ChatToolsSheet(
             Icons.Rounded.Image, "剧情插图 · 实验", "仅此会话 · 每轮额外提炼一次并绘图一张\n$illustrationChannel · nai-diffusion-5-full",
             illustrationsEnabled, onIllustrationsToggle
         )
-        TextButton(onClick = onConfigureIllustrationService, modifier = Modifier.fillMaxWidth()) {
-            Icon(Icons.Rounded.Dns, null, Modifier.size(18.dp))
-            Spacer(Modifier.width(7.dp))
-            Text("配置剧情插图服务")
-        }
+        AsterPillButton(
+            text = "配置剧情插图服务",
+            icon = Icons.Rounded.Dns,
+            compact = true,
+            onClick = onConfigureIllustrationService,
+            modifier = Modifier.fillMaxWidth()
+        )
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Surface(color = Surface, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Surface(color = Surface, shape = AsterShape.card, modifier = Modifier.fillMaxWidth()) {
                 Row(
                     Modifier
-                        .clickable { onOpenPromptInjection() }
-                        .padding(horizontal = 13.dp, vertical = 12.dp),
+                        .clickable(onClick = rememberAsterClick(onOpenPromptInjection))
+                        .heightIn(min = 68.dp)
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         Modifier
                             .size(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .clip(AsterShape.icon)
                             .background(if (promptInjectionEnabled) AccentSoft else SurfaceInset),
                         contentAlignment = Alignment.Center
                     ) {
@@ -3003,25 +3181,26 @@ private fun ChatToolsSheet(
                             Icons.Rounded.AutoAwesome,
                             null,
                             Modifier.size(19.dp),
-                            tint = if (promptInjectionEnabled) Accent else MutedInk
+                            tint = if (promptInjectionEnabled) AccentInk else MutedInk
                         )
                     }
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (promptInjectionEnabled) "提示词注入 · $promptInjectionCount 项生效" else "提示词按需注入 (Ny-Gemini 越狱)",
+                            if (promptInjectionEnabled) "提示词注入 · $promptInjectionCount 项生效" else "提示词按需注入",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "点击配置按需注入条目、Tool 序列化隧道与零宽防审查",
+                            "点击配置按需注入条目、序列化隧道与零宽选项",
                             style = MaterialTheme.typography.labelSmall,
                             color = MutedInk,
                             lineHeight = 16.sp
                         )
                     }
-                    Switch(checked = promptInjectionEnabled, onCheckedChange = onPromptInjectionToggle)
+                    Spacer(Modifier.width(8.dp))
+                    AsterSwitch(checked = promptInjectionEnabled, onCheckedChange = onPromptInjectionToggle)
                 }
             }
             ComposerToolToggle(Icons.Rounded.TravelExplore, "联网搜索", "回答时参考网页信息",
