@@ -1,8 +1,11 @@
 package com.adong.adchat.ui.screens
 
 import android.Manifest
+import android.content.ClipboardManager
+import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
+import android.util.LruCache
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -10,9 +13,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -41,15 +42,15 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -59,14 +60,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.adong.adchat.media.*
-import com.adong.adchat.ui.components.AdConfirmDialog
-import com.adong.adchat.ui.media.*
-import com.adong.adchat.ui.media.VideoToGifSheet
-import com.adong.adchat.ui.media.VideoToGifViewModel
 import com.adong.adchat.ui.components.*
+import com.adong.adchat.ui.media.*
 import com.adong.adchat.ui.theme.*
-import java.text.SimpleDateFormat
-import java.util.Date
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -122,115 +121,118 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
     }
     BackHandler(enabled = state.phase == MediaWorkspacePhase.Verification) { vm.cancelResolve() }
 
-    Scaffold(
-        containerColor = Canvas,
-        snackbarHost = {
-            SnackbarHost(
-                hostState = snackbarHostState,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-            ) { data ->
-                AsterPaperSnackbar(
-                    message = data.visuals.message,
-                    actionLabel = data.visuals.actionLabel,
-                    onAction = { data.performAction() },
-                    onDismiss = { data.dismiss() }
-                )
-            }
-        }
-    ) { scaffoldPadding ->
-        Column(Modifier.fillMaxSize().padding(scaffoldPadding).consumeWindowInsets(scaffoldPadding)) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+
+    Box(Modifier.fillMaxSize().background(Canvas)) {
+        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
             AsterPageHeader("下载", onOpenDrawer, Modifier.padding(horizontal = 8.dp))
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
-            contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 32.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            item { MediaHeader() }
-            item {
-                LinkInputCard(
-                    value = state.input,
-                    detectedPlatform = state.detectedPlatform,
-                    biliSession = state.biliSession,
-                    busy = state.phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading),
-                    onValueChange = vm::updateInput,
-                    onOpenBiliAuth = { biliAuthDialogVisible = true },
-                    onResolve = vm::resolve
-                )
-            }
-            item {
-                AnimatedContent(
-                    targetState = state.phase,
-                    // Progress/verification updates belong to the existing card. Retain its
-                    // WebView/card state instead of crossfading two copies of the workspace.
-                    contentKey = { phase -> when (phase) {
-                        MediaWorkspacePhase.Verification -> MediaWorkspacePhase.Resolving
-                        MediaWorkspacePhase.Downloading -> MediaWorkspacePhase.Ready
-                        else -> phase
-                    } },
-                    transitionSpec = {
-                        ((fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.spatial()) { it / 20 }) togetherWith
-                            (fadeOut(AsterSpring.editorial()) + slideOutVertically(AsterSpring.spatial()) { -it / 24 }))
-                            // Verification owns its height animation; avoid nesting another
-                            // workspace size spring around the WebView and progress updates.
-                            .using(null)
-                    },
-                    label = "media-workspace"
-                ) { phase ->
-                    when (phase) {
-                        MediaWorkspacePhase.Idle -> CompactCapabilities()
-                        MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification -> {
-                            state.resolveRequest?.let { request ->
-                                DouyinResolverCard(
-                                    request, phase == MediaWorkspacePhase.Verification, state.resolverMessage,
-                                    { vm.onResolverProgress(it, request.token) },
-                                    { vm.onVerificationRequired(it, request.token) },
-                                    { vm.onResolved(it, request.token) },
-                                    { vm.onResolveFailed(it, request.token) }, vm::cancelResolve
-                                )
-                            } ?: RemoteResolverCard(state.detectedPlatform, state.resolverMessage, vm::cancelResolve)
-                        }
-                        MediaWorkspacePhase.Ready, MediaWorkspacePhase.Downloading -> state.resolvedMedia?.let { media ->
-                            val record = state.downloads.firstOrNull {
-                                it.videoId == media.videoId && it.platform == media.platform &&
-                                    (it.qualityLabel == media.qualityLabel || media.availableVariants.size <= 1)
+            LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
+                contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 32.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                item(key = "header") { MediaHeader() }
+                item(key = "input-card") {
+                    LinkInputCard(
+                        value = state.input,
+                        detectedPlatform = state.detectedPlatform,
+                        biliSession = state.biliSession,
+                        busy = state.phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading),
+                        onValueChange = vm::updateInput,
+                        onOpenBiliAuth = { biliAuthDialogVisible = true },
+                        onResolve = vm::resolve
+                    )
+                }
+                item(key = "workspace") {
+                    AnimatedContent(
+                        targetState = state.phase,
+                        // Progress/verification updates belong to the existing card. Retain its
+                        // WebView/card state instead of crossfading two copies of the workspace.
+                        contentKey = { phase -> when (phase) {
+                            MediaWorkspacePhase.Verification -> MediaWorkspacePhase.Resolving
+                            MediaWorkspacePhase.Downloading -> MediaWorkspacePhase.Ready
+                            else -> phase
+                        } },
+                        transitionSpec = {
+                            if (motionEnabled) {
+                                ((fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.spatial()) { it / 20 }) togetherWith
+                                    (fadeOut(AsterSpring.editorial()) + slideOutVertically(AsterSpring.spatial()) { -it / 24 }))
+                                    .using(null)
+                            } else {
+                                (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
                             }
-                            ResolvedMediaCard(
-                                media,
-                                phase == MediaWorkspacePhase.Downloading,
-                                state.savingToGallery,
-                                state.downloadProgress,
-                                record,
-                                state.biliSession,
-                                vm::selectVariant,
-                                { biliAuthDialogVisible = true },
-                                vm::startDownload,
-                                vm::openDownload,
-                                vm::cancelDownload
-                            )
+                        },
+                        label = "media-workspace"
+                    ) { phase ->
+                        when (phase) {
+                            MediaWorkspacePhase.Idle -> CompactCapabilities()
+                            MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification -> {
+                                state.resolveRequest?.let { request ->
+                                    DouyinResolverCard(
+                                        request, phase == MediaWorkspacePhase.Verification, state.resolverMessage,
+                                        { vm.onResolverProgress(it, request.token) },
+                                        { vm.onVerificationRequired(it, request.token) },
+                                        { vm.onResolved(it, request.token) },
+                                        { vm.onResolveFailed(it, request.token) }, vm::cancelResolve
+                                    )
+                                } ?: RemoteResolverCard(state.detectedPlatform, state.resolverMessage, vm::cancelResolve)
+                            }
+                            MediaWorkspacePhase.Ready, MediaWorkspacePhase.Downloading -> state.resolvedMedia?.let { media ->
+                                val record = state.downloads.firstOrNull {
+                                    it.videoId == media.videoId && it.platform == media.platform &&
+                                        (it.qualityLabel == media.qualityLabel || media.availableVariants.size <= 1)
+                                }
+                                ResolvedMediaCard(
+                                    media,
+                                    phase == MediaWorkspacePhase.Downloading,
+                                    state.savingToGallery,
+                                    state.downloadProgress,
+                                    record,
+                                    state.biliSession,
+                                    vm::selectVariant,
+                                    { biliAuthDialogVisible = true },
+                                    vm::startDownload,
+                                    vm::openDownload,
+                                    vm::cancelDownload
+                                )
+                            }
+                            MediaWorkspacePhase.Error -> ErrorCard(state.errorMessage, state.input.isNotBlank(), vm::resolve)
                         }
-                        MediaWorkspacePhase.Error -> ErrorCard(state.errorMessage, state.input.isNotBlank(), vm::resolve)
                     }
                 }
-            }
-            item { DownloadSectionHeader(state.downloads.size) }
-            if (state.downloads.isEmpty()) item { EmptyDownloadHistory() }
-            else items(state.downloads, key = MediaDownloadRecord::id) { record ->
-                DownloadHistoryItem(
-                    record = record,
-                    onOpen = { vm.openDownload(record) },
-                    onShare = { vm.shareDownload(record) },
-                    onDelete = { deleteCandidate = record },
-                    onConvertToGif = if (record.isGifFile()) null else {
-                        {
-                            gifSource = record
-                            gifVm.start(record)
+                item(key = "history-header") { DownloadSectionHeader(state.downloads.size) }
+                if (state.downloads.isEmpty()) item(key = "history-empty") { EmptyDownloadHistory() }
+                else items(state.downloads, key = MediaDownloadRecord::id) { record ->
+                    DownloadHistoryItem(
+                        record = record,
+                        modifier = Modifier.animateItem(),
+                        onOpen = { vm.openDownload(record) },
+                        onShare = { vm.shareDownload(record) },
+                        onDelete = { deleteCandidate = record },
+                        onConvertToGif = if (record.isGifFile()) null else {
+                            {
+                                gifSource = record
+                                gifVm.start(record)
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
-    }
-
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+        ) { data ->
+            AsterPaperSnackbar(
+                message = data.visuals.message,
+                actionLabel = data.visuals.actionLabel,
+                onAction = { data.performAction() },
+                onDismiss = { data.dismiss() }
+            )
+        }
     }
 
     deleteCandidate?.let { record ->
@@ -263,6 +265,7 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                 pendingGifGalleryRecord = record
                 gifGalleryPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             },
+            onNotice = vm::showNotice,
             onDismiss = {
                 gifSource = null
                 pendingGifGalleryRecord = null
@@ -290,10 +293,13 @@ private fun LinkInputCard(
     onOpenBiliAuth: () -> Unit,
     onResolve: () -> Unit
 ) {
-    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    val haptics = LocalHapticFeedback.current
-    Surface(color = Surface, shape = RoundedCornerShape(24.dp)) {
+    Surface(
+        color = Surface,
+        shape = AsterShape.editor,
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.7f))
+    ) {
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Link, null, Modifier.size(21.dp), tint = AccentInk)
@@ -304,33 +310,43 @@ private fun LinkInputCard(
                     compact = true,
                     enabled = !busy,
                     onClick = {
-                        clipboard.getText()?.text?.takeIf(String::isNotBlank)?.let(onValueChange)
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        val clipboard = context.getSystemService(ClipboardManager::class.java)
+                        val clip = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                        clip?.takeIf(String::isNotBlank)?.let(onValueChange)
                     }
                 )
             }
             Spacer(Modifier.height(10.dp))
-            OutlinedTextField(value = value, onValueChange = onValueChange,
-                modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 4,
-                placeholder = { Text("粘贴链接或完整的分享文字…", style = MaterialTheme.typography.bodyMedium) },
-                enabled = !busy, textStyle = MaterialTheme.typography.bodyMedium,
+            AsterTextField(
+                value = value,
+                onValueChange = onValueChange,
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = false,
+                minLines = 3,
+                maxLines = 4,
+                placeholder = "粘贴链接或完整的分享文字…",
+                enabled = !busy,
+                showClearButton = true,
+                clearContentDescription = "清空链接",
+                containerColor = Canvas,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = {
                     if (value.isNotBlank() && !busy) { focusManager.clearFocus(); onResolve() }
-                }), shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(focusedContainerColor = Color.Transparent,
-                    unfocusedContainerColor = Color.Transparent, disabledContainerColor = Color.Transparent,
-                    focusedBorderColor = Hairline, unfocusedBorderColor = Color.Transparent))
-            Spacer(Modifier.height(14.dp))
+                })
+            )
+            Spacer(Modifier.height(12.dp))
+            // Keep static supported-platform hints separate from the interactive Bilibili auth bar
+            // so narrow viewports never clip action text off the trailing edge.
             Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 MediaPlatform.entries.forEach { PlatformMiniLabel(it, it == detectedPlatform) }
-                BilibiliHdAuthChip(session = biliSession, onClick = onOpenBiliAuth)
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(10.dp))
+            BilibiliHdAuthChip(session = biliSession, onClick = onOpenBiliAuth)
+            Spacer(Modifier.height(18.dp))
             AsterPrimaryButton(
                 text = if (busy) "正在处理" else "解析链接",
                 icon = if (busy) null else Icons.Rounded.ArrowDownward,
@@ -351,32 +367,50 @@ private fun BilibiliHdAuthChip(
     val tint = if (active) platformColor(MediaPlatform.Bilibili) else MutedInk
     val bg = if (active) platformSoftColor(MediaPlatform.Bilibili) else Canvas
     val border = if (active) tint.copy(alpha = 0.24f) else Hairline
+    val interaction = remember { MutableInteractionSource() }
     Surface(
-        onClick = onClick,
+        onClick = rememberAsterClick(onClick),
+        interactionSource = interaction,
         color = bg,
         contentColor = tint,
-        shape = CircleShape,
+        shape = AsterShape.control,
         border = BorderStroke(1.dp, border),
-        modifier = Modifier.appleSpringPressable(pressedScale = 0.96f)
+        modifier = Modifier
+            .fillMaxWidth()
+            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = interaction)
     ) {
         Row(
-            Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(
                 imageVector = if (active) Icons.Rounded.CheckCircle else Icons.Rounded.Hd,
                 contentDescription = null,
-                modifier = Modifier.size(13.dp)
+                modifier = Modifier.size(16.dp)
             )
-            Spacer(Modifier.width(5.dp))
+            Spacer(Modifier.width(7.dp))
             Text(
                 text = if (active) {
                     "B站 ${session?.uname?.ifBlank { "已授权" }} · ${session?.vipLabel?.ifBlank { "1080P 无水印" }}"
                 } else {
-                    "B站 1080P/4K 无水印"
+                    "B站 1080P / 4K 无水印授权"
                 },
-                fontSize = 11.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = if (active) "管理" else "去解锁",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) tint else AccentInk
+            )
+            Icon(
+                Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = if (active) tint else AccentInk
             )
         }
     }
@@ -393,21 +427,21 @@ private fun CompactCapabilities() {
 
 @Composable
 private fun RemoteResolverCard(platform: MediaPlatform?, message: String, onCancel: () -> Unit) {
-    Surface(color = Surface, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Hairline)) {
+    Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline)) {
         Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(platformSoftColor(platform)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(40.dp).clip(AsterShape.control).background(platformSoftColor(platform)), contentAlignment = Alignment.Center) {
                     PlatformIcon(platform, Modifier.size(21.dp), platformColor(platform))
                 }
                 Spacer(Modifier.width(11.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(platform?.displayName ?: "视频", fontWeight = FontWeight.Bold)
-                    Text(message.ifBlank { "正在解析" }, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+                    Text(platform?.displayName ?: "视频", style = MaterialTheme.typography.titleSmall, color = Ink)
+                    Text(message.ifBlank { "正在解析" }, color = MutedInk, style = MaterialTheme.typography.bodySmall)
                 }
-                IconButton(onClick = onCancel, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Close, "取消", tint = MutedInk, modifier = Modifier.size(19.dp)) }
+                AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = MutedInk)
             }
             Spacer(Modifier.height(12.dp))
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape), color = platformColor(platform), trackColor = platformSoftColor(platform))
+            AsterProgressBar(color = platformColor(platform), trackColor = platformSoftColor(platform))
         }
     }
 }
@@ -423,33 +457,35 @@ private fun DouyinResolverCard(
     onFailure: (String) -> Unit,
     onCancel: () -> Unit
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     Surface(
-        color = Surface, shape = RoundedCornerShape(22.dp), border = BorderStroke(1.dp, Hairline),
-        shadowElevation = if (verificationVisible) 5.dp else 1.dp,
+        color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline),
+        shadowElevation = if (verificationVisible) 4.dp else 0.dp,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(if (verificationVisible) AccentSoft else SageSoft),
+                    Modifier.size(40.dp).clip(AsterShape.control).background(if (verificationVisible) AccentSoft else SageSoft),
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(if (verificationVisible) Icons.Rounded.Security else Icons.Rounded.MusicNote, null, tint = if (verificationVisible) Accent else Sage, modifier = Modifier.size(20.dp))
+                    Icon(if (verificationVisible) Icons.Rounded.Security else Icons.Rounded.MusicNote, null, tint = if (verificationVisible) AccentInk else Sage, modifier = Modifier.size(20.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(if (verificationVisible) "完成验证" else "抖音", fontWeight = FontWeight.Bold)
-                    Text(message.ifBlank { request.message }, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+                    Text(if (verificationVisible) "完成验证" else "抖音", style = MaterialTheme.typography.titleSmall, color = Ink)
+                    Text(message.ifBlank { request.message }, color = MutedInk, style = MaterialTheme.typography.bodySmall)
                 }
-                IconButton(onClick = onCancel, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Close, "取消", tint = MutedInk, modifier = Modifier.size(19.dp)) }
+                AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = MutedInk)
             }
             Spacer(Modifier.height(10.dp))
             Box(
                 // Animate the viewport around one measured WebView, not its browser layout on
                 // every frame. Resolver text/progress updates cannot restart this size change.
-                Modifier.fillMaxWidth().animateContentSize(AsterSpring.spatial())
+                Modifier.fillMaxWidth()
+                    .then(if (motionEnabled) Modifier.animateContentSize(AsterSpring.spatial()) else Modifier)
                     .height(if (verificationVisible) 500.dp else 150.dp)
-                    .clip(RoundedCornerShape(17.dp)).background(Canvas)
+                    .clip(AsterShape.content).background(Canvas)
             ) {
                 DouyinResolverWebView(request, Modifier.fillMaxSize(), onProgress, onVerificationRequired, onResolved, onFailure)
                 if (!verificationVisible) {
@@ -478,19 +514,24 @@ private fun ResolvedMediaCard(
     onOpenDownloaded: (MediaDownloadRecord) -> Unit,
     onCancel: () -> Unit
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     var previewVisible by remember(media.mediaUrl) { mutableStateOf(false) }
     val needsWatermarkUpgrade = downloadedRecord != null && media.prefersWatermarkFree && !downloadedRecord.watermarkFree
     val alreadyDownloaded = downloadedRecord != null && !needsWatermarkUpgrade
     BackHandler(enabled = previewVisible) { previewVisible = false }
     LaunchedEffect(downloading) { if (downloading) previewVisible = false }
 
-    Surface(color = Surface, shape = RoundedCornerShape(23.dp), border = BorderStroke(1.dp, Hairline), shadowElevation = 2.dp) {
+    Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline), shadowElevation = 1.dp) {
         Column {
             AnimatedContent(
                 targetState = previewVisible,
                 transitionSpec = {
-                    ((fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = .98f)) togetherWith
-                        fadeOut(AsterSpring.editorial())).using(SizeTransform { _, _ -> AsterSpring.spatial() })
+                    if (motionEnabled) {
+                        ((fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = .98f)) togetherWith
+                            fadeOut(AsterSpring.editorial())).using(SizeTransform { _, _ -> AsterSpring.spatial() })
+                    } else {
+                        fadeIn(snap()) togetherWith fadeOut(snap())
+                    }
                 },
                 label = "preview"
             ) { showingPreview ->
@@ -498,9 +539,11 @@ private fun ResolvedMediaCard(
                     MediaPreviewPlayer(media, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { previewVisible = false }
                 } else {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val thumbInteraction = remember(media.mediaUrl) { MutableInteractionSource() }
                         Box(
-                            Modifier.width(124.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(14.dp)).background(SurfaceInset)
-                                .appleSpringPressable(pressedScale = .97f, enableHaptics = false).clickable { previewVisible = true },
+                            Modifier.width(124.dp).aspectRatio(16f / 9f).clip(AsterShape.control).background(SurfaceInset)
+                                .appleSpringPressable(pressedScale = .97f, enableHaptics = false, interactionSource = thumbInteraction)
+                                .clickable(interactionSource = thumbInteraction, indication = null, onClick = rememberAsterClick({ previewVisible = true })),
                             contentAlignment = Alignment.Center
                         ) {
                             MediaThumbnail(
@@ -523,7 +566,7 @@ private fun ResolvedMediaCard(
                             Text(media.title, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium, lineHeight = 20.sp)
                             if (media.author.isNotBlank()) {
                                 Spacer(Modifier.height(3.dp))
-                                Text(media.author, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MutedInk, fontSize = 12.sp)
+                                Text(media.author, maxLines = 1, overflow = TextOverflow.Ellipsis, color = MutedInk, style = MaterialTheme.typography.labelMedium)
                             }
                             Spacer(Modifier.height(6.dp))
                             Text(
@@ -540,40 +583,66 @@ private fun ResolvedMediaCard(
             }
 
             if ((media.availableVariants.size > 1 || (media.platform == MediaPlatform.Bilibili && biliSession == null)) && !downloading) {
-                Row(
-                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    media.availableVariants.forEach { variant ->
-                        val selected = variant.mediaUrl == media.mediaUrl
-                        Surface(
-                            onClick = { onVariantSelected(variant.id) },
-                            color = if (selected) platformSoftColor(media.platform) else Canvas,
-                            contentColor = if (selected) platformColor(media.platform) else MutedInk,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, if (selected) platformColor(media.platform).copy(alpha = .24f) else Hairline),
-                            modifier = Modifier.appleSpringPressable(pressedScale = 0.95f)
-                        ) {
-                            Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                if (selected) { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)) }
-                                Text(variant.label, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                val variantScroll = rememberScrollState()
+                val fadeSurface = Surface
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .drawWithContent {
+                            drawContent()
+                            if (variantScroll.canScrollForward) {
+                                val fadeWidth = 28.dp.toPx()
+                                drawRect(
+                                    brush = Brush.horizontalGradient(
+                                        colors = listOf(Color.Transparent, fadeSurface),
+                                        startX = size.width - fadeWidth,
+                                        endX = size.width
+                                    ),
+                                    topLeft = Offset(size.width - fadeWidth, 0f),
+                                    size = Size(fadeWidth, size.height)
+                                )
                             }
                         }
-                    }
-                    if (media.platform == MediaPlatform.Bilibili && biliSession == null) {
-                        Surface(
-                            onClick = onOpenBiliAuth,
-                            color = Canvas,
-                            contentColor = platformColor(MediaPlatform.Bilibili),
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, platformColor(MediaPlatform.Bilibili).copy(alpha = 0.28f)),
-                            modifier = Modifier.appleSpringPressable(pressedScale = 0.95f)
-                        ) {
-                            Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Rounded.Hd, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("解锁 1080P/4K 无水印", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                ) {
+                    Row(
+                        Modifier.fillMaxWidth().horizontalScroll(variantScroll).padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        media.availableVariants.forEach { variant ->
+                            val selected = variant.mediaUrl == media.mediaUrl
+                            val chipInteraction = remember(variant.id) { MutableInteractionSource() }
+                            Surface(
+                                onClick = rememberAsterClick({ onVariantSelected(variant.id) }),
+                                interactionSource = chipInteraction,
+                                color = if (selected) platformSoftColor(media.platform) else Canvas,
+                                contentColor = if (selected) platformColor(media.platform) else MutedInk,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, if (selected) platformColor(media.platform).copy(alpha = .24f) else Hairline),
+                                modifier = Modifier.appleSpringPressable(pressedScale = 0.95f, enableHaptics = false, interactionSource = chipInteraction)
+                            ) {
+                                Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    if (selected) { Icon(Icons.Rounded.Check, null, modifier = Modifier.size(14.dp)); Spacer(Modifier.width(4.dp)) }
+                                    Text(variant.label, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                        if (media.platform == MediaPlatform.Bilibili && biliSession == null) {
+                            val unlockInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = rememberAsterClick(onOpenBiliAuth),
+                                interactionSource = unlockInteraction,
+                                color = Canvas,
+                                contentColor = platformColor(MediaPlatform.Bilibili),
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, platformColor(MediaPlatform.Bilibili).copy(alpha = 0.28f)),
+                                modifier = Modifier.appleSpringPressable(pressedScale = 0.95f, enableHaptics = false, interactionSource = unlockInteraction)
+                            ) {
+                                Row(Modifier.padding(horizontal = 11.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(Icons.Rounded.Hd, null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("解锁 1080P/4K 无水印", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                                }
                             }
                         }
                     }
@@ -605,10 +674,6 @@ private fun ResolvedMediaCard(
 
 @Composable
 private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGallery: Boolean, onCancel: () -> Unit) {
-    // Progress represents received bytes; critically damped editorial spring keeps motion fluid without overshooting.
-    val animatedProgress by animateFloatAsState(
-        progress.fraction.coerceIn(0f, 1f), AsterSpring.editorial(), label = "download-progress"
-    )
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -618,7 +683,8 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
                         progress.totalBytes > 0L -> "${(progress.fraction.coerceIn(0f, 1f) * 100).toInt()}%"
                         else -> "正在连接"
                     },
-                    fontWeight = FontWeight.Bold
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Ink
                 )
                 Text(
                     buildString {
@@ -626,29 +692,27 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
                         if (progress.totalBytes > 0L) append(" / ${formatBytes(progress.totalBytes)}")
                         if (progress.bytesPerSecond > 0L) append(" · ${formatSpeed(progress.bytesPerSecond)}")
                         if (progress.connectionCount > 1) append(" · ${progress.connectionCount} 路")
-                    }, color = MutedInk, fontSize = 12.sp
+                    }, color = MutedInk, style = MaterialTheme.typography.labelMedium
                 )
             }
-            IconButton(onClick = onCancel, modifier = Modifier.size(38.dp), colors = IconButtonDefaults.iconButtonColors(containerColor = DangerSoft, contentColor = Danger)) {
-                Icon(Icons.Rounded.Close, "取消", Modifier.size(18.dp))
-            }
+            AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = Danger)
         }
         Spacer(Modifier.height(9.dp))
-        if (progress.totalBytes > 0L) {
-            LinearProgressIndicator(progress = { animatedProgress.coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), color = Accent, trackColor = AccentSoft)
-        } else {
-            LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape), color = Accent, trackColor = AccentSoft)
-        }
+        AsterProgressBar(
+            progress = if (progress.totalBytes > 0L) progress.fraction.coerceIn(0f, 1f) else null,
+            height = 6.dp,
+            color = Accent
+        )
     }
 }
 
 @Composable
 private fun ErrorCard(message: String, canRetry: Boolean, onRetry: () -> Unit) {
-    Surface(color = DangerSoft, shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, Danger.copy(alpha = .15f))) {
+    Surface(color = DangerSoft, shape = AsterShape.card, border = BorderStroke(1.dp, Danger.copy(alpha = .2f))) {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.ErrorOutline, null, tint = Danger, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(10.dp))
             Text(message, color = Ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            if (canRetry) IconButton(onClick = onRetry, modifier = Modifier.size(38.dp)) { Icon(Icons.Rounded.Refresh, "重试", tint = Danger, modifier = Modifier.size(20.dp)) }
+            if (canRetry) AsterIconButton(Icons.Rounded.Refresh, "重试", onRetry, tint = Danger)
         }
     }
 }
@@ -666,6 +730,7 @@ private fun EmptyDownloadHistory() {
 @Composable
 private fun DownloadHistoryItem(
     record: MediaDownloadRecord,
+    modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onDelete: () -> Unit,
@@ -673,21 +738,21 @@ private fun DownloadHistoryItem(
 ) {
     val isGif = record.isGifFile()
     var showActions by remember(record.id) { mutableStateOf(false) }
-    val itemInteraction = remember(record.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val itemInteraction = remember(record.id) { MutableInteractionSource() }
     Surface(
-        onClick = onOpen,
+        onClick = rememberAsterClick(onOpen),
         interactionSource = itemInteraction,
         color = Surface,
-        shape = RoundedCornerShape(18.dp),
+        shape = AsterShape.content,
         border = BorderStroke(1.dp, Hairline),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .appleSpringPressable(pressedScale = 0.98f, interactionSource = itemInteraction)
+            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = itemInteraction)
     ) {
         Row(Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(76.dp, 48.dp).clip(RoundedCornerShape(11.dp)).background(SurfaceInset), contentAlignment = Alignment.Center) {
                 if (isGif) {
-                    Icon(Icons.Rounded.Gif, contentDescription = "GIF", tint = Accent, modifier = Modifier.size(28.dp))
+                    Icon(Icons.Rounded.Gif, contentDescription = "GIF", tint = AccentInk, modifier = Modifier.size(28.dp))
                 } else {
                     MediaThumbnail(
                         url = if (record.platform == MediaPlatform.Bilibili) BilibiliMediaPolicy.normalizeThumbnail(record.thumbnailUrl) else record.thumbnailUrl,
@@ -709,7 +774,7 @@ private fun DownloadHistoryItem(
                         append(if (isGif) "GIF" else record.platform.displayName)
                         if (!isGif && record.qualityLabel.isNotBlank()) append(" · ${record.qualityLabel}")
                         append(" · ${formatBytes(record.fileSize)} · ${formatDate(record.createdAt)}")
-                    }, color = MutedInk, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    }, color = MutedInk, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
             AsterIconButton(Icons.Rounded.MoreHoriz, if (isGif) "GIF 操作" else "视频操作", { showActions = true })
@@ -776,10 +841,10 @@ private fun MediaThumbnail(
             .build()
     }
     val frameSource = videoSource.takeIf { failed && it.isNotBlank() }.orEmpty()
-    val frameBitmap by produceState<android.graphics.Bitmap?>(null, frameSource, referer, userAgent, cookieHeader) {
-        if (frameSource.isBlank()) return@produceState
+    val frameBitmap by produceState<Bitmap?>(videoFrameCache.get(frameSource), frameSource, referer, userAgent, cookieHeader) {
+        if (frameSource.isBlank() || value != null) return@produceState
         value = withContext(Dispatchers.IO) {
-            runCatching {
+            videoFrameCache.get(frameSource) ?: runCatching {
                 val retriever = MediaMetadataRetriever()
                 try {
                     if (frameSource.startsWith("http://", true) || frameSource.startsWith("https://", true)) {
@@ -800,7 +865,7 @@ private fun MediaThumbnail(
                 } finally {
                     retriever.release()
                 }
-            }.getOrNull()
+            }.getOrNull()?.also { videoFrameCache.put(frameSource, it) }
         }
     }
     if (request != null && !failed) {
@@ -834,7 +899,7 @@ private fun MediaThumbnail(
 private fun PlatformBadge(platform: MediaPlatform) {
     Row(Modifier.clip(CircleShape).background(platformSoftColor(platform)).padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         PlatformIcon(platform, Modifier.size(13.dp), platformColor(platform)); Spacer(Modifier.width(4.dp))
-        Text(platform.displayName, color = platformColor(platform), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(platform.displayName, color = platformColor(platform), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -846,7 +911,7 @@ private fun PlatformMiniLabel(platform: MediaPlatform, selected: Boolean) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         PlatformIcon(platform, Modifier.size(12.dp), color); Spacer(Modifier.width(3.dp))
-        Text(platform.displayName, color = color, fontSize = 11.5.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
+        Text(platform.displayName, color = color, style = MaterialTheme.typography.labelSmall, fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium)
     }
 }
 
@@ -889,6 +954,8 @@ private fun platformSoftColor(platform: MediaPlatform?): Color = when (platform)
 }
 
 private const val BILIBILI_IMAGE_USER_AGENT = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36"
+private val videoFrameCache = LruCache<String, Bitmap>(24)
+private val mediaDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
 
 private fun formatBytes(bytes: Long): String {
     if (bytes <= 0L) return "0 B"
@@ -899,7 +966,8 @@ private fun formatBytes(bytes: Long): String {
 }
 
 private fun formatSpeed(bytesPerSecond: Long): String = "${formatBytes(bytesPerSecond)}/s"
-private fun formatDate(timestamp: Long): String = SimpleDateFormat("MM-dd HH:mm", Locale.CHINA).format(Date(timestamp))
+private fun formatDate(timestamp: Long): String =
+    Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault()).format(mediaDateFormatter)
 
 private fun MediaDownloadRecord.isGifFile(): Boolean =
     mimeType.equals("image/gif", ignoreCase = true) || fileExtension.equals("gif", ignoreCase = true)

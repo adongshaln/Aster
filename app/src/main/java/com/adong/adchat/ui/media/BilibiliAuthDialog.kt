@@ -2,11 +2,18 @@ package com.adong.adchat.ui.media
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Hd
@@ -33,6 +40,7 @@ import com.adong.adchat.media.BilibiliTvAuthClient
 import com.adong.adchat.media.BilibiliTvPollResult
 import com.adong.adchat.media.BilibiliTvQrSession
 import com.adong.adchat.media.BilibiliTvSession
+import com.adong.adchat.ui.components.AdConfirmDialog
 import com.adong.adchat.ui.components.AdModalDialog
 import com.adong.adchat.ui.components.AsterLoadingIndicator
 import com.adong.adchat.ui.components.AsterPillButton
@@ -50,74 +58,14 @@ fun BilibiliAuthDialog(
     onLogout: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var switchingAccount by remember { mutableStateOf(false) }
-    val activeSession = currentSession?.takeIf { !switchingAccount }
-
-    if (activeSession != null) {
-        AdModalDialog(
-            title = "B 站高画质无水印",
-            subtitle = "已通过官方 TV 接口解锁纯净原画",
-            icon = Icons.Rounded.Hd,
-            onDismiss = onDismiss,
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Surface(
-                        color = Surface,
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, Hairline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.CheckCircle, null, tint = Sage, modifier = Modifier.size(22.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    activeSession.uname.ifBlank { "已授权账号" },
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    activeSession.vipLabel.ifBlank { "已解锁 1080P 无水印" },
-                                    color = Accent,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        "普通账号可下载 1080P 无水印，大会员账号自动解锁 1080P60 / 1080P+ / 4K 无水印。授权凭证采用 Android Keystore 硬件加密，仅保存在本机。",
-                        color = MutedInk,
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            },
-            actions = {
-                AsterPillButton(
-                    text = "退出绑定",
-                    destructive = true,
-                    onClick = {
-                        onLogout()
-                        onDismiss()
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                )
-                AsterPillButton(
-                    text = "切换账号",
-                    onClick = { switchingAccount = true },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                )
-            }
-        )
-        return
-    }
-
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val motionEnabled = LocalAsterMotionEnabled.current
+    var switchingAccount by remember { mutableStateOf(false) }
+    var confirmLogout by remember { mutableStateOf(false) }
+    val activeSession = currentSession?.takeIf { !switchingAccount }
+    val showingQr = activeSession == null
+
     val authClient = remember { BilibiliTvAuthClient() }
     var refreshKey by remember { mutableIntStateOf(0) }
     var resumeTrigger by remember { mutableIntStateOf(0) }
@@ -135,7 +83,8 @@ fun BilibiliAuthDialog(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(refreshKey) {
+    LaunchedEffect(showingQr, refreshKey) {
+        if (!showingQr) return@LaunchedEffect
         loadingQr = true
         expired = false
         errorText = null
@@ -155,7 +104,8 @@ fun BilibiliAuthDialog(
     }
 
     // Immediate poll when returning from the Bilibili app + steady background polling
-    LaunchedEffect(qrSession?.authCode, resumeTrigger) {
+    LaunchedEffect(showingQr, qrSession?.authCode, resumeTrigger) {
+        if (!showingQr) return@LaunchedEffect
         val code = qrSession?.authCode ?: return@LaunchedEffect
         if (expired) return@LaunchedEffect
         while (!expired) {
@@ -186,55 +136,124 @@ fun BilibiliAuthDialog(
     }
 
     AdModalDialog(
-        title = "解锁 1080P / 4K 无水印",
-        subtitle = "普通账号解锁 1080P · 大会员解锁 4K / 1080P60",
+        title = if (showingQr) "解锁 1080P / 4K 无水印" else "B 站高画质无水印",
+        subtitle = if (showingQr) "普通账号解锁 1080P · 大会员解锁 4K / 1080P60" else "已通过官方 TV 接口解锁纯净原画",
         icon = Icons.Rounded.Hd,
         onDismiss = onDismiss,
         content = {
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    color = Color.White,
-                    shape = RoundedCornerShape(22.dp),
-                    border = BorderStroke(1.dp, Hairline),
-                    modifier = Modifier.size(196.dp)
-                ) {
-                    Box(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
-                        when {
-                            loadingQr -> AsterLoadingIndicator(size = 28.dp, tint = Accent)
-                            errorText != null -> Text(
-                                errorText.orEmpty(),
-                                color = Danger,
-                                style = MaterialTheme.typography.bodySmall,
-                                textAlign = TextAlign.Center
-                            )
-                            qrSession != null -> PaperQrCode(
-                                content = qrSession!!.authUrl,
-                                dimmed = expired,
-                                modifier = Modifier.fillMaxSize()
-                            )
+            AnimatedContent(
+                targetState = activeSession,
+                contentKey = { it != null },
+                transitionSpec = {
+                    if (motionEnabled) fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.snappy())
+                    else fadeIn(snap()) togetherWith fadeOut(snap())
+                },
+                label = "bili-auth-mode"
+            ) { session ->
+                if (session != null) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            color = Surface,
+                            shape = AsterShape.content,
+                            border = BorderStroke(1.dp, Hairline),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, null, tint = Sage, modifier = Modifier.size(22.dp))
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        session.uname.ifBlank { "已授权账号" },
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        session.vipLabel.ifBlank { "已解锁 1080P 无水印" },
+                                        color = AccentInk,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
                         }
+                        Text(
+                            "普通账号可下载 1080P 无水印，大会员账号自动解锁 1080P60 / 1080P+ / 4K 无水印。授权凭证采用 Android Keystore 硬件加密，仅保存在本机。",
+                            color = MutedInk,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState()),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            color = AsterIvoryThumb,
+                            shape = AsterShape.card,
+                            border = BorderStroke(1.dp, Hairline),
+                            modifier = Modifier.size(196.dp)
+                        ) {
+                            Box(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
+                                when {
+                                    loadingQr -> AsterLoadingIndicator(size = 28.dp, tint = Accent)
+                                    errorText != null -> Text(
+                                        errorText.orEmpty(),
+                                        color = Danger,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    qrSession != null -> PaperQrCode(
+                                        content = qrSession!!.authUrl,
+                                        dimmed = expired,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            statusText,
+                            color = if (expired || errorText != null) Danger else MutedInk,
+                            style = MaterialTheme.typography.bodySmall,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            "凭证采用 Android Keystore 硬件加密仅存于本机，随时可退出。",
+                            color = MutedInk.copy(alpha = 0.85f),
+                            style = MaterialTheme.typography.labelSmall,
+                            textAlign = TextAlign.Center
+                        )
                     }
                 }
-                Text(
-                    statusText,
-                    color = if (expired || errorText != null) Danger else MutedInk,
-                    style = MaterialTheme.typography.bodySmall,
-                    textAlign = TextAlign.Center
-                )
-                Text(
-                    "凭证采用 Android Keystore 硬件加密仅存于本机，随时可退出。",
-                    color = MutedInk.copy(alpha = 0.8f),
-                    style = MaterialTheme.typography.labelSmall,
-                    textAlign = TextAlign.Center
-                )
             }
         },
         actions = {
-            if (expired || errorText != null) {
+            if (activeSession != null) {
+                AsterPillButton(
+                    text = "退出绑定",
+                    destructive = true,
+                    onClick = { confirmLogout = true },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+                AsterPillButton(
+                    text = "切换账号",
+                    onClick = { switchingAccount = true },
+                    modifier = Modifier.weight(1f).height(48.dp)
+                )
+            } else if (expired || errorText != null) {
                 AsterPillButton(
                     text = "取消",
                     onClick = onDismiss,
@@ -267,6 +286,23 @@ fun BilibiliAuthDialog(
             }
         }
     )
+
+    if (confirmLogout) {
+        AdConfirmDialog(
+            title = "退出 B 站授权？",
+            message = "本机保存的加密凭证会被立即清除，之后解析 B 站链接将回落到基础清晰度。",
+            confirmLabel = "退出绑定",
+            dismissLabel = "保留",
+            icon = Icons.AutoMirrored.Rounded.Logout,
+            destructive = true,
+            onConfirm = {
+                confirmLogout = false
+                onLogout()
+                onDismiss()
+            },
+            onDismiss = { confirmLogout = false }
+        )
+    }
 }
 
 private fun openBilibiliConfirmation(context: android.content.Context, authUrl: String) {

@@ -12,6 +12,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -20,10 +22,12 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,6 +44,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
@@ -49,22 +54,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
@@ -142,14 +146,19 @@ fun SettingsScreen(
         }
     }
     LaunchedEffect(openIslandSettings) { if (openIslandSettings) editing = null }
+    val motionEnabled = LocalAsterMotionEnabled.current
     AnimatedContent(
         targetState = editing,
         contentKey = { it?.id },
         modifier = Modifier.fillMaxSize(),
         transitionSpec = {
-            val forward = targetState != null
-            (fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { if (forward) it / 10 else -it / 14 }) togetherWith
-                (fadeOut(AsterSpring.editorial()) + slideOutHorizontally(AsterSpring.snappy()) { if (forward) -it / 14 else it / 10 })
+            if (motionEnabled) {
+                val forward = targetState != null
+                (fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { if (forward) it / 10 else -it / 14 }) togetherWith
+                    (fadeOut(AsterSpring.editorial()) + slideOutHorizontally(AsterSpring.snappy()) { if (forward) -it / 14 else it / 10 })
+            } else {
+                fadeIn(snap()) togetherWith fadeOut(snap())
+            }
         },
         label = "settings-editor"
     ) { profile ->
@@ -223,19 +232,27 @@ private fun SettingsHome(
             storyUsageLoaded = true
         }
     }
-    val usageRows = if (destination == SettingsDestination.Usage) {
-        mergeUsageTotals(
-            aggregateConversationUsage(vm.conversations),
-            storyUsageRows.map { row ->
-                ModelUsageTotal(
-                    model = row.model.ifBlank { "模型未记录" }, requests = row.requests,
-                    reportedRequests = row.reportedRequests, inputTokens = row.inputTokens,
-                    cachedTokens = row.cachedTokens, cacheWriteTokens = row.cacheWriteTokens,
-                    outputTokens = row.outputTokens
+    val usageRows by remember(destination, storyUsageRows) {
+        derivedStateOf {
+            if (destination == SettingsDestination.Usage) {
+                mergeUsageTotals(
+                    aggregateConversationUsage(vm.conversations),
+                    storyUsageRows.map { row ->
+                        ModelUsageTotal(
+                            model = row.model.ifBlank { "模型未记录" }, requests = row.requests,
+                            reportedRequests = row.reportedRequests, inputTokens = row.inputTokens,
+                            cachedTokens = row.cachedTokens, cacheWriteTokens = row.cacheWriteTokens,
+                            outputTokens = row.outputTokens
+                        )
+                    }
                 )
-            }
-        )
-    } else emptyList()
+            } else emptyList()
+        }
+    }
+    val totalUsageTokens = remember(usageRows) {
+        usageRows.sumOf { (it.inputTokens + it.outputTokens).coerceAtLeast(0L) }
+    }
+    val motionEnabled = LocalAsterMotionEnabled.current
     fun navigate(target: SettingsDestination) {
         focusManager.clearFocus()
         keyboard?.hide()
@@ -252,34 +269,17 @@ private fun SettingsHome(
                 Text(destination.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Ink)
             }
         }
-        if (destination == SettingsDestination.Home) {
-            OutlinedTextField(
-                value = query,
-                onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
-                    .testTag("settings-search"),
-                placeholder = { Text("搜索模型、外观或其他设置", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(20.dp)) },
-                trailingIcon = {
-                    if (query.isNotEmpty()) IconButton(onClick = { query = "" }) {
-                        Icon(Icons.Rounded.Close, "清除搜索")
-                    }
-                },
-                textStyle = MaterialTheme.typography.bodyMedium,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
-                singleLine = true,
-                shape = RoundedCornerShape(18.dp),
-                colors = editorFieldColors()
-            )
-        }
         AnimatedContent(
             targetState = destination,
             modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
-                val forward = targetState.depth > initialState.depth
-                (fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { if (forward) it / 10 else -it / 14 }) togetherWith
-                    (fadeOut(AsterSpring.editorial()) + slideOutHorizontally(AsterSpring.snappy()) { if (forward) -it / 14 else it / 10 })
+                if (motionEnabled) {
+                    val forward = targetState.depth > initialState.depth
+                    (fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { if (forward) it / 10 else -it / 14 }) togetherWith
+                        (fadeOut(AsterSpring.editorial()) + slideOutHorizontally(AsterSpring.snappy()) { if (forward) -it / 14 else it / 10 })
+                } else {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                }
             },
             label = "settings-destination"
         ) { target ->
@@ -292,147 +292,180 @@ private fun SettingsHome(
                         appliedQuery = query
                     }
                 }
-                LazyColumn(
-                    Modifier.fillMaxSize().imePadding().testTag("settings-list"),
-                    state = listState,
-                    contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    when (target) {
-                        SettingsDestination.Home -> {
-                            val matches = SettingsDestination.entries.filter { it != SettingsDestination.Home && it.matches(query) }
-                            if (query.isNotBlank()) {
-                                if (matches.isEmpty()) item { Text("没有匹配的设置，试试“模型”或“主题”。", color = MutedInk, modifier = Modifier.padding(12.dp)) }
-                                items(matches, key = { it.name }) { item ->
-                                    SettingsNavigationRow(item, settingsSummary(item, vm)) { navigate(item) }
+                Column(Modifier.fillMaxSize()) {
+                    if (target == SettingsDestination.Home) {
+                        AsterTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)
+                                .testTag("settings-search"),
+                            placeholder = "搜索模型、外观或其他设置",
+                            leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(20.dp)) },
+                            showClearButton = true,
+                            clearContentDescription = "清除搜索",
+                            containerColor = Surface,
+                            shape = RoundedCornerShape(18.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus(); keyboard?.hide() }),
+                            singleLine = true
+                        )
+                    }
+                    LazyColumn(
+                        Modifier.weight(1f).fillMaxWidth().imePadding().testTag("settings-list"),
+                        state = listState,
+                        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        when (target) {
+                            SettingsDestination.Home -> {
+                                val matches = SettingsDestination.entries.filter { it != SettingsDestination.Home && it.matches(query) }
+                                if (query.isNotBlank()) {
+                                    if (matches.isEmpty()) item { Text("没有匹配的设置，试试“模型”或“主题”。", color = MutedInk, modifier = Modifier.padding(12.dp)) }
+                                    items(matches, key = { it.name }) { item ->
+                                        SettingsNavigationRow(item, settingsSummary(item, vm), modifier = Modifier.animateItem()) { navigate(item) }
+                                    }
+                                } else {
+                                    item { SettingsGroupLabel("模型与连接") }
+                                    item {
+                                        SettingsNavigationGroup(listOf(
+                                            SettingsDestination.Connections to settingsSummary(SettingsDestination.Connections, vm),
+                                            SettingsDestination.Models to settingsSummary(SettingsDestination.Models, vm)
+                                        ), ::navigate)
+                                    }
+                                    item { SettingsGroupLabel("使用体验") }
+                                    item {
+                                        SettingsNavigationGroup(listOf(
+                                            SettingsDestination.Appearance to settingsSummary(SettingsDestination.Appearance, vm),
+                                            SettingsDestination.Assistant to "称呼、角色与回答风格",
+                                            SettingsDestination.Island to "文字处理、网页阅读与媒体下载",
+                                            SettingsDestination.Skills to "安装与管理助手技能"
+                                        ), ::navigate)
+                                    }
+                                    item { SettingsGroupLabel("整理与用量") }
+                                    item { SettingsNavigationRow(SettingsDestination.Usage, settingsSummary(SettingsDestination.Usage, vm)) { navigate(SettingsDestination.Usage) } }
+                                    item { SettingsGroupLabel("应用管理") }
+                                    item {
+                                        SettingsNavigationGroup(listOf(
+                                            SettingsDestination.Transfer to "导入、导出服务配置",
+                                            SettingsDestination.Security to settingsSummary(SettingsDestination.Security, vm)
+                                        ), ::navigate)
+                                    }
+                                    item { Text("Aster ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(top = 12.dp),
+                                        color = MutedInk, style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                                 }
-                            } else {
-                                item { SettingsGroupLabel("模型与连接") }
-                                item {
-                                    SettingsNavigationGroup(listOf(
-                                        SettingsDestination.Connections to settingsSummary(SettingsDestination.Connections, vm),
-                                        SettingsDestination.Models to settingsSummary(SettingsDestination.Models, vm)
-                                    ), ::navigate)
-                                }
-                                item { SettingsGroupLabel("使用体验") }
-                                item {
-                                    SettingsNavigationGroup(listOf(
-                                        SettingsDestination.Appearance to settingsSummary(SettingsDestination.Appearance, vm),
-                                        SettingsDestination.Assistant to "称呼、角色与回答风格",
-                                        SettingsDestination.Island to "文字处理、网页阅读与媒体下载",
-                                        SettingsDestination.Skills to "安装与管理助手技能"
-                                    ), ::navigate)
-                                }
-                                item { SettingsGroupLabel("整理与用量") }
-                                item { SettingsNavigationRow(SettingsDestination.Usage, settingsSummary(SettingsDestination.Usage, vm)) { navigate(SettingsDestination.Usage) } }
-                                item { SettingsGroupLabel("应用管理") }
-                                item {
-                                    SettingsNavigationGroup(listOf(
-                                        SettingsDestination.Transfer to "导入、导出服务配置",
-                                        SettingsDestination.Security to settingsSummary(SettingsDestination.Security, vm)
-                                    ), ::navigate)
-                                }
-                                item { Text("Aster ${BuildConfig.VERSION_NAME}", Modifier.fillMaxWidth().padding(top = 12.dp),
-                                    color = MutedInk, style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                             }
-                        }
-                        SettingsDestination.Connections -> {
-                            item { SettingsNavigationRow(SettingsDestination.Search, settingsSummary(SettingsDestination.Search, vm)) { navigate(SettingsDestination.Search) } }
-                            item { SettingsNavigationRow(SettingsDestination.Suggestions, settingsSummary(SettingsDestination.Suggestions, vm)) { navigate(SettingsDestination.Suggestions) } }
-                            item { ChatIllustrationServiceCard(
-                                profile = vm.chatIllustrationProfile, profiles = vm.profiles,
-                                onSelect = vm::selectChatIllustrationProfile,
-                                onEdit = { vm.requestIllustrationServiceEditor() },
-                                onCreate = { vm.requestIllustrationServiceEditor(createNew = true) }
-                            ) }
-                            item {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text("我的服务", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Ink)
-                                    AsterPillButton(
-                                        text = "添加",
-                                        icon = Icons.Rounded.Add,
-                                        compact = true,
-                                        onClick = { addMenu = true }
+                            SettingsDestination.Connections -> {
+                                item { SettingsNavigationRow(SettingsDestination.Search, settingsSummary(SettingsDestination.Search, vm)) { navigate(SettingsDestination.Search) } }
+                                item { SettingsNavigationRow(SettingsDestination.Suggestions, settingsSummary(SettingsDestination.Suggestions, vm)) { navigate(SettingsDestination.Suggestions) } }
+                                item { ChatIllustrationServiceCard(
+                                    profile = vm.chatIllustrationProfile, profiles = vm.profiles,
+                                    onSelect = vm::selectChatIllustrationProfile,
+                                    onEdit = { vm.requestIllustrationServiceEditor() },
+                                    onCreate = { vm.requestIllustrationServiceEditor(createNew = true) }
+                                ) }
+                                item {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text("我的服务", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Ink)
+                                        AsterPillButton(
+                                            text = "添加",
+                                            icon = Icons.Rounded.Add,
+                                            compact = true,
+                                            onClick = { addMenu = true }
+                                        )
+                                    }
+                                }
+                                items(vm.profiles, key = { it.id }) { profile ->
+                                    ProfileCard(
+                                        profile = profile,
+                                        state = vm.connectionFor(profile.id),
+                                        modelCount = vm.modelsFor(profile.id).size,
+                                        usedForChat = profile.id == vm.defaultChatProfile.id,
+                                        usedForImage = profile.id == vm.imageProfile.id,
+                                        canDelete = vm.profiles.size > 1,
+                                        onTest = { vm.testProfile(profile) },
+                                        onEdit = { onEdit(profile) },
+                                        onDuplicate = { vm.duplicateProfile(profile.id) },
+                                        onDelete = { deleteCandidate = profile },
+                                        modifier = Modifier.animateItem()
                                     )
                                 }
                             }
-                            items(vm.profiles, key = { it.id }) { profile ->
-                                ProfileCard(profile, vm.connectionFor(profile.id), vm.modelsFor(profile.id).size,
-                                    profile.id == vm.defaultChatProfile.id, profile.id == vm.imageProfile.id,
-                                    vm.profiles.size > 1, { vm.testProfile(profile) }, { onEdit(profile) },
-                                    { vm.duplicateProfile(profile.id) }, { deleteCandidate = profile })
+                            SettingsDestination.Models -> {
+                                item { Text("默认对话模型用于新对话和星岛。已有对话的模型在对话页单独切换。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
+                                item { RouteAssignmentCard(RouteKind.Chat, vm.defaultChatProfile, vm.profiles,
+                                    vm.modelsFor(vm.defaultChatProfile.id), vm::selectDefaultChatProfile,
+                                    { vm.selectDefaultChatModel(vm.defaultChatProfile.id, it) }) }
+                                item { RouteAssignmentCard(RouteKind.Image, vm.imageProfile, vm.profiles,
+                                    vm.modelsFor(vm.imageProfile.id), vm::selectImageProfile,
+                                    { vm.selectImageModel(vm.imageProfile.id, it) }) }
                             }
-                        }
-                        SettingsDestination.Models -> {
-                            item { Text("默认对话模型用于新对话和星岛。已有对话的模型在对话页单独切换。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
-                            item { RouteAssignmentCard(RouteKind.Chat, vm.defaultChatProfile, vm.profiles,
-                                vm.modelsFor(vm.defaultChatProfile.id), vm::selectDefaultChatProfile,
-                                { vm.selectDefaultChatModel(vm.defaultChatProfile.id, it) }) }
-                            item { RouteAssignmentCard(RouteKind.Image, vm.imageProfile, vm.profiles,
-                                vm.modelsFor(vm.imageProfile.id), vm::selectImageProfile,
-                                { vm.selectImageModel(vm.imageProfile.id, it) }) }
-                        }
-                        SettingsDestination.Search -> item {
-                            SearchBackendCard(vm.searchProfile, vm.profiles, vm.modelsFor(vm.searchProfile.id), vm.allowXSearch,
-                                vm::selectSearchProfile, { vm.selectSearchModel(vm.searchProfile.id, it) }, vm::setAllowXSearch)
-                        }
-                        SettingsDestination.Suggestions -> item {
-                            InputSuggestionCard(vm.suggestionProfile, vm.profiles, vm.modelsFor(vm.suggestionProfile.id),
-                                vm::selectSuggestionProfile, { vm.selectSuggestionModel(vm.suggestionProfile.id, it) })
-                        }
-                        SettingsDestination.Assistant -> item {
-                            SettingsContentCard { AssistantSettings(vm) }
-                        }
-                        SettingsDestination.Appearance -> item {
-                            SettingsContentCard { AppearanceSettings(vm) }
-                        }
-                        SettingsDestination.Island -> item {
-                            SettingsContentCard { StarIslandSettingsCard() }
-                        }
-                        SettingsDestination.Usage -> {
-                            val customRows = CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
-                            val unpricedModels = usageRows.map { it.model }
-                                .filter { model ->
-                                    OfficialModelPrices.estimate(
-                                        ModelUsageTotal(model = model, inputTokens = 1000, outputTokens = 1000),
+                            SettingsDestination.Search -> item {
+                                SearchBackendCard(vm.searchProfile, vm.profiles, vm.modelsFor(vm.searchProfile.id), vm.allowXSearch,
+                                    vm::selectSearchProfile, { vm.selectSearchModel(vm.searchProfile.id, it) }, vm::setAllowXSearch)
+                            }
+                            SettingsDestination.Suggestions -> item {
+                                InputSuggestionCard(vm.suggestionProfile, vm.profiles, vm.modelsFor(vm.suggestionProfile.id),
+                                    vm::selectSuggestionProfile, { vm.selectSuggestionModel(vm.suggestionProfile.id, it) })
+                            }
+                            SettingsDestination.Assistant -> item {
+                                SettingsContentCard { AssistantSettings(vm) }
+                            }
+                            SettingsDestination.Appearance -> item {
+                                SettingsContentCard { AppearanceSettings(vm) }
+                            }
+                            SettingsDestination.Island -> item {
+                                SettingsContentCard { StarIslandSettingsCard() }
+                            }
+                            SettingsDestination.Usage -> {
+                                val customRows = CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
+                                val unpricedModels = usageRows.map { it.model }
+                                    .filter { model ->
+                                        OfficialModelPrices.estimate(
+                                            ModelUsageTotal(model = model, inputTokens = 1000, outputTokens = 1000),
+                                            customRows = customRows,
+                                            customCurrency = vm.appConfig.billingCurrency
+                                        ) == null
+                                    }
+                                item {
+                                    UsageOverview(
+                                        rows = usageRows,
+                                        storyUsageLoaded = storyUsageLoaded,
+                                        storyUsageError = storyUsageError,
+                                        billingCurrency = vm.appConfig.billingCurrency,
                                         customRows = customRows,
-                                        customCurrency = vm.appConfig.billingCurrency
-                                    ) == null
+                                        unpricedModels = unpricedModels,
+                                        rawCustomEntries = vm.appConfig.customBillingRows,
+                                        onBillingCurrencyChange = vm::setBillingCurrency,
+                                        onSaveCustomBillingRows = vm::setCustomBillingRows
+                                    )
                                 }
-                            item {
-                                UsageOverview(
-                                    rows = usageRows,
-                                    storyUsageLoaded = storyUsageLoaded,
-                                    storyUsageError = storyUsageError,
-                                    billingCurrency = vm.appConfig.billingCurrency,
-                                    customRows = customRows,
-                                    unpricedModels = unpricedModels,
-                                    rawCustomEntries = vm.appConfig.customBillingRows,
-                                    onBillingCurrencyChange = vm::setBillingCurrency,
-                                    onSaveCustomBillingRows = vm::setCustomBillingRows
-                                )
+                                items(usageRows, key = { it.model }) { row ->
+                                    val share = if (totalUsageTokens > 0L) {
+                                        ((row.inputTokens + row.outputTokens).toFloat() / totalUsageTokens.toFloat()).coerceIn(0f, 1f)
+                                    } else 0f
+                                    UsageModelRow(
+                                        row = row,
+                                        tokenShare = share,
+                                        billingCurrency = vm.appConfig.billingCurrency,
+                                        customRows = customRows,
+                                        modifier = Modifier.animateItem()
+                                    )
+                                }
                             }
-                            items(usageRows, key = { it.model }) { row ->
-                                UsageModelRow(
-                                    row = row,
-                                    billingCurrency = vm.appConfig.billingCurrency,
-                                    customRows = customRows
-                                )
+                            SettingsDestination.Security -> item {
+                                SettingsContentCard {
+                                    SettingSwitch("关闭证书校验", "允许自签名或不受信任的证书。仅在确认服务可信时开启。",
+                                        vm.appConfig.allowInsecureCertificates, onCheckedChange = vm::setAllowInsecureCertificates)
+                                    Text(if (vm.appConfig.allowInsecureCertificates) "当前已关闭证书校验" else "当前使用正常的服务器证书校验", color = if (vm.appConfig.allowInsecureCertificates) Danger else MutedInk, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
-                        }
-                        SettingsDestination.Security -> item {
-                            SettingsContentCard {
-                                SettingSwitch("关闭证书校验", "允许自签名或不受信任的证书。仅在确认服务可信时开启。",
-                                    vm.appConfig.allowInsecureCertificates, onCheckedChange = vm::setAllowInsecureCertificates)
-                                Text(if (vm.appConfig.allowInsecureCertificates) "当前已关闭证书校验" else "当前使用正常的服务器证书校验", color = if (vm.appConfig.allowInsecureCertificates) Danger else MutedInk, style = MaterialTheme.typography.bodySmall)
+                            SettingsDestination.Transfer -> {
+                                item { Text("迁移服务地址、模型与接口参数。API Key 默认不包含在导出内容中。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
+                                item { SettingsActionRow("导入配置", "把 JSON 中的服务追加到当前配置", Icons.Rounded.FileUpload) { transferMode = "import"; importError = null } }
+                                item { SettingsActionRow("导出配置", "备份当前服务，可选择是否包含密钥", Icons.Rounded.FileDownload) { transferMode = "export"; importError = null } }
                             }
+                            SettingsDestination.Skills -> Unit // Opens the existing skill library directly.
                         }
-                        SettingsDestination.Transfer -> {
-                            item { Text("迁移服务地址、模型与接口参数。API Key 默认不包含在导出内容中。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
-                            item { SettingsActionRow("导入配置", "把 JSON 中的服务追加到当前配置", Icons.Rounded.FileUpload) { transferMode = "import"; importError = null } }
-                            item { SettingsActionRow("导出配置", "备份当前服务，可选择是否包含密钥", Icons.Rounded.FileDownload) { transferMode = "export"; importError = null } }
-                        }
-                        SettingsDestination.Skills -> Unit // Opens the existing skill library directly.
                     }
                 }
             }
@@ -482,9 +515,12 @@ private fun SettingsHome(
         )
     }
     transferMode?.let { mode ->
+        val exportJson = remember(mode, includeApiKeys) {
+            if (mode == "export") vm.exportProfiles(includeApiKeys) else ""
+        }
         ProfileTransferDialog(
             mode = mode,
-            exportJson = vm.exportProfiles(includeApiKeys),
+            exportJson = exportJson,
             includeApiKeys = includeApiKeys,
             importText = importText,
             importError = importError,
@@ -595,7 +631,7 @@ private fun UsageOverview(
         ) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Rounded.DataUsage, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.DataUsage, null, tint = AccentInk, modifier = Modifier.size(20.dp))
                     Text("模型用量与成本", Modifier.weight(1f).padding(start = 8.dp), style = MaterialTheme.typography.titleMedium)
                     Text(
                         when {
@@ -612,7 +648,7 @@ private fun UsageOverview(
                         if (estimates.isEmpty()) "暂无可计价用量" else OfficialModelPrices.formatCost(low, high, activeCurrency),
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
-                        color = Accent
+                        color = AccentInk
                     )
                 }
                 Text(
@@ -690,8 +726,10 @@ private fun UsageOverview(
 @Composable
 private fun UsageModelRow(
     row: ModelUsageTotal,
+    tokenShare: Float,
     billingCurrency: String,
-    customRows: List<CustomBillingRow>
+    customRows: List<CustomBillingRow>,
+    modifier: Modifier = Modifier
 ) {
     val activeCurrency = if (billingCurrency == BILLING_CURRENCY_USD) BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY
     val billingOff = billingCurrency == BILLING_CURRENCY_OFF
@@ -712,7 +750,8 @@ private fun UsageModelRow(
         color = Surface,
         contentColor = Ink,
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f))
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f)),
+        modifier = modifier
     ) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -757,11 +796,18 @@ private fun UsageModelRow(
                                 activeCurrency
                             )
                         } ?: "未计价",
-                        color = if (estimate == null) MutedInk else Accent,
+                        color = if (estimate == null) MutedInk else AccentInk,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
+            }
+            if (tokenShare > 0.005f) {
+                AsterProgressBar(
+                    progress = tokenShare,
+                    height = 4.dp,
+                    color = Accent.copy(alpha = 0.85f)
+                )
             }
             Text(usageSummary, color = MutedInk, style = MaterialTheme.typography.bodySmall)
             if (price != null && !billingOff) {
@@ -776,9 +822,13 @@ private fun UsageModelRow(
                 )
                 estimate.notice?.let { Text(it, color = MutedInk, style = MaterialTheme.typography.labelSmall) }
                 if (price.sourceUrl.isNotBlank()) {
-                    TextButton(onClick = { runCatching { uriHandler.openUri(price.sourceUrl) } }, contentPadding = PaddingValues(0.dp)) {
-                        Text("查看官方价格来源", style = MaterialTheme.typography.labelSmall)
-                    }
+                    AsterPillButton(
+                        text = "查看官方价格来源",
+                        icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                        compact = true,
+                        onClick = { runCatching { uriHandler.openUri(price.sourceUrl) } },
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
                 }
             } else if (price == null && !billingOff) {
                 Text("已保留 Token 统计；可在上方「自定义计费表」中为此模型填写单价。", color = MutedInk, style = MaterialTheme.typography.labelSmall)
@@ -843,71 +893,71 @@ private fun CustomBillingEditorDialog(
                 rows.forEachIndexed { index, row ->
                     Surface(
                         color = Surface,
-                        shape = RoundedCornerShape(16.dp),
+                        shape = AsterShape.control,
                         border = BorderStroke(1.dp, Hairline),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
+                                AsterTextField(
                                     value = row.model,
                                     onValueChange = { next ->
                                         rows = rows.toMutableList().also { it[index] = row.copy(model = next) }
                                     },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
-                                    label = { Text("模型 ID") },
-                                    placeholder = { Text("例如：deepseek-v4-flash") },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = editorFieldColors()
+                                    label = "模型 ID",
+                                    placeholder = "例如：deepseek-v4-flash",
+                                    containerColor = Canvas
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                IconButton(
+                                Spacer(Modifier.width(4.dp))
+                                AsterIconButton(
+                                    icon = Icons.Rounded.Close,
+                                    contentDescription = "移除这一行",
                                     onClick = {
                                         rows = rows.toMutableList().also {
                                             it.removeAt(index)
                                             if (it.isEmpty()) it.add(EditableBillingRow())
                                         }
-                                    }
-                                ) {
-                                    Icon(Icons.Rounded.Close, "移除这一行", tint = MutedInk)
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(
-                                    value = row.cacheRead,
-                                    onValueChange = { next ->
-                                        rows = rows.toMutableList().also { it[index] = row.copy(cacheRead = next) }
                                     },
-                                    modifier = Modifier.weight(1f),
-                                    singleLine = true,
-                                    label = { Text("缓存读") },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = editorFieldColors()
+                                    tint = MutedInk
                                 )
-                                OutlinedTextField(
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                AsterTextField(
                                     value = row.input,
                                     onValueChange = { next ->
                                         rows = rows.toMutableList().also { it[index] = row.copy(input = next) }
                                     },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
-                                    label = { Text("输入") },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = editorFieldColors()
+                                    label = "输入",
+                                    containerColor = Canvas,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                                 )
-                                OutlinedTextField(
+                                AsterTextField(
                                     value = row.output,
                                     onValueChange = { next ->
                                         rows = rows.toMutableList().also { it[index] = row.copy(output = next) }
                                     },
                                     modifier = Modifier.weight(1f),
                                     singleLine = true,
-                                    label = { Text("输出") },
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = editorFieldColors()
+                                    label = "输出",
+                                    containerColor = Canvas,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                                 )
                             }
+                            AsterTextField(
+                                value = row.cacheRead,
+                                onValueChange = { next ->
+                                    rows = rows.toMutableList().also { it[index] = row.copy(cacheRead = next) }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                label = "缓存读（可选）",
+                                containerColor = Canvas,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                            )
                         }
                     }
                 }
@@ -969,8 +1019,12 @@ private fun SettingsGroupLabel(text: String) {
 }
 
 @Composable
-private fun SettingsNavigationRow(destination: SettingsDestination, summary: String, onClick: () -> Unit) =
-    SettingsActionRow(destination.title, summary, settingsIcon(destination), onClick = onClick)
+private fun SettingsNavigationRow(
+    destination: SettingsDestination,
+    summary: String,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) = SettingsActionRow(destination.title, summary, settingsIcon(destination), modifier = modifier, onClick = onClick)
 
 @Composable
 private fun SettingsNavigationGroup(rows: List<Pair<SettingsDestination, String>>, onNavigate: (SettingsDestination) -> Unit) {
@@ -989,13 +1043,24 @@ private fun SettingsNavigationGroup(rows: List<Pair<SettingsDestination, String>
 }
 
 @Composable
-private fun SettingsActionRow(title: String, summary: String, icon: ImageVector, grouped: Boolean = false, onClick: () -> Unit) {
-    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+private fun SettingsActionRow(
+    title: String,
+    summary: String,
+    icon: ImageVector,
+    grouped: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val handleClick = rememberAsterClick(onClick)
     Surface(
-        onClick = onClick,
+        onClick = handleClick,
         interactionSource = interaction,
-        modifier = Modifier.fillMaxWidth().appleSpringPressable(pressedScale = 0.985f,
-            enableHaptics = false, interactionSource = interaction),
+        modifier = modifier.fillMaxWidth().appleSpringPressable(
+            pressedScale = 0.985f,
+            enableHaptics = false,
+            interactionSource = interaction
+        ),
         color = Surface,
         contentColor = Ink,
         shape = RoundedCornerShape(if (grouped) 0.dp else 22.dp),
@@ -1051,12 +1116,16 @@ private fun ColumnScope.AssistantSettings(vm: MainViewModel) {
             onClick = { editingName = true }
         )
     }
-    Spacer(Modifier.height(14.dp))
-    OutlinedTextField(
-        value = vm.appConfig.systemPrompt, onValueChange = vm::updateSystemPrompt,
-        modifier = Modifier.fillMaxWidth(), minLines = 4, maxLines = 8,
-        placeholder = { Text("定义助手的角色与回答风格") },
-        shape = RoundedCornerShape(15.dp), colors = editorFieldColors()
+    HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
+    AsterTextField(
+        value = vm.appConfig.systemPrompt,
+        onValueChange = vm::updateSystemPrompt,
+        modifier = Modifier.fillMaxWidth(),
+        singleLine = false,
+        minLines = 4,
+        maxLines = 8,
+        placeholder = "定义助手的角色与回答风格",
+        containerColor = Canvas
     )
     Text("修改自动保存，仅用于对话。", color = MutedInk, style = MaterialTheme.typography.labelMedium)
 }
@@ -1073,6 +1142,39 @@ private fun ColumnScope.AppearanceSettings(vm: MainViewModel) {
             vm.appConfig.themeMode, vm::setThemeMode, Modifier.weight(1f))
         ThemeModeCard("跟随系统", THEME_MODE_SYSTEM, null,
             vm.appConfig.themeMode, vm::setThemeMode, Modifier.weight(1f))
+    }
+    HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
+    Text("排版与阅读预览", style = MaterialTheme.typography.labelLarge, color = Ink)
+    Surface(
+        color = Canvas,
+        contentColor = Ink,
+        shape = AsterShape.card,
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.75f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("纸页与墨水", style = MaterialTheme.typography.titleMedium, color = Ink, modifier = Modifier.weight(1f))
+                Surface(color = AccentSoft, contentColor = AccentInk, shape = CircleShape) {
+                    Text(
+                        if (LocalThemeDark.current) "深色纸面" else "暖白纸面",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+            Text(
+                "正文采用舒展的衬线阅读节奏，控件与摘要保持克制的无衬线层级，让长文阅读更轻松耐看。",
+                style = MaterialTheme.typography.bodyLarge,
+                color = Ink
+            )
+            Text(
+                "切换上方外观模式时，纸面明暗与陶土点缀会即时同步。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedInk
+            )
+        }
     }
 }
 
@@ -1107,47 +1209,42 @@ private fun ProfileTransferDialog(
                     warning = true
                 )
                 Spacer(Modifier.height(12.dp))
-                OutlinedTextField(
+                AsterTextField(
                     value = exportJson,
                     onValueChange = {},
                     readOnly = true,
+                    singleLine = false,
                     modifier = Modifier.fillMaxWidth().height(240.dp),
-                    textStyle = MaterialTheme.typography.labelMedium,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = editorFieldColors()
+                    textStyle = MaterialTheme.typography.labelMedium.copy(color = Ink),
+                    containerColor = Canvas
                 )
             } else {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("粘贴 Aster 导出的 JSON", modifier = Modifier.weight(1f), color = MutedInk, style = MaterialTheme.typography.bodyMedium)
-                    Surface(
+                    AsterPillButton(
+                        text = "粘贴",
+                        icon = Icons.Rounded.ContentPaste,
+                        compact = true,
                         onClick = {
                             val text = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                             if (text.isNotBlank()) onImportText(text)
-                        },
-                        color = AccentSoft,
-                        contentColor = OnAccentSoft,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(Modifier.padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.ContentPaste, null, Modifier.size(16.dp))
-                            Spacer(Modifier.width(5.dp))
-                            Text("粘贴", style = MaterialTheme.typography.labelMedium)
                         }
-                    }
+                    )
                 }
                 Spacer(Modifier.height(9.dp))
-                OutlinedTextField(
+                AsterTextField(
                     value = importText,
                     onValueChange = onImportText,
+                    singleLine = false,
                     modifier = Modifier.fillMaxWidth().height(240.dp),
-                    placeholder = { Text("{ \"format\": \"adchat-profiles-v1\", ... }") },
-                    textStyle = MaterialTheme.typography.labelMedium,
-                    shape = RoundedCornerShape(18.dp),
-                    colors = editorFieldColors()
+                    placeholder = "{ \"format\": \"adchat-profiles-v1\", ... }",
+                    textStyle = MaterialTheme.typography.labelMedium.copy(color = Ink),
+                    containerColor = Canvas,
+                    isError = importError != null
                 )
                 importError?.let {
-                    Surface(color = DangerSoft, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().padding(top = 9.dp)) {
-                        Text(it, Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = Danger, style = MaterialTheme.typography.labelMedium)
+                    Surface(color = DangerSoft, shape = AsterShape.control, modifier = Modifier.fillMaxWidth().padding(top = 9.dp)) {
+                        Text(it, Modifier.padding(horizontal = 11.dp, vertical = 8.dp), color = OnDangerSoft, style = MaterialTheme.typography.labelMedium)
                     }
                 }
             }
@@ -1277,11 +1374,17 @@ private fun SearchBackendCard(
         addAll(candidates)
     }.distinctBy { it.id }
 
-    Surface(color = Canvas, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Surface(
+        color = Surface,
+        contentColor = Ink,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.Public, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.Public, null, tint = AccentInk, modifier = Modifier.size(20.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -1289,9 +1392,9 @@ private fun SearchBackendCard(
                     Text("默认由对话模型自己并发生成搜索词并极速抓取，无需中转模型", color = MutedInk, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            RouteValueButton("搜索模式", profile.searchModel.ifBlank { "模型自主极速搜索（推荐）" }, Icons.Rounded.TravelExplore, Accent) { showModelSheet = true }
+            RouteValueButton("搜索模式", profile.searchModel.ifBlank { "模型自主极速搜索（推荐）" }, Icons.Rounded.TravelExplore, AccentInk) { showModelSheet = true }
             if (profile.searchModel.isNotBlank()) {
-                RouteValueButton("辅助 API", profile.name, Icons.Rounded.Dns, Accent) { showProfileSheet = true }
+                RouteValueButton("辅助 API", profile.name, Icons.Rounded.Dns, AccentInk) { showProfileSheet = true }
             }
             SettingSwitch(
                 title = "允许 X Search",
@@ -1387,11 +1490,17 @@ private fun InputSuggestionCard(
         addAll(candidates)
     }.distinctBy { it.id }
 
-    Surface(color = Canvas, shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+    Surface(
+        color = Surface,
+        contentColor = Ink,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = Accent, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = AccentInk, modifier = Modifier.size(20.dp))
                 }
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
@@ -1399,8 +1508,8 @@ private fun InputSuggestionCard(
                     Text("有明确下一步时，在输入框内提供淡色建议", color = MutedInk, style = MaterialTheme.typography.bodySmall)
                 }
             }
-            RouteValueButton("API", profile.name, Icons.Rounded.Dns, Accent) { showProfileSheet = true }
-            RouteValueButton("建议模型", profile.suggestionModel.ifBlank { "已关闭" }, Icons.Rounded.AutoAwesome, Accent) { showModelSheet = true }
+            RouteValueButton("API", profile.name, Icons.Rounded.Dns, AccentInk) { showProfileSheet = true }
+            RouteValueButton("建议模型", profile.suggestionModel.ifBlank { "已关闭" }, Icons.Rounded.AutoAwesome, AccentInk) { showModelSheet = true }
             Text(
                 if (profile.suggestionModel.isBlank()) {
                     "选择一个响应快、成本低的模型。建议以淡色显示在空输入框中，点发送即可采纳，直接输入则忽略。也可以保持关闭。"
@@ -1519,26 +1628,35 @@ private fun ProfileCard(
     onTest: () -> Unit,
     onEdit: () -> Unit,
     onDuplicate: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     var showActions by remember { mutableStateOf(false) }
+    val interaction = remember { MutableInteractionSource() }
+    val handleEdit = rememberAsterClick(onEdit)
     val statusColor by animateColorAsState(
         targetValue = when (state.phase) {
             ConnectionPhase.Success -> Sage
             ConnectionPhase.Error -> Danger
-            ConnectionPhase.Testing -> Accent
+            ConnectionPhase.Testing -> AccentInk
             ConnectionPhase.Idle -> MutedInk
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
         label = "profile-status"
     )
     Surface(
-        onClick = onEdit,
+        onClick = handleEdit,
+        interactionSource = interaction,
         color = Surface,
         contentColor = Ink,
         shape = RoundedCornerShape(22.dp),
         border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f)),
-        modifier = Modifier.fillMaxWidth().appleSpringPressable(pressedScale = 0.985f)
+        modifier = modifier.fillMaxWidth().appleSpringPressable(
+            pressedScale = 0.985f,
+            enableHaptics = false,
+            interactionSource = interaction
+        )
     ) {
         Row(Modifier.padding(start = 16.dp, top = 14.dp, end = 8.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(40.dp).clip(RoundedCornerShape(14.dp)).background(Canvas), contentAlignment = Alignment.Center) {
@@ -1582,27 +1700,6 @@ private fun ProfileCard(
             },
             onDismiss = { showActions = false },
             headerIcon = Icons.Rounded.Dns
-        )
-    }
-}
-
-@Composable
-private fun ImageProtocolOption(text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier.appleSpringPressable(pressedScale = 0.975f).semantics { this.selected = selected },
-        color = if (selected) AccentSoft else Canvas,
-        contentColor = if (selected) OnAccentSoft else Ink,
-        border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = .48f) else Hairline),
-        shape = RoundedCornerShape(13.dp)
-    ) {
-        Text(
-            text,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp)
         )
     }
 }
@@ -1676,48 +1773,81 @@ private fun ProfileEditor(
         ) {
             item {
                 EditorSection("连接信息", "填写服务商提供的地址和密钥") {
-                    EditorField("配置名称", draft.name, { draft = draft.copy(name = it) }, if (illustrationOnly) "例如：剧情插图服务" else "例如：主对话 API", Icons.Outlined.Badge)
-                    EditorField("Base URL", draft.baseUrl, { draft = draft.copy(baseUrl = it, cachedModels = emptyList(), lastLatencyMs = null) }, "https://api.example.com", Icons.Outlined.Language,
-                        supporting = if (validBaseUrl) "保存时会自动移除末尾 /" else "必须是包含完整主机的 http:// 或 https:// 地址")
+                    EditorField(
+                        label = "配置名称",
+                        value = draft.name,
+                        onValue = { draft = draft.copy(name = it) },
+                        placeholder = if (illustrationOnly) "例如：剧情插图服务" else "例如：主对话 API",
+                        icon = Icons.Outlined.Badge
+                    )
+                    EditorField(
+                        label = "Base URL",
+                        value = draft.baseUrl,
+                        onValue = { draft = draft.copy(baseUrl = it, cachedModels = emptyList(), lastLatencyMs = null) },
+                        placeholder = "https://api.example.com",
+                        icon = Icons.Outlined.Language,
+                        supporting = if (validBaseUrl) "保存时会自动移除末尾 /" else "必须是包含完整主机的 http:// 或 https:// 地址",
+                        isError = draft.baseUrl.isNotBlank() && !validBaseUrl,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                    )
                     Column {
                         Text("API Key", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.height(7.dp))
-                        OutlinedTextField(
+                        val motionEnabled = LocalAsterMotionEnabled.current
+                        AsterTextField(
                             value = draft.apiKey,
                             onValueChange = { draft = draft.copy(apiKey = it, cachedModels = emptyList(), lastLatencyMs = null) },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text(if (keyNeedsReentry) "密钥已丢失，请重新填写" else if (illustrationOnly) "填写绘图服务的密钥" else "可留空用于本地服务") },
-                            leadingIcon = { Icon(Icons.Outlined.Key, null) },
+                            placeholder = if (keyNeedsReentry) "密钥已丢失，请重新填写" else if (illustrationOnly) "填写绘图服务的密钥" else "可留空用于本地服务",
+                            leadingIcon = { Icon(Icons.Outlined.Key, null, Modifier.size(19.dp)) },
                             trailingIcon = {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    AnimatedVisibility(draft.apiKey.isNotEmpty()) {
-                                        IconButton(onClick = { draft = draft.copy(apiKey = "", cachedModels = emptyList(), lastLatencyMs = null) }) {
-                                            Icon(Icons.Outlined.Close, "全部删除")
-                                        }
+                                    AnimatedVisibility(
+                                        visible = draft.apiKey.isNotEmpty(),
+                                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
+                                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                                    ) {
+                                        AsterIconButton(
+                                            icon = Icons.Outlined.Close,
+                                            contentDescription = "全部删除",
+                                            onClick = { draft = draft.copy(apiKey = "", cachedModels = emptyList(), lastLatencyMs = null) },
+                                            tint = MutedInk
+                                        )
                                     }
-                                    IconButton(onClick = { keyVisible = !keyVisible }) { Icon(if (keyVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility, if (keyVisible) "隐藏密钥" else "显示密钥") }
+                                    AsterIconButton(
+                                        icon = if (keyVisible) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
+                                        contentDescription = if (keyVisible) "隐藏密钥" else "显示密钥",
+                                        onClick = { keyVisible = !keyVisible },
+                                        tint = MutedInk
+                                    )
                                 }
                             },
                             visualTransformation = if (keyVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                            singleLine = true, shape = RoundedCornerShape(15.dp), colors = editorFieldColors()
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                            isError = keyNeedsReentry && draft.apiKey.isBlank(),
+                            singleLine = true,
+                            containerColor = Canvas
                         )
                         if (keyNeedsReentry) {
                             Text(
                                 "此配置的密钥在重装应用或签名变化后已无法解密，原密钥无法恢复，请重新填写后保存。",
-                                color = Danger, style = MaterialTheme.typography.bodySmall
+                                color = Danger, style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(top = 6.dp)
                             )
                         }
                     }
                     if (!illustrationOnly) {
                         Text("接口格式", style = MaterialTheme.typography.labelLarge)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ImageProtocolOption("OpenAI", draft.apiFormat != API_FORMAT_ANTHROPIC, Modifier.weight(1f)) {
-                                draft = draft.copy(apiFormat = API_FORMAT_OPENAI, cachedModels = emptyList(), lastLatencyMs = null)
+                        AsterSegmentedControl(
+                            labels = listOf("OpenAI", "Anthropic"),
+                            selectedIndex = if (draft.apiFormat == API_FORMAT_ANTHROPIC) 1 else 0,
+                            onSelect = { idx ->
+                                val next = if (idx == 1) API_FORMAT_ANTHROPIC else API_FORMAT_OPENAI
+                                if (next != draft.apiFormat) {
+                                    draft = draft.copy(apiFormat = next, cachedModels = emptyList(), lastLatencyMs = null)
+                                }
                             }
-                            ImageProtocolOption("Anthropic", draft.apiFormat == API_FORMAT_ANTHROPIC, Modifier.weight(1f)) {
-                                draft = draft.copy(apiFormat = API_FORMAT_ANTHROPIC, cachedModels = emptyList(), lastLatencyMs = null)
-                            }
-                        }
+                        )
                         Text(
                             if (draft.apiFormat == API_FORMAT_ANTHROPIC) {
                                 "非 GPT/Grok 模型使用 Messages；GPT/Grok 仍使用 Responses。"
@@ -1846,17 +1976,16 @@ private fun ProfileEditor(
                         Column {
                             Text("绘图协议", style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(7.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                ImageProtocolOption("自动识别", draft.imageApiMode == IMAGE_API_MODE_AUTO, Modifier.weight(1f)) {
-                                    draft = draft.copy(imageApiMode = IMAGE_API_MODE_AUTO)
-                                }
-                                ImageProtocolOption("OpenAI Images", draft.imageApiMode == IMAGE_API_MODE_OPENAI, Modifier.weight(1f)) {
-                                    draft = draft.copy(imageApiMode = IMAGE_API_MODE_OPENAI)
-                                }
-                                ImageProtocolOption("Gemini", draft.imageApiMode == IMAGE_API_MODE_GEMINI, Modifier.weight(1f)) {
-                                    draft = draft.copy(imageApiMode = IMAGE_API_MODE_GEMINI)
-                                }
-                            }
+                            val imageModes = listOf(
+                                IMAGE_API_MODE_AUTO to "自动识别",
+                                IMAGE_API_MODE_OPENAI to "OpenAI Images",
+                                IMAGE_API_MODE_GEMINI to "Gemini"
+                            )
+                            AsterSegmentedControl(
+                                labels = imageModes.map { it.second },
+                                selectedIndex = imageModes.indexOfFirst { it.first == draft.imageApiMode }.coerceAtLeast(0),
+                                onSelect = { idx -> draft = draft.copy(imageApiMode = imageModes[idx].first) }
+                            )
                             Text(
                                 if (draft.imageApiMode == IMAGE_API_MODE_GEMINI) {
                                     "通过 Chat Completions 的多模态 image 输出绘图，支持参考图。"
@@ -1877,7 +2006,7 @@ private fun ProfileEditor(
                     } else EditorField("模型列表路径", draft.modelsPath,
                         { draft = draft.copy(modelsPath = it, cachedModels = emptyList(), lastLatencyMs = null) }, "/v1/models", Icons.AutoMirrored.Outlined.List)
                     EditorField("绘图接口路径", draft.imagePath, { draft = draft.copy(imagePath = it) }, "/v1/images/generations", Icons.Outlined.Image)
-                    if (!illustrationOnly) EditorField("\u53c2\u8003\u56fe\u7f16\u8f91\u8def\u5f84", draft.imageEditPath, { draft = draft.copy(imageEditPath = it) }, "/v1/images/edits", Icons.Outlined.AutoFixHigh, supporting = "multipart image edit endpoint")
+                    if (!illustrationOnly) EditorField("参考图编辑路径", draft.imageEditPath, { draft = draft.copy(imageEditPath = it) }, "/v1/images/edits", Icons.Outlined.AutoFixHigh, supporting = "多图参考编辑接口路径（multipart）")
                     EditorField(
                         "额外请求头",
                         draft.extraHeaders,
@@ -1886,6 +2015,7 @@ private fun ProfileEditor(
                         Icons.Outlined.DataObject,
                         supporting = invalidHeaders.firstOrNull()?.let { "格式错误：$it" }
                             ?: "每行一个 Header: value，空行会自动移除",
+                        isError = invalidHeaders.isNotEmpty(),
                         minLines = 3
                     )
                 }
@@ -1938,31 +2068,51 @@ private fun SettingsDisclosure(
     title: String, summary: String, icon: ImageVector,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     var expanded by rememberSaveable { mutableStateOf(false) }
-    val arrow by androidx.compose.animation.core.animateFloatAsState(
-        if (expanded) 180f else 0f, AsterSpring.jelly(), label = "settings-disclosure-arrow")
+    val interaction = remember { MutableInteractionSource() }
+    val toggleExpand = rememberAsterClick({ expanded = !expanded })
+    val arrow by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = if (motionEnabled) AsterSpring.jelly() else snap(),
+        label = "settings-disclosure-arrow"
+    )
     Surface(
         color = Surface,
         shape = RoundedCornerShape(22.dp),
-        border = BorderStroke(1.dp, Hairline.copy(alpha = .75f)),
+        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.75f)),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column {
-            Row(Modifier.fillMaxWidth().appleSpringPressable(pressedScale = 0.985f).clickable { expanded = !expanded }.padding(16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, Modifier.size(22.dp), tint = Accent)
+            Row(
+                Modifier.fillMaxWidth()
+                    .appleSpringPressable(pressedScale = 0.985f, enableHaptics = false, interactionSource = interaction)
+                    .clickable(interactionSource = interaction, indication = null, onClick = toggleExpand)
+                    .padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(icon, null, Modifier.size(22.dp), tint = AccentInk)
                 Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                     Text(title, style = MaterialTheme.typography.titleSmall, color = Ink)
                     Text(summary, style = MaterialTheme.typography.bodySmall, color = MutedInk)
                 }
-                Icon(Icons.Rounded.ExpandMore, if (expanded) "收起" else "展开",
-                    Modifier.rotate(arrow), tint = MutedInk)
+                Icon(
+                    Icons.Rounded.ExpandMore,
+                    if (expanded) "收起" else "展开",
+                    Modifier.graphicsLayer { rotationZ = if (motionEnabled) arrow else if (expanded) 180f else 0f },
+                    tint = MutedInk
+                )
             }
-            AnimatedVisibility(expanded,
-                enter = fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()),
-                exit = fadeOut(AsterSpring.editorial()) + shrinkVertically(AsterSpring.snappy())) {
-                Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
+            AnimatedVisibility(
+                expanded,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.editorial()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                Column(
+                    Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    content = content
+                )
             }
         }
     }
@@ -2073,16 +2223,28 @@ private fun SettingSwitch(
     enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val handleToggle = rememberAsterClick({ onCheckedChange(!checked) })
     Row(
         Modifier
             .fillMaxWidth()
-            .appleSpringPressable(pressedScale = 0.985f, enabled = enabled)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .appleSpringPressable(
+                pressedScale = 0.985f,
+                enabled = enabled,
+                enableHaptics = false,
+                interactionSource = interaction
+            )
+            .clickable(enabled = enabled, interactionSource = interaction, indication = null, onClick = handleToggle)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, color = if (enabled) Ink else MutedInk)
+            Text(
+                title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = if (enabled) Ink else MutedInk
+            )
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MutedInk)
         }
         AsterSwitch(checked = checked, onCheckedChange = onCheckedChange, enabled = enabled)
@@ -2106,11 +2268,41 @@ private fun EditorSection(title: String, description: String, content: @Composab
 }
 
 @Composable
-private fun EditorField(label: String, value: String, onValue: (String) -> Unit, placeholder: String, icon: ImageVector, supporting: String? = null, minLines: Int = 1) {
+private fun EditorField(
+    label: String,
+    value: String,
+    onValue: (String) -> Unit,
+    placeholder: String,
+    icon: ImageVector,
+    supporting: String? = null,
+    isError: Boolean = false,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    minLines: Int = 1
+) {
     Column {
-        Text(label, style = MaterialTheme.typography.labelLarge); Spacer(Modifier.height(7.dp))
-        OutlinedTextField(value = value, onValueChange = onValue, modifier = Modifier.fillMaxWidth(), placeholder = { Text(placeholder) }, leadingIcon = { Icon(icon, null, Modifier.size(19.dp)) }, singleLine = minLines == 1, minLines = minLines, maxLines = if (minLines == 1) 1 else minLines + 3, shape = RoundedCornerShape(15.dp), colors = editorFieldColors())
-        supporting?.let { Text(it, Modifier.padding(start = 4.dp, top = 5.dp), color = if (it.startsWith("必须") || it.startsWith("格式错误")) Danger else MutedInk, style = MaterialTheme.typography.labelMedium) }
+        Text(label, style = MaterialTheme.typography.labelLarge)
+        Spacer(Modifier.height(7.dp))
+        AsterTextField(
+            value = value,
+            onValueChange = onValue,
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = placeholder,
+            leadingIcon = { Icon(icon, null, Modifier.size(19.dp)) },
+            singleLine = minLines == 1,
+            minLines = minLines,
+            maxLines = if (minLines == 1) 1 else minLines + 3,
+            isError = isError,
+            keyboardOptions = keyboardOptions,
+            containerColor = Canvas
+        )
+        supporting?.let {
+            Text(
+                it,
+                Modifier.padding(start = 4.dp, top = 5.dp),
+                color = if (isError || it.startsWith("必须") || it.startsWith("格式错误")) Danger else MutedInk,
+                style = MaterialTheme.typography.labelMedium
+            )
+        }
     }
 }
 
@@ -2127,20 +2319,24 @@ private fun EditorModelField(label: String, value: String, models: List<ApiModel
             )
         }
         Spacer(Modifier.height(7.dp))
-        OutlinedTextField(
+        AsterTextField(
             value = value,
             onValueChange = onValue,
             modifier = Modifier.fillMaxWidth(),
-            placeholder = { Text("填写模型 ID") },
+            placeholder = "填写模型 ID",
             leadingIcon = { Icon(icon, null, Modifier.size(20.dp), tint = MutedInk) },
-            trailingIcon = {
-                if (models.isNotEmpty()) IconButton(onClick = { showSheet = true }) {
-                    Icon(Icons.Rounded.UnfoldMore, "选择已同步模型", tint = OnAccentSoft)
+            trailingIcon = if (models.isNotEmpty()) {
+                {
+                    AsterIconButton(
+                        icon = Icons.Rounded.UnfoldMore,
+                        contentDescription = "选择已同步模型",
+                        onClick = { showSheet = true },
+                        tint = AccentInk
+                    )
                 }
-            },
+            } else null,
             singleLine = true,
-            shape = RoundedCornerShape(16.dp),
-            colors = editorFieldColors()
+            containerColor = Canvas
         )
     }
     if (showSheet) {
@@ -2158,22 +2354,9 @@ private fun EditorModelField(label: String, value: String, models: List<ApiModel
 }
 
 @Composable
-private fun SectionTitle(title: String, description: String) {
-    Text(title, style = MaterialTheme.typography.titleLarge)
-    Spacer(Modifier.height(6.dp))
-    Text(description, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
-}
-
-@Composable
 private fun StatusBadge(text: String, background: Color, content: Color) {
     Surface(color = background, contentColor = content, shape = CircleShape) { Text(text, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium) }
 }
-
-@Composable
-private fun editorFieldColors() = OutlinedTextFieldDefaults.colors(
-    focusedBorderColor = Ink, unfocusedBorderColor = Hairline, focusedContainerColor = Canvas,
-    unfocusedContainerColor = Canvas, cursorColor = Accent
-)
 
 private fun String.isImageLike(): Boolean {
     val id = lowercase()
@@ -2201,21 +2384,28 @@ private fun ThemeModeCard(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     val isSelected = currentMode == mode
-    val haptics = LocalHapticFeedback.current
+    val interaction = remember { MutableInteractionSource() }
+    val handleSelect = rememberAsterClick({ onSelect(mode) })
+    val borderColor by animateColorAsState(
+        targetValue = if (isSelected) Accent else Hairline.copy(alpha = 0.55f),
+        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
+        label = "theme-card-border"
+    )
     Column(modifier) {
         Surface(
-            onClick = {
-                haptics.performHapticFeedback(HapticFeedbackType.Confirm)
-                onSelect(mode)
-            },
+            onClick = handleSelect,
+            interactionSource = interaction,
             color = Canvas,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(2.dp, if (isSelected) Accent else Hairline.copy(alpha = .55f)),
-            modifier = Modifier.fillMaxWidth().appleSpringPressable(pressedScale = 0.975f, enableHaptics = false).semantics {
-                selected = isSelected
-                stateDescription = if (isSelected) "已选择" else "未选择"
-            }
+            shape = AsterShape.control,
+            border = BorderStroke(2.dp, borderColor),
+            modifier = Modifier.fillMaxWidth()
+                .appleSpringPressable(pressedScale = 0.975f, enableHaptics = false, interactionSource = interaction)
+                .semantics {
+                    selected = isSelected
+                    stateDescription = if (isSelected) "已选择" else "未选择"
+                }
         ) {
             if (palette == null) {
                 Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2229,7 +2419,8 @@ private fun ThemeModeCard(
         Text(
             label,
             style = MaterialTheme.typography.labelLarge,
-            color = if (isSelected) Accent else MutedInk,
+            color = if (isSelected) AccentInk else MutedInk,
+            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
             textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             modifier = Modifier.fillMaxWidth().padding(top = 7.dp)
         )

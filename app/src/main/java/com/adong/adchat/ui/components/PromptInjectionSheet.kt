@@ -1,9 +1,16 @@
 package com.adong.adchat.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -25,7 +32,7 @@ import com.adong.adchat.data.PromptInjectionEntry
 import com.adong.adchat.data.PromptInjectionPreset
 import com.adong.adchat.ui.theme.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PromptInjectionSheet(
     enabled: Boolean,
@@ -39,8 +46,13 @@ fun PromptInjectionSheet(
     onResetPreset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var addingNew by remember { mutableStateOf(false) }
+    var confirmReset by remember { mutableStateOf(false) }
+    var pendingDelete by remember { mutableStateOf<PromptInjectionEntry?>(null) }
+    val masterInteraction = remember { MutableInteractionSource() }
+    val onMasterClick = rememberAsterClick({ onEnabledChange(!enabled) })
 
     AsterOptionsSheet(
         title = "提示词按需注入",
@@ -50,13 +62,17 @@ fun PromptInjectionSheet(
         // Master Switch Card
         Surface(
             color = Surface,
-            shape = RoundedCornerShape(16.dp),
+            shape = AsterShape.control,
             border = BorderStroke(1.dp, if (enabled) Accent.copy(alpha = 0.45f) else Hairline),
-            modifier = Modifier.fillMaxWidth()
+            modifier = Modifier.fillMaxWidth().appleSpringPressable(
+                pressedScale = 0.985f,
+                enableHaptics = false,
+                interactionSource = masterInteraction
+            )
         ) {
             Row(
                 Modifier
-                    .clickable { onEnabledChange(!enabled) }
+                    .clickable(interactionSource = masterInteraction, indication = null, onClick = onMasterClick)
                     .padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -64,7 +80,7 @@ fun PromptInjectionSheet(
                     Text(
                         if (enabled) "提示词注入已开启（${preset.enabledCount} 项生效）" else "启用提示词按需注入",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (enabled) Accent else Ink,
+                        color = if (enabled) AccentInk else Ink,
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
@@ -75,7 +91,7 @@ fun PromptInjectionSheet(
                     )
                 }
                 Spacer(Modifier.width(10.dp))
-                Switch(checked = enabled, onCheckedChange = onEnabledChange)
+                AsterSwitch(checked = enabled, onCheckedChange = onEnabledChange)
             }
         }
 
@@ -103,33 +119,35 @@ fun PromptInjectionSheet(
         // Header Row for Entries
         Row(
             Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                "按需注入条目（点击可展开编辑）",
+                "按需注入条目",
                 style = MaterialTheme.typography.labelLarge,
                 color = MutedInk,
                 modifier = Modifier.weight(1f)
             )
-            TextButton(
-                onClick = { addingNew = !addingNew },
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Rounded.Add, null, Modifier.size(15.dp), tint = Accent)
-                Spacer(Modifier.width(3.dp))
-                Text("新增", color = Accent, style = MaterialTheme.typography.labelMedium)
-            }
-            TextButton(
-                onClick = onResetPreset,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-            ) {
-                Icon(Icons.Rounded.Restore, null, Modifier.size(15.dp), tint = MutedInk)
-                Spacer(Modifier.width(3.dp))
-                Text("重置默认", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-            }
+            AsterPillButton(
+                text = "新增",
+                icon = Icons.Rounded.Add,
+                compact = true,
+                selected = addingNew,
+                onClick = { addingNew = !addingNew }
+            )
+            AsterPillButton(
+                text = "重置默认",
+                icon = Icons.Rounded.Restore,
+                compact = true,
+                onClick = { confirmReset = true }
+            )
         }
 
-        AnimatedVisibility(visible = addingNew) {
+        AnimatedVisibility(
+            visible = addingNew,
+            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+        ) {
             EntryEditorCard(
                 initialName = "自定义注入指令",
                 initialRole = "system",
@@ -148,80 +166,118 @@ fun PromptInjectionSheet(
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             preset.entries.forEach { entry ->
-                val isEditing = editingEntryId == entry.id
-                Surface(
-                    color = Surface,
-                    shape = RoundedCornerShape(15.dp),
-                    border = BorderStroke(1.dp, if (entry.enabled) Hairline else Hairline.copy(alpha = 0.5f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column {
-                        Row(
-                            Modifier
-                                .clickable { editingEntryId = if (isEditing) null else entry.id }
-                                .padding(horizontal = 13.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(
-                                        entry.name,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = if (entry.enabled) Ink else MutedInk,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    RoleTag(entry.role)
-                                    Spacer(Modifier.width(4.dp))
-                                    PositionTag(entry.position)
-                                }
-                                if (entry.description.isNotBlank()) {
-                                    Spacer(Modifier.height(2.dp))
-                                    Text(
-                                        entry.description,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MutedInk,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                            IconButton(
-                                onClick = { editingEntryId = if (isEditing) null else entry.id },
-                                modifier = Modifier.size(32.dp)
+                key(entry.id) {
+                    val isEditing = editingEntryId == entry.id
+                    Surface(
+                        color = Surface,
+                        shape = AsterShape.control,
+                        border = BorderStroke(1.dp, if (entry.enabled) Hairline else Hairline.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column {
+                            Row(
+                                Modifier
+                                    .clickable { editingEntryId = if (isEditing) null else entry.id }
+                                    .padding(start = 13.dp, top = 8.dp, bottom = 8.dp, end = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Rounded.Edit, "编辑", Modifier.size(16.dp), tint = MutedInk)
-                            }
-                            Switch(
-                                checked = entry.enabled,
-                                onCheckedChange = { onToggleEntry(entry.id) }
-                            )
-                        }
-
-                        AnimatedVisibility(visible = isEditing) {
-                            EntryEditorCard(
-                                initialName = entry.name,
-                                initialRole = entry.role,
-                                initialPosition = entry.position,
-                                initialContent = entry.content,
-                                onSave = { name, role, pos, content ->
-                                    onUpdateEntry(entry.id, name, role, pos, content)
-                                    editingEntryId = null
-                                },
-                                onCancel = { editingEntryId = null },
-                                onDelete = {
-                                    onDeleteEntry(entry.id)
-                                    editingEntryId = null
+                                Column(Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            entry.name,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (entry.enabled) Ink else MutedInk,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(Modifier.width(6.dp))
+                                        RoleTag(entry.role)
+                                        Spacer(Modifier.width(4.dp))
+                                        PositionTag(entry.position)
+                                    }
+                                    if (entry.description.isNotBlank()) {
+                                        Spacer(Modifier.height(2.dp))
+                                        Text(
+                                            entry.description,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedInk,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            )
+                                AsterIconButton(
+                                    icon = Icons.Rounded.Edit,
+                                    contentDescription = "编辑",
+                                    onClick = { editingEntryId = if (isEditing) null else entry.id },
+                                    tint = if (isEditing) AccentInk else MutedInk
+                                )
+                                AsterSwitch(
+                                    checked = entry.enabled,
+                                    onCheckedChange = { onToggleEntry(entry.id) }
+                                )
+                            }
+
+                            AnimatedVisibility(
+                                visible = isEditing,
+                                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                            ) {
+                                EntryEditorCard(
+                                    initialName = entry.name,
+                                    initialRole = entry.role,
+                                    initialPosition = entry.position,
+                                    initialContent = entry.content,
+                                    onSave = { name, role, pos, content ->
+                                        onUpdateEntry(entry.id, name, role, pos, content)
+                                        editingEntryId = null
+                                    },
+                                    onCancel = { editingEntryId = null },
+                                    onDelete = { pendingDelete = entry }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (confirmReset) {
+        AdConfirmDialog(
+            title = "重置为默认预设？",
+            message = "所有自定义新增条目与修改都会被覆盖恢复到初始状态。",
+            confirmLabel = "重置默认",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.Restore,
+            destructive = true,
+            onConfirm = {
+                confirmReset = false
+                editingEntryId = null
+                addingNew = false
+                onResetPreset()
+            },
+            onDismiss = { confirmReset = false }
+        )
+    }
+
+    pendingDelete?.let { target ->
+        AdConfirmDialog(
+            title = "删除「${target.name}」？",
+            message = "删除后该提示词条目将从当前预设移除。",
+            confirmLabel = "删除",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.DeleteOutline,
+            destructive = true,
+            onConfirm = {
+                onDeleteEntry(target.id)
+                if (editingEntryId == target.id) editingEntryId = null
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null }
+        )
     }
 }
 
@@ -233,18 +289,25 @@ private fun SmallOptionChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val handleClick = rememberAsterClick(onClick)
     Surface(
-        onClick = onClick,
+        onClick = handleClick,
+        interactionSource = interaction,
         color = if (checked) AccentSoft.copy(alpha = 0.55f) else Surface,
         shape = RoundedCornerShape(13.dp),
         border = BorderStroke(1.dp, if (checked) Accent.copy(alpha = 0.4f) else Hairline),
-        modifier = modifier
+        modifier = modifier.appleSpringPressable(
+            pressedScale = 0.975f,
+            enableHaptics = false,
+            interactionSource = interaction
+        )
     ) {
         Column(Modifier.padding(horizontal = 11.dp, vertical = 8.dp)) {
             Text(
                 title,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (checked) Accent else Ink,
+                color = if (checked) AccentInk else Ink,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 1
             )
@@ -261,8 +324,8 @@ private fun SmallOptionChip(
 @Composable
 private fun RoleTag(role: String) {
     val (bg, fg) = when (role) {
-        "assistant" -> AccentSoft to Accent
-        "user" -> SageSoft to Sage
+        "assistant" -> AccentSoft to AccentInk
+        "user" -> SageSoft to OnSageSoft
         else -> SurfaceInset to MutedInk
     }
     Box(
@@ -296,12 +359,13 @@ private fun PositionTag(position: String) {
     ) {
         Text(
             label,
-            fontSize = 9.5.sp,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
             color = MutedInk
         )
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EntryEditorCard(
     initialName: String,
@@ -322,39 +386,54 @@ private fun EntryEditorCard(
             .fillMaxWidth()
             .background(SurfaceInset.copy(alpha = 0.5f))
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        OutlinedTextField(
+        AsterTextField(
             value = name,
             onValueChange = { name = it },
-            label = { Text("条目名称") },
+            label = "条目名称",
             singleLine = true,
+            containerColor = Surface,
             modifier = Modifier.fillMaxWidth()
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
             listOf("system" to "System", "user" to "User", "assistant" to "Assistant").forEach { (r, label) ->
-                FilterChip(
+                AsterPillButton(
+                    text = label,
+                    compact = true,
                     selected = role == r,
-                    onClick = { role = r },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    onClick = { role = r }
                 )
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            listOf("before_history" to "对话前 (前置)", "after_history" to "对话末 (后置)").forEach { (pos, label) ->
-                FilterChip(
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf(
+                "before_history" to "对话前 (前置)",
+                "in_chat" to "穿插",
+                "after_history" to "对话末 (后置)"
+            ).forEach { (pos, label) ->
+                AsterPillButton(
+                    text = label,
+                    compact = true,
                     selected = position == pos,
-                    onClick = { position = pos },
-                    label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                    onClick = { position = pos }
                 )
             }
         }
-        OutlinedTextField(
+        AsterTextField(
             value = content,
             onValueChange = { content = it },
-            label = { Text("提示词内容（支持 {{lastUserMessage}} 等变量）") },
+            label = "提示词内容（支持 {{lastUserMessage}} 等变量）",
+            singleLine = false,
             minLines = 3,
             maxLines = 7,
+            containerColor = Surface,
             modifier = Modifier.fillMaxWidth()
         )
         Row(
@@ -363,17 +442,21 @@ private fun EntryEditorCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (onDelete != null) {
-                TextButton(onClick = onDelete) {
-                    Icon(Icons.Rounded.DeleteOutline, null, Modifier.size(15.dp), tint = Danger)
-                    Spacer(Modifier.width(3.dp))
-                    Text("删除", color = Danger)
-                }
+                AsterPillButton(
+                    text = "删除",
+                    icon = Icons.Rounded.DeleteOutline,
+                    compact = true,
+                    destructive = true,
+                    onClick = onDelete
+                )
                 Spacer(Modifier.weight(1f))
             }
-            TextButton(onClick = onCancel) {
-                Text("取消", color = MutedInk)
-            }
-            Spacer(Modifier.width(6.dp))
+            AsterPillButton(
+                text = "取消",
+                compact = true,
+                onClick = onCancel
+            )
+            Spacer(Modifier.width(8.dp))
             AsterPillButton(
                 text = "保存条目",
                 primary = true,

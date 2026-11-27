@@ -3,13 +3,17 @@ package com.adong.adchat.ui.components
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -23,16 +27,7 @@ import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.ASK_USER_SOURCE
 import com.adong.adchat.data.LoadedSkill
 import com.adong.adchat.data.SkillRuntime
-import com.adong.adchat.ui.theme.Accent
-import com.adong.adchat.ui.theme.AsterSpring
-import com.adong.adchat.ui.theme.Canvas
-import com.adong.adchat.ui.theme.Danger
-import com.adong.adchat.ui.theme.DangerSoft
-import com.adong.adchat.ui.theme.Hairline
-import com.adong.adchat.ui.theme.Ink
-import com.adong.adchat.ui.theme.MutedInk
-import com.adong.adchat.ui.theme.SageSoft
-import com.adong.adchat.ui.theme.Surface
+import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -48,9 +43,11 @@ fun SkillPickerEntry(conversationScope: String?, enabled: Boolean = true, modifi
     if (open) SkillLibrarySheet(conversationScope, onDismiss = { open = false })
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SkillLibrarySheet(conversationScope: String?, onDismiss: () -> Unit) {
     val context = LocalContext.current
+    val motionEnabled = LocalAsterMotionEnabled.current
     val runtime = remember { SkillRuntime.persistent(context) }
     val coroutineScope = rememberCoroutineScope()
     var skills by remember { mutableStateOf<List<LoadedSkill>>(emptyList()) }
@@ -99,22 +96,17 @@ fun SkillLibrarySheet(conversationScope: String?, onDismiss: () -> Unit) {
     }
     AsterOptionsSheet("技能", if (conversationScope == null) "管理你的写作方法、参考资料与工作流程" else
         "最多选 4 个，模型按需读取；选择自动保存", onDismiss, Icons.Rounded.AutoAwesome) {
-        OutlinedTextField(
+        AsterTextField(
             value = source,
             onValueChange = { source = it },
             modifier = Modifier.fillMaxWidth(),
             enabled = !busy,
-            label = { Text("GitHub 技能链接") },
-            placeholder = { Text("粘贴包含 SKILL.md 的目录链接") },
-            shape = RoundedCornerShape(16.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = Ink,
-                unfocusedBorderColor = Hairline,
-                focusedContainerColor = Surface,
-                unfocusedContainerColor = Surface,
-                cursorColor = Accent
-            ),
-            maxLines = 3
+            singleLine = false,
+            maxLines = 3,
+            label = "GitHub 技能链接",
+            placeholder = "粘贴包含 SKILL.md 的目录链接",
+            showClearButton = true,
+            containerColor = Surface
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
             AsterPillButton(
@@ -136,104 +128,144 @@ fun SkillLibrarySheet(conversationScope: String?, onDismiss: () -> Unit) {
                 modifier = Modifier.weight(1f)
             )
         }
-        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = Accent)
+        if (busy) AsterProgressBar()
         // 成功与失败必须能分开：加载失败/URL 非法和「已安装」长得一样就没法判断结果。
         notice?.let {
             Surface(
                 color = if (noticeIsError) DangerSoft else SageSoft,
-                shape = RoundedCornerShape(14.dp),
+                shape = AsterShape.control,
                 border = BorderStroke(1.dp, if (noticeIsError) Danger.copy(alpha = 0.3f) else Hairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(it, color = if (noticeIsError) Danger else Ink, style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                Text(
+                    it,
+                    color = if (noticeIsError) OnDangerSoft else OnSageSoft,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                )
             }
         }
-        if (skills.isEmpty() && !busy) Text("还没有技能。安装后，可在普通聊天、故事讨论和正文中分别选择。", color = MutedInk)
+        if (skills.isEmpty() && !busy) {
+            AsterEmptyState(
+                icon = Icons.Rounded.AutoAwesome,
+                title = "还没有安装技能",
+                description = "安装后，可在普通对话与剧情中按需启用。"
+            )
+        }
         skills.forEach { skill ->
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = Surface,
-                border = BorderStroke(1.dp, Hairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(skill.name, style = MaterialTheme.typography.titleMedium, color = Ink)
-                            Text(skill.description.ifBlank { "此技能未提供简介" }, maxLines = 3, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodySmall, color = MutedInk)
-                        }
-                        if (conversationScope != null) AsterSwitch(
-                            checked = skill.sourceUrl in selected,
-                            modifier = Modifier.testTag("skill-select-${skill.sourceUrl}"),
-                            enabled = !busy && skill.enabled,
-                            onCheckedChange = { checked ->
-                                val next = if (checked) selected + skill.sourceUrl else selected - skill.sourceUrl
-                                action("此对话的技能选择已保存") { runtime.select(conversationScope, next) }
+            key(skill.sourceUrl) {
+                Surface(
+                    shape = AsterShape.card,
+                    color = Surface,
+                    border = BorderStroke(1.dp, Hairline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(skill.name, style = MaterialTheme.typography.titleMedium, color = Ink)
+                                Text(
+                                    skill.description.ifBlank { "此技能未提供简介" },
+                                    maxLines = 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedInk
+                                )
                             }
-                        )
-                    }
-                    val selectedHere = conversationScope != null && skill.sourceUrl in selected
-                    Text(when {
-                        !skill.enabled -> "已停用${if (selectedHere) "，本次对话不会使用" else ""}"
-                        skill.containsScripts -> "含脚本，仅读取说明与资料"
-                        else -> "仅读取说明与资料"
-                    }, style = MaterialTheme.typography.labelSmall, color = MutedInk)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        val detailOpen = detail == skill.sourceUrl
-                        AsterPillButton(
-                            text = if (detailOpen) "收起" else "详情",
-                            compact = true,
-                            selected = detailOpen,
-                            onClick = { detail = if (detailOpen) null else skill.sourceUrl }
-                        )
-                        // 停用一个已勾选的技能时，把勾选一起取消：否则勾着却不会生效，本身自相矛盾。
-                        AsterPillButton(
-                            text = if (skill.enabled) "停用" else "启用",
-                            compact = true,
-                            enabled = !busy,
-                            onClick = {
-                                action(if (skill.enabled) "技能已停用" else "技能已启用") {
-                                    if (skill.enabled && conversationScope != null && skill.sourceUrl in selected) {
-                                        runtime.select(conversationScope, selected - skill.sourceUrl)
-                                    }
-                                    runtime.enable(skill.sourceUrl, !skill.enabled)
+                            if (conversationScope != null) AsterSwitch(
+                                checked = skill.sourceUrl in selected,
+                                modifier = Modifier.testTag("skill-select-${skill.sourceUrl}"),
+                                enabled = !busy && skill.enabled,
+                                onCheckedChange = { checked ->
+                                    val next = if (checked) selected + skill.sourceUrl else selected - skill.sourceUrl
+                                    action("此对话的技能选择已保存") { runtime.select(conversationScope, next) }
                                 }
-                            }
-                        )
-                        if (skill.sourceUrl.startsWith("https://")) {
-                            AsterPillButton(
-                                text = "更新",
-                                compact = true,
-                                enabled = !busy,
-                                onClick = { action("技能已更新") { runtime.install(skill.sourceUrl) } }
                             )
                         }
-                        AsterPillButton(
-                            text = "删除",
-                            compact = true,
-                            destructive = true,
-                            enabled = !busy,
-                            onClick = { deleting = skill }
+                        val selectedHere = conversationScope != null && skill.sourceUrl in selected
+                        Text(
+                            when {
+                                !skill.enabled -> "已停用${if (selectedHere) "，本次对话不会使用" else ""}"
+                                skill.containsScripts -> "含脚本，仅读取说明与资料"
+                                else -> "仅读取说明与资料"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedInk
                         )
-                    }
-                    AnimatedVisibility(
-                        visible = detail == skill.sourceUrl,
-                        enter = fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()),
-                        exit = fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy())
-                    ) {
-                        Surface(
-                            color = Canvas,
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Hairline),
-                            modifier = Modifier.fillMaxWidth()
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("来源：${skill.sourceUrl}\n版本：${skill.sha256.take(12)}\n文件：${skill.files.size.takeIf { it > 0 } ?: 1}",
-                                    style = MaterialTheme.typography.bodySmall, color = MutedInk)
-                                Text(skill.files.keys.sorted().joinToString("\n"), style = MaterialTheme.typography.bodySmall)
-                                Text(skill.content, style = MaterialTheme.typography.bodySmall, color = Ink)
+                            val detailOpen = detail == skill.sourceUrl
+                            AsterPillButton(
+                                text = if (detailOpen) "收起" else "详情",
+                                compact = true,
+                                selected = detailOpen,
+                                onClick = { detail = if (detailOpen) null else skill.sourceUrl }
+                            )
+                            // 停用一个已勾选的技能时，把勾选一起取消：否则勾着却不会生效，本身自相矛盾。
+                            AsterPillButton(
+                                text = if (skill.enabled) "停用" else "启用",
+                                compact = true,
+                                enabled = !busy,
+                                onClick = {
+                                    action(if (skill.enabled) "技能已停用" else "技能已启用") {
+                                        if (skill.enabled && conversationScope != null && skill.sourceUrl in selected) {
+                                            runtime.select(conversationScope, selected - skill.sourceUrl)
+                                        }
+                                        runtime.enable(skill.sourceUrl, !skill.enabled)
+                                    }
+                                }
+                            )
+                            if (skill.sourceUrl.startsWith("https://")) {
+                                AsterPillButton(
+                                    text = "更新",
+                                    compact = true,
+                                    enabled = !busy,
+                                    onClick = { action("技能已更新") { runtime.install(skill.sourceUrl) } }
+                                )
+                            }
+                            AsterPillButton(
+                                text = "删除",
+                                compact = true,
+                                destructive = true,
+                                enabled = !busy,
+                                onClick = { deleting = skill }
+                            )
+                        }
+                        AnimatedVisibility(
+                            visible = detail == skill.sourceUrl,
+                            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                        ) {
+                            Surface(
+                                color = Canvas,
+                                shape = AsterShape.control,
+                                border = BorderStroke(1.dp, Hairline),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(max = 220.dp)
+                                        .verticalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        "来源：${skill.sourceUrl}\n版本：${skill.sha256.take(12)}\n文件：${skill.files.size.takeIf { it > 0 } ?: 1}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedInk
+                                    )
+                                    if (skill.files.isNotEmpty()) {
+                                        Text(
+                                            skill.files.keys.sorted().joinToString("\n"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedInk
+                                        )
+                                    }
+                                    Text(skill.content, style = MaterialTheme.typography.bodySmall, color = Ink)
+                                }
                             }
                         }
                     }
