@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.Immutable
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -17,8 +18,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 private const val DEFAULT_SYSTEM_PROMPT = "你是 Aster 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
 private const val LEGACY_DEFAULT_SYSTEM_PROMPT = "你是 ADChat 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
 
+@Immutable
 data class ApiModel(val id: String, val ownedBy: String = "")
 
+@Immutable
 data class ApiProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "新 API",
@@ -95,6 +98,7 @@ const val BILLING_CURRENCY_USD = "USD"
 const val BILLING_CURRENCY_OFF = "OFF"
 const val CUSTOM_BILLING_ROWS_MAX = 24
 
+@Immutable
 data class AppConfig(
     val profiles: List<ApiProfile>,
     val activeChatProfileId: String,
@@ -115,7 +119,9 @@ data class AppConfig(
     /** 自定义计费表条目：`model|input|cacheRead|output`（每百万 token 单价）。 */
     val customBillingRows: List<String> = emptyList(),
     /** A separate route, initialized once from the drawing route for older installations. */
-    val activeChatIllustrationProfileId: String = activeImageProfileId
+    val activeChatIllustrationProfileId: String = activeImageProfileId,
+    /** 是否启用回车键直接发送消息；关闭时回车换行，点按发送按钮发送。 */
+    val enterToSend: Boolean = false
 ) {
     fun chatProfile(): ApiProfile = profiles.firstOrNull { it.id == activeChatProfileId } ?: profiles.first()
     fun imageProfile(): ApiProfile = profiles.firstOrNull { it.id == activeImageProfileId } ?: profiles.first()
@@ -219,6 +225,7 @@ class ConfigStore(context: Context) {
         .put("allowInsecureCertificates", config.allowInsecureCertificates)
         .put("userName", config.userName)
         .put("userNamePromptDone", config.userNamePromptDone)
+        .put("enterToSend", config.enterToSend)
         .put("billingCurrency", config.billingCurrency)
         .put("customBillingRows", JSONArray().apply { config.customBillingRows.take(CUSTOM_BILLING_ROWS_MAX).forEach(::put) })
         .put("profiles", JSONArray().apply {
@@ -323,6 +330,7 @@ class ConfigStore(context: Context) {
             allowInsecureCertificates = root.optBoolean("allowInsecureCertificates", false),
             userName = root.optString("userName").trim().take(24),
             userNamePromptDone = root.optBoolean("userNamePromptDone", false),
+            enterToSend = root.optBoolean("enterToSend", false),
             billingCurrency = root.optString("billingCurrency").takeIf {
                 it in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)
             } ?: BILLING_CURRENCY_CNY,
@@ -426,6 +434,7 @@ data class StreamRecoveryEvent(
     val reconnecting: Boolean
 )
 
+@Immutable
 data class TokenUsage(
     val inputTokens: Int = 0,
     val cachedTokens: Int = 0,
@@ -447,6 +456,7 @@ data class TokenUsage(
     val cacheEligible: Boolean get() = inputTokens >= 1024
 }
 
+@Immutable
 data class ChatMessage(
     val id: Long = System.nanoTime(),
     val role: String,
@@ -480,6 +490,7 @@ data class ChatMessage(
     val illustration: ChatIllustration? = null
 )
 
+@Immutable
 data class GeneratedFileDraft(
     val name: String,
     val mimeType: String,
@@ -487,6 +498,7 @@ data class GeneratedFileDraft(
     val encoding: String = "utf-8"
 )
 
+@Immutable
 data class ChatFileAttachment(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -503,6 +515,7 @@ data class ChatFileAttachment(
     }
 }
 
+@Immutable
 data class ChatCitation(
     val title: String,
     val url: String,
@@ -510,6 +523,7 @@ data class ChatCitation(
     val endIndex: Int? = null
 )
 
+@Immutable
 data class ChatToolActivity(
     val id: String,
     val name: String,
@@ -526,6 +540,7 @@ const val TOOL_STATUS_FAILED = "failed"
  * it is used to build the current API request, while the URI and metadata are
  * persisted so that a restored conversation can reload the image when needed.
  */
+@Immutable
 data class ChatImageAttachment(
     val id: String = UUID.randomUUID().toString(),
     val uri: String,
@@ -537,6 +552,7 @@ data class ChatImageAttachment(
     val bytes: ByteArray? = null
 )
 
+@Immutable
 data class GeneratedImage(
     val id: Long = System.nanoTime(),
     val prompt: String,
@@ -553,6 +569,7 @@ data class GeneratedImage(
 
 
 
+@Immutable
 data class Conversation(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -575,6 +592,7 @@ data class ReferenceImageInput(
     val fileName: String
 )
 
+@Immutable
 data class ReferenceImageAttachment(
     val id: String = UUID.randomUUID().toString(),
     val uri: String,

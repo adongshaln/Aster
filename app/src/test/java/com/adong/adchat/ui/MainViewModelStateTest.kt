@@ -316,6 +316,21 @@ class MainViewModelStateTest {
         }
     }
 
+    @Test fun enterToSendPreferenceDefaultsOffAndPersistsAcrossRestart() {
+        val vm = createViewModel()
+        assertFalse(vm.appConfig.enterToSend)
+
+        vm.setEnterToSend(true)
+        assertTrue(vm.appConfig.enterToSend)
+        assertTrue(ConfigStore(application).load().enterToSend)
+
+        val restored = createViewModel()
+        assertTrue(restored.appConfig.enterToSend)
+
+        restored.setEnterToSend(false)
+        assertFalse(ConfigStore(application).load().enterToSend)
+    }
+
     private fun savedConversationWithDraft(): Conversation {
         val conversation = Conversation(
             id = "historical-route", title = "历史会话", profileId = "test", model = "historical-model",

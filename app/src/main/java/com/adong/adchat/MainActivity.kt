@@ -2,13 +2,15 @@ package com.adong.adchat
 
 import android.content.Intent
 import android.os.Bundle
+import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import kotlinx.coroutines.CancellationException
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -228,7 +230,20 @@ private fun AsterApp(
         storyVm.clearCardImportError()
     }
 
-    BackHandler(enabled = page != AppPage.Chat && drawerState.isClosed) { navigate(AppPage.Chat) }
+    var pageBackProgress by remember { mutableFloatStateOf(0f) }
+    var pageBackEdgeSign by remember { mutableFloatStateOf(1f) }
+    PredictiveBackHandler(enabled = page != AppPage.Chat && drawerState.isClosed) { events ->
+        try {
+            events.collect { event ->
+                pageBackProgress = event.progress.coerceIn(0f, 1f)
+                pageBackEdgeSign = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+            }
+            pageBackProgress = 0f
+            navigate(AppPage.Chat)
+        } catch (_: CancellationException) {
+            pageBackProgress = 0f
+        }
+    }
 
     LaunchedEffect(incomingMediaText) {
         incomingMediaText?.takeIf { it.isNotBlank() }?.let { sharedText ->
@@ -307,12 +322,26 @@ private fun AsterApp(
             animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
             label = "stage-drawer-shift"
         )
-        // Translate + round corners without scaling so Clawd's window-relative composer anchor stays exact.
+        val smoothPageBack by animateFloatAsState(
+            targetValue = pageBackProgress,
+            animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+            label = "stage-predictive-back"
+        )
+        val backTravelPx = with(LocalDensity.current) { 26.dp.toPx() }
+        // Translate + round corners without scaling during drawer open so Clawd's composer anchor stays exact.
         Scaffold(
             containerColor = Canvas,
             modifier = Modifier.graphicsLayer {
-                translationX = if (motionEnabled) stageShift else 0f
-                val radius = if (motionEnabled) stageCorner.coerceAtLeast(0.dp) else 0.dp
+                val p = if (motionEnabled && page != AppPage.Chat) smoothPageBack.coerceIn(0f, 1f) else 0f
+                val s = if (p > 0.001f) 1f - 0.045f * p else 1f
+                scaleX = s
+                scaleY = s
+                translationX = (if (motionEnabled) stageShift else 0f) + (if (p > 0.001f) pageBackEdgeSign * backTravelPx * p else 0f)
+                alpha = if (p > 0.001f) 1f - 0.12f * p else 1f
+                val radius = maxOf(
+                    if (motionEnabled) stageCorner.coerceAtLeast(0.dp) else 0.dp,
+                    if (p > 0.001f) (24f * p).dp else 0.dp
+                )
                 if (radius > 0.dp) {
                     shape = RoundedCornerShape(radius)
                     clip = true

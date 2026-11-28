@@ -30,6 +30,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -63,9 +64,14 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInWindow
@@ -137,6 +143,7 @@ import com.adong.adchat.ui.components.RouteKind
 import com.adong.adchat.data.ASK_USER_CUSTOM_OPTION
 import com.adong.adchat.data.ASK_USER_TOOL
 import com.adong.adchat.data.AskUserPrompt
+import com.adong.adchat.ui.markdown.CodeSyntaxHighlighter
 import com.adong.adchat.ui.markdown.MarkdownTable
 import com.adong.adchat.ui.markdown.MarkdownTableAlignment
 import com.adong.adchat.ui.markdown.containsMarkdownTable
@@ -161,8 +168,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.net.URI
 import java.util.Locale
@@ -213,42 +222,38 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var showIllustrationService by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
     var pendingEditResend by remember { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
-    val hostContext = LocalContext.current
+    val focusManager = LocalFocusManager.current
     val contextModel = vm.chatProfile.chatModel
-    val contextLimits = vm.chatProfile.modelContexts[contextModel.trim()]
-    val completedContextHistory by remember(vm) {
-        // Streaming output is excluded by contextUsage; token deltas must not retokenize history.
-        derivedStateOf { vm.messages.filterNot { it.isStreaming } }
-    }
-    // 估算要走整段历史，放在后台算，避免每次重组都卡一帧；初值不为空，点进度圈立刻有反应；
-    // 改完上下文长度也要立刻重算。
-    val contextUsage by produceState(
-        initialValue = ContextUsage(
-            model = contextModel, limits = contextLimits, systemTokens = 0, historyTokens = 0,
-            attachmentTokens = 0, overheadTokens = 0, omittedTurns = 0,
-            lastRequestInputTokens = 0, lastRequestOutputTokens = 0, lastRequestReasoningTokens = 0
-        ),
-        vm.activeConversationId,
-        completedContextHistory,
-        vm.chatProfile.id,
-        contextModel,
-        vm.chatInput,
-        vm.chatAttachments.toList(),
-        vm.appConfig.systemPrompt,
-        contextLimits
-    ) {
-        // Coalesce typing bursts before scanning and estimating the completed history.
-        delay(120)
-        value = withContext(Dispatchers.Default) {
-            vm.contextUsage(vm.chatInput, vm.chatAttachments.toList())
-        }
-    }
     var autoFollow by remember { mutableStateOf(true) }
     val imageFrames = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var composerFocused by remember { mutableStateOf(false) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
     val formAnchorState = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
     val chatAnchorState = remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+    val dismissThresholdPx = with(density) { 36.dp.toPx() }
+    val currentComposerFocused by rememberUpdatedState(composerFocused)
+    val dismissImeOnScroll = remember(dismissThresholdPx, focusManager, keyboard) {
+        object : NestedScrollConnection {
+            private var downwardDragPx = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!currentComposerFocused || source != NestedScrollSource.UserInput) {
+                    downwardDragPx = 0f
+                    return Offset.Zero
+                }
+                if (available.y > 0f) {
+                    downwardDragPx += available.y
+                    if (downwardDragPx >= dismissThresholdPx) {
+                        downwardDragPx = 0f
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                } else if (available.y < -4f) {
+                    downwardDragPx = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
     var pendingFileExport by remember { mutableStateOf<ChatFileAttachment?>(null) }
     val fileExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val file = pendingFileExport
@@ -334,7 +339,16 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             if (vm.messages.isNotEmpty() && autoFollow && !userDragging && !composerFocused) {
                 try {
                     withFrameNanos { }
-                    listState.scrollToItem(vm.messages.size)
+                    val layoutInfo = listState.layoutInfo
+                    val total = layoutInfo.totalItemsCount
+                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                    if (total > 0 && lastVisible != null && lastVisible.index >= total - 2) {
+                        val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+                        val gap = (lastVisible.offset + lastVisible.size) - viewportBottom
+                        if (gap > 0) listState.scrollBy(gap.toFloat())
+                    } else if (total > 0) {
+                        listState.scrollToItem(total - 1)
+                    }
                 } catch (cancelled: CancellationException) {
                     // A gesture or detail reveal cancels this scroll, not the signal collector.
                     // Still propagate cancellation when the conversation itself leaves composition.
@@ -424,7 +438,10 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     ) {
                         LazyColumn(
                             state = listState,
-                            modifier = Modifier.fillMaxSize().testTag("chat-messages"),
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .nestedScroll(dismissImeOnScroll)
+                                .testTag("chat-messages"),
                             contentPadding = PaddingValues(
                                 start = 22.dp,
                                 end = 22.dp,
@@ -503,85 +520,22 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             ConversationReadingVeil(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 28.dp)
             )
-            Box(
-                Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                    .onSizeChanged { composerHeightPx = it.height }
-                    .navigationBarsPadding()
-            ) {
-                val motionEnabled = LocalAsterMotionEnabled.current
-                Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
-                    AnimatedVisibility(
-                        visible = vm.pendingQuestion != null,
-                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-                    ) {
-                        vm.pendingQuestion?.let { prompt ->
-                            // Leave room below AskUserCard so Clawd stays perched on the composer without colliding.
-                            Box(Modifier.padding(bottom = ClawdPileBandHeight)) {
-                                AskUserCard(
-                                    prompt = prompt,
-                                    draft = vm.questionDraft,
-                                    onDraft = vm::updateQuestionDraft,
-                                    onChoose = vm::chooseQuestionOption,
-                                    onSubmitDraft = vm::submitQuestionDraft
-                                )
-                            }
-                        }
-                    }
-                    ChatComposer(
-                    skillScope = "adchat-${vm.activeConversationId ?: "new"}",
-                    focusRequester = composerFocusRequester,
-                    value = vm.chatInput,
-                    suggestion = vm.inputSuggestion,
-                    onSuggestionClick = { autoFollow = true; vm.sendInputSuggestion() },
-                    attachments = vm.chatAttachments,
-                    profileName = vm.chatProfile.name,
-                    model = vm.chatProfile.chatModel,
-                    loading = vm.isChatLoading,
-                    attachmentLoading = vm.isChatAttachmentLoading,
-                    reasoningEffort = vm.chatProfile.reasoningEffort,
-                    apiMode = if (vm.chatProfile.usesResponses()) "responses" else "chat",
-                    webSearchEnabled = vm.chatProfile.webSearchEnabled,
-                    fileCreationEnabled = vm.chatProfile.fileCreationEnabled,
-                    promptInjectionEnabled = vm.promptInjectionEnabled,
-                    promptInjectionPreset = vm.promptInjectionPreset,
-                    illustrationsEnabled = vm.chatIllustrationsEnabled,
-                    illustrationChannel = vm.chatIllustrationProfile?.name ?: "未配置服务",
-                    onIllustrationsToggle = vm::setChatIllustrationsEnabled,
-                    onConfigureIllustrationService = { showIllustrationService = true },
-                    onModelClick = { showSwitcher = true },
-                    onReasoningEffortChange = vm::setChatReasoningEffort,
-                    onWebSearchToggle = vm::setChatWebSearchEnabled,
-                    onFileCreationToggle = vm::setChatFileCreationEnabled,
-                    onPromptInjectionToggle = vm::setChatPromptInjectionEnabled,
-                    onToggleInjectionEntry = vm::togglePromptInjectionEntry,
-                    onUpdateInjectionEntry = vm::updatePromptInjectionEntry,
-                    onAddInjectionEntry = vm::addPromptInjectionEntry,
-                    onDeleteInjectionEntry = vm::deletePromptInjectionEntry,
-                    onInjectionOptionsChange = vm::setPromptInjectionOptions,
-                    onResetInjectionPreset = vm::resetPromptInjectionPreset,
-                    contextUsage = contextUsage,
-                    onSelectContextWindow = { window ->
-                        vm.setModelContextWindow(vm.chatProfile.id, contextModel, window)
-                    },
-                    onCustomizeContext = { showContextDialog = true },
-                    onResetContext = {
-                        vm.setModelContextLimits(vm.chatProfile.id, contextModel, null)
-                    },
-                    onValueChange = vm::updateChatInput,
-                    onPickImages = {
-                        chatImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                    },
-                    onPickDocument = { chatDocumentPicker.launch(com.adong.adchat.data.DocumentImport.mimeTypes) },
-                    onRemoveImage = vm::removeChatImage,
-                    onSend = { autoFollow = true; vm.sendMessage() },
-                    onStop = vm::stopGeneration,
-                    onFocusChange = { composerFocused = it },
-                    onSurfaceBounds = { formAnchorState.value = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                }
-            }
+            ChatBottomOverlay(
+                vm = vm,
+                composerFocusRequester = composerFocusRequester,
+                onComposerHeightPx = { composerHeightPx = it },
+                onAutoFollow = { autoFollow = true },
+                onShowSwitcher = { showSwitcher = true },
+                onShowIllustrationService = { showIllustrationService = true },
+                onShowContextDialog = { showContextDialog = true },
+                onPickImages = {
+                    chatImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                },
+                onPickDocument = { chatDocumentPicker.launch(com.adong.adchat.data.DocumentImport.mimeTypes) },
+                onFocusChange = { composerFocused = it },
+                onSurfaceBounds = { formAnchorState.value = it },
+                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+            )
             // Isolate Clawd's fast-changing scroll/streaming/anchor reads from ChatScreen's root scope.
             ChatClawdLayer(
                 vm = vm,
@@ -670,6 +624,136 @@ private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
 private val MARKDOWN_ORDERED_LIST_REGEX = Regex("""^\d+[.)]\s+.*""")
 private val INLINE_MARKDOWN_TOKENS = listOf("**", "__", "~~", "`", "*", "_")
 private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
+
+/**
+ * Isolates per-keystroke draft & context-usage state reads from ChatScreen's root scope so typing
+ * never recomposes the message list, header, or empty state.
+ */
+@Composable
+private fun ChatBottomOverlay(
+    vm: MainViewModel,
+    composerFocusRequester: FocusRequester,
+    onComposerHeightPx: (Int) -> Unit,
+    onAutoFollow: () -> Unit,
+    onShowSwitcher: () -> Unit,
+    onShowIllustrationService: () -> Unit,
+    onShowContextDialog: () -> Unit,
+    onPickImages: () -> Unit,
+    onPickDocument: () -> Unit,
+    onFocusChange: (Boolean) -> Unit,
+    onSurfaceBounds: (Rect) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val contextModel = vm.chatProfile.chatModel
+    val contextLimits = vm.chatProfile.modelContexts[contextModel.trim()]
+    val completedContextHistory by remember(vm) {
+        derivedStateOf { vm.messages.filterNot { it.isStreaming } }
+    }
+    var contextUsage by remember(vm.activeConversationId, contextModel, contextLimits) {
+        mutableStateOf(
+            ContextUsage(
+                model = contextModel, limits = contextLimits, systemTokens = 0, historyTokens = 0,
+                attachmentTokens = 0, overheadTokens = 0, omittedTurns = 0,
+                lastRequestInputTokens = 0, lastRequestOutputTokens = 0, lastRequestReasoningTokens = 0
+            )
+        )
+    }
+    LaunchedEffect(
+        vm.activeConversationId,
+        completedContextHistory,
+        vm.chatProfile.id,
+        contextModel,
+        vm.appConfig.systemPrompt,
+        contextLimits
+    ) {
+        snapshotFlow { vm.chatInput to vm.chatAttachments.toList() }
+            .collectLatest { (draft, attachments) ->
+                delay(120)
+                contextUsage = withContext(Dispatchers.Default) {
+                    vm.contextUsage(draft, attachments)
+                }
+            }
+    }
+
+    Box(
+        modifier
+            .onSizeChanged { onComposerHeightPx(it.height) }
+            .navigationBarsPadding()
+    ) {
+        val motionEnabled = LocalAsterMotionEnabled.current
+        Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            AnimatedVisibility(
+                visible = vm.pendingQuestion != null,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                vm.pendingQuestion?.let { prompt ->
+                    // Leave room below AskUserCard so Clawd stays perched on the composer without colliding.
+                    Box(Modifier.padding(bottom = ClawdPileBandHeight)) {
+                        AskUserCard(
+                            prompt = prompt,
+                            draft = vm.questionDraft,
+                            onDraft = vm::updateQuestionDraft,
+                            onChoose = vm::chooseQuestionOption,
+                            onSubmitDraft = vm::submitQuestionDraft
+                        )
+                    }
+                }
+            }
+            ChatComposer(
+                skillScope = "adchat-${vm.activeConversationId ?: "new"}",
+                focusRequester = composerFocusRequester,
+                value = vm.chatInput,
+                suggestion = vm.inputSuggestion,
+                onSuggestionClick = { onAutoFollow(); vm.sendInputSuggestion() },
+                attachments = vm.chatAttachments,
+                profileName = vm.chatProfile.name,
+                model = vm.chatProfile.chatModel,
+                loading = vm.isChatLoading,
+                attachmentLoading = vm.isChatAttachmentLoading,
+                reasoningEffort = vm.chatProfile.reasoningEffort,
+                apiMode = if (vm.chatProfile.usesResponses()) "responses" else "chat",
+                webSearchEnabled = vm.chatProfile.webSearchEnabled,
+                fileCreationEnabled = vm.chatProfile.fileCreationEnabled,
+                promptInjectionEnabled = vm.promptInjectionEnabled,
+                promptInjectionPreset = vm.promptInjectionPreset,
+                illustrationsEnabled = vm.chatIllustrationsEnabled,
+                illustrationChannel = vm.chatIllustrationProfile?.name ?: "未配置服务",
+                enterToSend = vm.appConfig.enterToSend,
+                onIllustrationsToggle = vm::setChatIllustrationsEnabled,
+                onConfigureIllustrationService = onShowIllustrationService,
+                onModelClick = onShowSwitcher,
+                onReasoningEffortChange = vm::setChatReasoningEffort,
+                onWebSearchToggle = vm::setChatWebSearchEnabled,
+                onFileCreationToggle = vm::setChatFileCreationEnabled,
+                onPromptInjectionToggle = vm::setChatPromptInjectionEnabled,
+                onToggleInjectionEntry = vm::togglePromptInjectionEntry,
+                onUpdateInjectionEntry = vm::updatePromptInjectionEntry,
+                onAddInjectionEntry = vm::addPromptInjectionEntry,
+                onDeleteInjectionEntry = vm::deletePromptInjectionEntry,
+                onInjectionOptionsChange = vm::setPromptInjectionOptions,
+                onResetInjectionPreset = vm::resetPromptInjectionPreset,
+                contextUsage = contextUsage,
+                onSelectContextWindow = { window ->
+                    vm.setModelContextWindow(vm.chatProfile.id, contextModel, window)
+                },
+                onCustomizeContext = onShowContextDialog,
+                onResetContext = {
+                    vm.setModelContextLimits(vm.chatProfile.id, contextModel, null)
+                },
+                onValueChange = vm::updateChatInput,
+                onPickImages = onPickImages,
+                onPickDocument = onPickDocument,
+                onRemoveImage = vm::removeChatImage,
+                onSend = { onAutoFollow(); vm.sendMessage() },
+                onStop = vm::stopGeneration,
+                onFocusChange = onFocusChange,
+                onSurfaceBounds = onSurfaceBounds,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
 
 @Composable
 private fun ChatClawdLayer(
@@ -1694,6 +1778,11 @@ private fun rememberBufferedStreamingText(
     streaming: Boolean,
     onAdvanced: () -> Unit
 ): BufferedStreamingText {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    if (!motionEnabled) {
+        LaunchedEffect(content, streaming) { if (streaming) onAdvanced() }
+        return BufferedStreamingText(text = content, animating = streaming)
+    }
     val latestContent by rememberUpdatedState(content)
     val latestOnAdvanced by rememberUpdatedState(onAdvanced)
     var displayed by remember { mutableStateOf(if (streaming) "" else content) }
@@ -1702,31 +1791,67 @@ private fun rememberBufferedStreamingText(
     LaunchedEffect(streaming) {
         if (streaming) {
             animating = true
+            var charBudget = 0f
             while (true) {
-                val target = latestContent
-                if (!target.startsWith(displayed)) displayed = ""
-                val backlog = target.length - displayed.length
-                if (backlog <= 0) {
-                    delay(22)
+                var target = latestContent
+                if (!target.startsWith(displayed)) {
+                    displayed = ""
+                    charBudget = 0f
+                }
+                if (target.length <= displayed.length) {
+                    // Suspend with zero frame wakeups while waiting for the next network token.
+                    charBudget = 0f
+                    snapshotFlow { latestContent }.first { it != displayed }
                     continue
                 }
-                val step = revealStep(backlog)
-                val end = advanceCodePoints(target, displayed.length, step)
-                displayed = target.substring(0, end)
-                latestOnAdvanced()
-                delay(revealDelay(displayed.lastOrNull(), backlog))
+                var lastNanos = withFrameNanos { it }
+                while (true) {
+                    val now = withFrameNanos { it }
+                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    lastNanos = now
+                    target = latestContent
+                    if (!target.startsWith(displayed)) {
+                        displayed = ""
+                        charBudget = 0f
+                    }
+                    val backlog = target.length - displayed.length
+                    if (backlog <= 0) break
+                    charBudget += revealCharsPerSecond(backlog, displayed.lastOrNull()) * dtSec
+                    val step = charBudget.toInt()
+                    if (step > 0) {
+                        charBudget -= step
+                        val end = advanceCodePoints(target, displayed.length, step)
+                        if (end != displayed.length) {
+                            displayed = target.substring(0, end)
+                            latestOnAdvanced()
+                        }
+                    }
+                }
             }
         } else {
             animating = displayed != latestContent
-            while (displayed != latestContent) {
-                val target = latestContent
-                if (!target.startsWith(displayed)) displayed = ""
-                val backlog = target.length - displayed.length
-                if (backlog <= 0) break
-                val end = advanceCodePoints(target, displayed.length, revealStep(backlog).coerceAtLeast(8))
-                displayed = target.substring(0, end)
-                latestOnAdvanced()
-                delay(16)
+            if (animating) {
+                var charBudget = 0f
+                var lastNanos = withFrameNanos { it }
+                while (displayed != latestContent) {
+                    val now = withFrameNanos { it }
+                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                    lastNanos = now
+                    val target = latestContent
+                    if (!target.startsWith(displayed)) {
+                        displayed = ""
+                        charBudget = 0f
+                    }
+                    val backlog = target.length - displayed.length
+                    if (backlog <= 0) break
+                    charBudget += maxOf(revealCharsPerSecond(backlog, null), 260f) * dtSec
+                    val step = charBudget.toInt().coerceAtLeast(1)
+                    charBudget = (charBudget - step).coerceAtLeast(0f)
+                    val end = advanceCodePoints(target, displayed.length, step)
+                    if (end == displayed.length) break
+                    displayed = target.substring(0, end)
+                    latestOnAdvanced()
+                }
             }
             displayed = latestContent
             animating = false
@@ -1740,21 +1865,21 @@ private fun rememberBufferedStreamingText(
     )
 }
 
-private fun revealStep(backlog: Int): Int = when {
-    backlog > 300 -> 22
-    backlog > 140 -> 12
-    backlog > 60 -> 6
-    backlog > 24 -> 3
-    else -> 2
-}
-
-private fun revealDelay(lastChar: Char?, backlog: Int): Long = when {
-    backlog > 140 -> 16L
-    backlog > 60 -> 22L
-    lastChar == '\n' -> 58L
-    lastChar in listOf('。', '！', '？', '!', '?') -> 48L
-    lastChar in listOf('，', '、', '；', '：') -> 34L
-    else -> 38L
+private fun revealCharsPerSecond(backlog: Int, lastChar: Char?): Float {
+    val base = when {
+        backlog > 300 -> 900f
+        backlog > 140 -> 480f
+        backlog > 60 -> 240f
+        backlog > 24 -> 125f
+        else -> 68f
+    }
+    if (backlog > 60) return base
+    return when (lastChar) {
+        '\n' -> base * 0.45f
+        '。', '！', '？', '!', '?' -> base * 0.55f
+        '，', '、', '；', '：' -> base * 0.75f
+        else -> base
+    }
 }
 
 private fun advanceCodePoints(text: String, start: Int, count: Int): Int {
@@ -1998,9 +2123,13 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                     }
                 }
             }
+            val darkTheme = LocalThemeDark.current
+            val highlightedCode = remember(displayedCode, language, darkTheme) {
+                CodeSyntaxHighlighter.highlight(displayedCode, language, darkTheme)
+            }
             val contentBlock: @Composable () -> Unit = {
                 Text(
-                    displayedCode,
+                    highlightedCode,
                     color = Ink,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 13.sp,
@@ -2191,6 +2320,7 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
     var directFailed by remember(url) { mutableStateOf(false) }
     var downloadFailed by remember(url) { mutableStateOf(false) }
     var zoomed by remember(url) { mutableStateOf(false) }
+    var originBounds by remember(url) { mutableStateOf<Rect?>(null) }
     LaunchedEffect(url, directFailed) {
         if (!directFailed || bytes != null || downloadFailed) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { runCatching { downloadChatImage(url) }.getOrNull() }
@@ -2202,14 +2332,14 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
         if (bytes == null) chatImageHeaders(url).forEach { (name, value) -> request.addHeader(name, value) }
         request.build()
     }
-    if (zoomed) ZoomedChatImage(model, alt.ifBlank { "图片" }) { zoomed = false }
+    if (zoomed) ZoomedChatImage(model, alt.ifBlank { "图片" }, originRect = originBounds) { zoomed = false }
     val fitted = known?.let { fittedImageDp(it.first, it.second, maxWidth = 440f, maxHeight = 480f) }
     val frame = when {
         lockSlot -> Modifier.fillMaxSize()
         fitted != null -> Modifier.size(fitted.first.dp, fitted.second.dp)
         else -> Modifier.width(280.dp).height(210.dp)
     }
-    Box(frame.clip(RoundedCornerShape(14.dp))) {
+    Box(frame.clip(RoundedCornerShape(14.dp)).onGloballyPositioned { originBounds = it.boundsInWindow() }) {
         when {
             bytes == null && directFailed && downloadFailed -> {
                 val confirm = LocalConfirmLink.current
@@ -2248,12 +2378,18 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
 }
 
 @Composable
-private fun ZoomedChatImage(model: ImageRequest, description: String, onDismiss: () -> Unit) {
+private fun ZoomedChatImage(
+    model: ImageRequest,
+    description: String,
+    originRect: Rect? = null,
+    onDismiss: () -> Unit
+) {
     val motionEnabled = LocalAsterMotionEnabled.current
     val scope = rememberCoroutineScope()
     val scaleAnim = remember { androidx.compose.animation.core.Animatable(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     var dismissDragY by remember { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     val animatedDragY by androidx.compose.animation.core.animateFloatAsState(
         targetValue = dismissDragY,
         animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
@@ -2267,94 +2403,120 @@ private fun ZoomedChatImage(model: ImageRequest, description: String, onDismiss:
         if (!motionEnabled) { onDismiss(); return }
         exiting = true
         visible = false
-        scope.launch { delay(145); onDismiss() }
+        scope.launch { delay(155); onDismiss() }
     }
     val transform = rememberTransformableState { zoom, pan, _ ->
         val next = (scaleAnim.value * zoom).coerceIn(1f, 5f)
         scope.launch { scaleAnim.snapTo(next) }
         offset = if (next <= 1f) Offset.Zero else offset + pan
     }
-    val entryScale by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (visible) 1f else 0.90f,
+    val morphProgress by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
         animationSpec = if (!motionEnabled) androidx.compose.animation.core.snap()
-            else if (visible) AsterSpring.jelly() else tween(140, easing = AsterEase),
-        label = "zoomed-image-scale"
+            else if (visible) AsterSpring.spatial() else tween(150, easing = AsterEase),
+        label = "zoomed-image-morph"
     )
     val entryAlpha by androidx.compose.animation.core.animateFloatAsState(
         targetValue = if (visible) 1f else 0f,
         animationSpec = if (!motionEnabled) androidx.compose.animation.core.snap()
-            else if (visible) AsterSpring.editorial() else tween(135, easing = AsterEase),
+            else if (visible) AsterSpring.editorial() else tween(140, easing = AsterEase),
         label = "zoomed-image-alpha"
     )
     val backdropBase = Night
-    Dialog(onDismissRequest = ::requestDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .drawBehind {
-                    val dragFade = 1f - (abs(animatedDragY) / 720f).coerceIn(0f, 0.55f)
-                    val a = 0.94f * dragFade * (if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f)
-                    drawRect(backdropBase.copy(alpha = a))
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onDoubleTap = {
-                            val target = if (scaleAnim.value > 1.05f) 1f else 2.4f
-                            if (target == 1f) offset = Offset.Zero
-                            scope.launch {
-                                if (motionEnabled) scaleAnim.animateTo(target, AsterSpring.spatial())
-                                else scaleAnim.snapTo(target)
-                            }
-                        },
-                        onTap = { if (scaleAnim.value <= 1.02f) requestDismiss() }
-                    )
-                }
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onDragEnd = {
-                            if (scaleAnim.value <= 1.02f && abs(dismissDragY) > 160f) requestDismiss()
-                            else dismissDragY = 0f
-                        },
-                        onDragCancel = { dismissDragY = 0f }
-                    ) { _, dragAmount ->
-                        if (scaleAnim.value <= 1.02f) dismissDragY += dragAmount
-                    }
-                }
-                .graphicsLayer {
-                    val s = if (motionEnabled) entryScale else 1f
-                    scaleX = s
-                    scaleY = s
-                    alpha = if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f
-                },
-            contentAlignment = Alignment.Center
+    Dialog(
+        onDismissRequest = ::requestDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        CompositionLocalProvider(
+            LocalAsterPalette provides AsterPaletteDark,
+            LocalThemeDark provides true
         ) {
-            AsyncImage(
-                model = model,
-                contentDescription = description,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxWidth().graphicsLayer {
-                    scaleX = scaleAnim.value
-                    scaleY = scaleAnim.value
-                    translationX = offset.x
-                    translationY = offset.y + animatedDragY
-                }.transformable(transform)
-            )
-            AsterPillButton(
-                text = "关闭",
-                compact = true,
-                onClick = onDismiss,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(14.dp)
-            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewportSize = it }
+                    .drawBehind {
+                        val dragFade = 1f - (abs(animatedDragY) / 720f).coerceIn(0f, 0.55f)
+                        val a = 0.94f * dragFade * (if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f)
+                        drawRect(backdropBase.copy(alpha = a))
+                    }
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                val target = if (scaleAnim.value > 1.05f) 1f else 2.4f
+                                if (target == 1f) offset = Offset.Zero
+                                scope.launch {
+                                    if (motionEnabled) scaleAnim.animateTo(target, AsterSpring.spatial())
+                                    else scaleAnim.snapTo(target)
+                                }
+                            },
+                            onTap = { if (scaleAnim.value <= 1.02f) requestDismiss() }
+                        )
+                    }
+                    .pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (scaleAnim.value <= 1.02f && abs(dismissDragY) > 160f) requestDismiss()
+                                else dismissDragY = 0f
+                            },
+                            onDragCancel = { dismissDragY = 0f }
+                        ) { _, dragAmount ->
+                            if (scaleAnim.value <= 1.02f) dismissDragY += dragAmount
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = model,
+                    contentDescription = description,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxWidth().graphicsLayer {
+                        val p = if (motionEnabled) morphProgress else 1f
+                        val startScale = if (originRect != null && viewportSize.width > 0) {
+                            (originRect.width / viewportSize.width.toFloat()).coerceIn(0.24f, 0.92f)
+                        } else 0.88f
+                        val startTx = if (originRect != null && viewportSize.width > 0) {
+                            originRect.center.x - viewportSize.width * 0.5f
+                        } else 0f
+                        val startTy = if (originRect != null && viewportSize.height > 0) {
+                            originRect.center.y - viewportSize.height * 0.5f
+                        } else 0f
+                        val heroScale = startScale + (1f - startScale) * p
+                        val dragScale = 1f - (abs(animatedDragY) / 1800f).coerceIn(0f, 0.14f)
+                        scaleX = scaleAnim.value * heroScale * dragScale
+                        scaleY = scaleAnim.value * heroScale * dragScale
+                        translationX = offset.x + startTx * (1f - p)
+                        translationY = offset.y + animatedDragY + startTy * (1f - p)
+                        alpha = if (motionEnabled) (entryAlpha * 1.15f).coerceIn(0f, 1f) else 1f
+                    }.transformable(transform)
+                )
+                AsterPillButton(
+                    text = "关闭",
+                    compact = true,
+                    onClick = ::requestDismiss,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(14.dp)
+                        .graphicsLayer { alpha = if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f }
+                )
+            }
         }
     }
 }
 
 @Composable
 private fun MarkdownProseBlock(raw: String, showCursor: Boolean, error: Boolean) {
-    val blocks = remember(raw) { parseMarkdownBlocks(raw) }
+    val blocks = if (!showCursor) {
+        remember(raw) { parseMarkdownBlocks(raw) }
+    } else {
+        val splitAt = raw.lastIndexOf("\n\n")
+        val head = if (splitAt >= 0) raw.substring(0, splitAt) else ""
+        val tail = if (splitAt >= 0) raw.substring(splitAt + 2) else raw
+        val headBlocks = remember(head) { if (head.isBlank()) emptyList() else parseMarkdownBlocks(head) }
+        val tailBlocks = remember(tail) { if (tail.isBlank()) emptyList() else parseMarkdownBlocks(tail) }
+        remember(headBlocks, tailBlocks) { headBlocks + tailBlocks }
+    }
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = READING_BODY_FONT_SP.sp,
         lineHeight = READING_BODY_LINE_SP.sp,
@@ -2946,6 +3108,7 @@ private fun ChatComposer(
     promptInjectionPreset: com.adong.adchat.data.PromptInjectionPreset,
     illustrationsEnabled: Boolean,
     illustrationChannel: String,
+    enterToSend: Boolean = false,
     onIllustrationsToggle: (Boolean) -> Unit,
     onConfigureIllustrationService: () -> Unit,
     onModelClick: () -> Unit,
@@ -2994,7 +3157,8 @@ private fun ChatComposer(
         onValueChange = onValueChange, onOptionsClick = { showToolsSheet = true }, onRemoveImage = onRemoveImage,
         onSend = onSend, onStop = onStop, onFocusChange = onFocusChange,
         suggestion = suggestion, onSuggestionClick = onSuggestionClick,
-        focusRequester = focusRequester, modifier = modifier, onSurfaceBounds = onSurfaceBounds,
+        focusRequester = focusRequester, modifier = modifier,
+        enterToSend = enterToSend, onSurfaceBounds = onSurfaceBounds,
         onExpandedChange = { expanded ->
             composerExpanded = expanded
             if (!expanded) showReasoning = false

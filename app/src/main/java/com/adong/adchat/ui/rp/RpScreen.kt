@@ -19,6 +19,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -26,6 +27,12 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.outlined.Info
@@ -259,6 +266,32 @@ fun RpScreen(
     }
     // Observe tokens in the coroutine, not as an effect key: only the live reply should recompose.
     // Coalesce bursts at frame boundaries instead of jumping once every 120 characters.
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val dismissThresholdPx = with(density) { 36.dp.toPx() }
+    val currentComposerFocused by rememberUpdatedState(composerFocused)
+    val dismissImeOnScroll = remember(dismissThresholdPx, focusManager, keyboard) {
+        object : NestedScrollConnection {
+            private var downwardDragPx = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!currentComposerFocused || source != NestedScrollSource.UserInput) {
+                    downwardDragPx = 0f
+                    return Offset.Zero
+                }
+                if (available.y > 0f) {
+                    downwardDragPx += available.y
+                    if (downwardDragPx >= dismissThresholdPx) {
+                        downwardDragPx = 0f
+                        focusManager.clearFocus()
+                        keyboard?.hide()
+                    }
+                } else if (available.y < -4f) {
+                    downwardDragPx = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
     LaunchedEffect(vm, listState, session?.id) {
         snapshotFlow {
             vm.streamingContent.length to vm.streamingReasoning.length
@@ -266,7 +299,18 @@ fun RpScreen(
             if (vm.generating && hasMessages && autoFollow && !userDragging && !composerFocused) {
                 try {
                     withFrameNanos { }
-                    if (autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
+                    if (autoFollow && !userDragging) {
+                        val layoutInfo = listState.layoutInfo
+                        val total = layoutInfo.totalItemsCount
+                        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                        if (total > 0 && lastVisible != null && lastVisible.index >= total - 2) {
+                            val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+                            val gap = (lastVisible.offset + lastVisible.size) - viewportBottom
+                            if (gap > 0) listState.scrollBy(gap.toFloat())
+                        } else if (total > 0) {
+                            listState.scrollToItem(latestTailIndex)
+                        }
+                    }
                 } catch (cancelled: CancellationException) {
                     currentCoroutineContext().ensureActive()
                 }
@@ -341,7 +385,7 @@ fun RpScreen(
                                 vm.truncateFromMessage(message.id)
                             } else editResendCandidate = message
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().nestedScroll(dismissImeOnScroll)
                     ) }
                     com.adong.adchat.ui.components.ConversationReadingVeil(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 24.dp)
@@ -702,6 +746,7 @@ private fun RpComposerBar(
             }
         },
         configureRequired = needsModel,
+        enterToSend = mainVm.appConfig.enterToSend,
         testTag = "rp",
         placeholder = if (needsModel) "先选择剧情模型" else "以 $userName 的身份行动或对话…"
     )

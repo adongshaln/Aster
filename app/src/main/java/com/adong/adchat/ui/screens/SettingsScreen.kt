@@ -8,8 +8,10 @@ import com.adong.adchat.island.IslandTouchService
 import android.Manifest
 import android.os.Build
 import android.provider.Settings
-import androidx.activity.compose.BackHandler
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import kotlinx.coroutines.CancellationException
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
@@ -258,9 +260,41 @@ private fun SettingsHome(
         keyboard?.hide()
         if (target == SettingsDestination.Skills) showSkills = true else destination = target
     }
-    BackHandler(isActive && destination != SettingsDestination.Home) { destination = destination.parent }
+    var backProgress by remember { mutableFloatStateOf(0f) }
+    var backEdgeSign by remember { mutableFloatStateOf(1f) }
+    val smoothBack by animateFloatAsState(
+        targetValue = backProgress,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+        label = "settings-predictive-back"
+    )
+    PredictiveBackHandler(isActive && destination != SettingsDestination.Home) { events ->
+        try {
+            events.collect { event ->
+                backProgress = event.progress.coerceIn(0f, 1f)
+                backEdgeSign = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+            }
+            backProgress = 0f
+            destination = destination.parent
+        } catch (_: CancellationException) {
+            backProgress = 0f
+        }
+    }
     if (showSkills) SkillLibrarySheet(null, onDismiss = { showSkills = false })
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    val predictiveTravelPx = with(androidx.compose.ui.platform.LocalDensity.current) { 26.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().graphicsLayer {
+            val p = if (motionEnabled) smoothBack.coerceIn(0f, 1f) else 0f
+            if (p > 0.001f) {
+                val s = 1f - 0.045f * p
+                scaleX = s
+                scaleY = s
+                translationX = backEdgeSign * predictiveTravelPx * p
+                alpha = 1f - 0.12f * p
+                shape = RoundedCornerShape((22f * p).dp)
+                clip = true
+            }
+        }
+    ) {
         if (destination == SettingsDestination.Home) {
             AsterPageHeader("设置", onOpenDrawer, Modifier.padding(horizontal = 8.dp))
         } else {
@@ -336,7 +370,7 @@ private fun SettingsHome(
                                     item {
                                         SettingsNavigationGroup(listOf(
                                             SettingsDestination.Appearance to settingsSummary(SettingsDestination.Appearance, vm),
-                                            SettingsDestination.Assistant to "称呼、角色与回答风格",
+                                            SettingsDestination.Assistant to settingsSummary(SettingsDestination.Assistant, vm),
                                             SettingsDestination.Island to "文字处理、网页阅读与媒体下载",
                                             SettingsDestination.Skills to "安装与管理助手技能"
                                         ), ::navigate)
@@ -541,7 +575,7 @@ private enum class SettingsDestination(val title: String, val keywords: String =
     Search("联网搜索", "联网 搜索 网页 X Search 后端", 2),
     Suggestions("输入建议", "输入 建议 补全 预测", 2),
     Appearance("外观与阅读", "主题 深色 浅色 系统 阅读"),
-    Assistant("助手偏好", "称呼 姓名 角色 提示词 system prompt 风格"),
+    Assistant("助手偏好", "称呼 姓名 角色 提示词 system prompt 风格 回车 发送 换行 键盘"),
     Island("星岛", "星岛 悬浮窗 通知 翻译 润色 解释 网页 下载"),
     Skills("技能", "技能 Skill 安装 ZIP"),
     Usage("用量与成本", "用量 token 成本 价格 统计 模型 官方"),
@@ -575,7 +609,7 @@ private fun settingsSummary(destination: SettingsDestination, vm: MainViewModel)
     SettingsDestination.Suggestions -> vm.suggestionProfile.suggestionModel.ifBlank { "未配置输入建议模型" }
     SettingsDestination.Appearance -> when (vm.appConfig.themeMode) { THEME_MODE_DARK -> "深色"; THEME_MODE_SYSTEM -> "跟随系统"; else -> "浅色" }
     SettingsDestination.Security -> if (vm.appConfig.allowInsecureCertificates) "证书校验已关闭" else "正常校验服务器证书"
-    SettingsDestination.Assistant -> "称呼、角色与回答风格"
+    SettingsDestination.Assistant -> if (vm.appConfig.enterToSend) "称呼、回答风格 · 已启用回车发送" else "称呼、回车发送与回答风格"
     SettingsDestination.Island -> "文字处理、网页阅读与媒体下载"
     SettingsDestination.Skills -> "安装与管理助手技能"
     SettingsDestination.Usage -> {
@@ -1116,6 +1150,13 @@ private fun ColumnScope.AssistantSettings(vm: MainViewModel) {
             onClick = { editingName = true }
         )
     }
+    HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
+    SettingSwitch(
+        title = "回车发送",
+        subtitle = if (vm.appConfig.enterToSend) "按回车键直接发送消息；外接键盘按 Shift + 回车换行" else "按回车键换行，点按发送按钮发送消息",
+        checked = vm.appConfig.enterToSend,
+        onCheckedChange = vm::setEnterToSend
+    )
     HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
     AsterTextField(
         value = vm.appConfig.systemPrompt,
@@ -1745,8 +1786,41 @@ private fun ProfileEditor(
             draft = draft.copy(modelContexts = if (limits == null) draft.modelContexts - model else draft.modelContexts + (model to limits))
             contextEditor = false
         })
-    BackHandler(isActive) { if (draft != initial) confirmDiscard = true else onBack() }
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    val editorMotionEnabled = LocalAsterMotionEnabled.current
+    var editorBackProgress by remember { mutableFloatStateOf(0f) }
+    var editorBackEdgeSign by remember { mutableFloatStateOf(1f) }
+    val smoothEditorBack by animateFloatAsState(
+        targetValue = editorBackProgress,
+        animationSpec = AsterSpring.motion(editorMotionEnabled) { AsterSpring.spatial() },
+        label = "editor-predictive-back"
+    )
+    PredictiveBackHandler(isActive) { events ->
+        try {
+            events.collect { event ->
+                editorBackProgress = event.progress.coerceIn(0f, 1f)
+                editorBackEdgeSign = if (event.swipeEdge == BackEventCompat.EDGE_RIGHT) -1f else 1f
+            }
+            editorBackProgress = 0f
+            if (draft != initial) confirmDiscard = true else onBack()
+        } catch (_: CancellationException) {
+            editorBackProgress = 0f
+        }
+    }
+    val editorPredictiveTravelPx = with(androidx.compose.ui.platform.LocalDensity.current) { 26.dp.toPx() }
+    Column(
+        Modifier.fillMaxSize().statusBarsPadding().graphicsLayer {
+            val p = if (editorMotionEnabled) smoothEditorBack.coerceIn(0f, 1f) else 0f
+            if (p > 0.001f) {
+                val s = 1f - 0.045f * p
+                scaleX = s
+                scaleY = s
+                translationX = editorBackEdgeSign * editorPredictiveTravelPx * p
+                alpha = 1f - 0.12f * p
+                shape = RoundedCornerShape((22f * p).dp)
+                clip = true
+            }
+        }
+    ) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             AsterIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", { if (draft != initial) confirmDiscard = true else onBack() })
             Column(Modifier.weight(1f).padding(start = 4.dp)) {

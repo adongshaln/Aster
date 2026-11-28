@@ -23,10 +23,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
@@ -46,12 +48,17 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
+import kotlin.math.abs
 import com.adong.adchat.BuildConfig
 import com.adong.adchat.data.ArtworkCollection
 import com.adong.adchat.data.GeneratedImage
@@ -86,8 +96,8 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val scope = rememberCoroutineScope()
     var showSwitcher by remember { mutableStateOf(false) }
     var showAnalysisSwitcher by remember { mutableStateOf(false) }
-    var selectedArtwork by remember { mutableStateOf<GeneratedImage?>(null) }
-    var previewReference by remember { mutableStateOf<ReferenceImageAttachment?>(null) }
+    var selectedArtwork by remember { mutableStateOf<Pair<GeneratedImage, Rect?>?>(null) }
+    var previewReference by remember { mutableStateOf<Pair<ReferenceImageAttachment, Rect?>?>(null) }
     var replacingReferenceId by remember { mutableStateOf<String?>(null) }
     var deleteCandidate by remember { mutableStateOf<GeneratedImage?>(null) }
     var observedImageCount by remember { mutableIntStateOf(vm.images.size) }
@@ -176,7 +186,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                         singleReferencePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                     }
                 },
-                onPreviewReference = { previewReference = it },
+                onPreviewReference = { ref, rect -> previewReference = ref to rect },
                 onReplaceReference = { id ->
                     replacingReferenceId = id
                     singleReferencePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
@@ -215,7 +225,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     MangaArtworkSeriesCard(
                         collection = collection,
                         modifier = Modifier.animateItem(),
-                        onPreview = { selectedArtwork = it },
+                        onPreview = { img, rect -> selectedArtwork = img to rect },
                         onSave = vm::saveImageToGallery,
                         onReuse = { image ->
                             vm.reuseImagePrompt(image)
@@ -228,7 +238,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     ArtworkCard(
                         image = image,
                         modifier = Modifier.animateItem(),
-                        onPreview = { selectedArtwork = image },
+                        onPreview = { rect -> selectedArtwork = image to rect },
                         onSave = { vm.saveImageToGallery(image) },
                         onReuse = {
                             vm.reuseImagePrompt(image)
@@ -251,12 +261,13 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             onManageApis = onOpenSettings
         )
     }
-    selectedArtwork?.let { image ->
+    selectedArtwork?.let { (image, originRect) ->
         ImageLightbox(
             source = image.source,
             title = "作品预览",
             subtitle = "${image.profileName} · ${image.model}",
             prompt = image.prompt,
+            originRect = originRect,
             onDismiss = { selectedArtwork = null },
             onSave = { vm.saveImageToGallery(image) },
             onReuse = {
@@ -266,12 +277,13 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             }
         )
     }
-    previewReference?.let { reference ->
+    previewReference?.let { (reference, originRect) ->
         ImageLightbox(
             source = reference.uri,
             title = "参考图预览",
             subtitle = listOf(reference.name, formatFileSize(reference.size)).joinToString(" · "),
             prompt = null,
+            originRect = originRect,
             onDismiss = { previewReference = null }
         )
     }
@@ -369,7 +381,7 @@ private fun PromptStudio(
     referenceLoading: Boolean,
     onPickReferences: () -> Unit,
     onAddReference: () -> Unit,
-    onPreviewReference: (ReferenceImageAttachment) -> Unit,
+    onPreviewReference: (ReferenceImageAttachment, Rect?) -> Unit,
     onReplaceReference: (String) -> Unit,
     onRemoveReference: (String) -> Unit,
     loading: Boolean,
@@ -506,7 +518,7 @@ private fun PromptStudio(
                                 reference = reference,
                                 index = index,
                                 locked = referenceLoading,
-                                onPreview = { onPreviewReference(reference) },
+                                onPreview = { rect -> onPreviewReference(reference, rect) },
                                 onReplace = { onReplaceReference(reference.id) },
                                 onRemove = { onRemoveReference(reference.id) }
                             )
@@ -692,11 +704,12 @@ private fun ReferenceImageRow(
     reference: ReferenceImageAttachment,
     index: Int,
     locked: Boolean,
-    onPreview: () -> Unit,
+    onPreview: (Rect?) -> Unit,
     onReplace: () -> Unit,
     onRemove: () -> Unit
 ) {
-    val model = remember(reference.uri) { imageModel(reference.uri) }
+    val model = rememberThumbImageRequest(reference.uri, maxPx = 256)
+    var thumbBounds by remember(reference.id) { mutableStateOf<Rect?>(null) }
     Surface(color = Canvas, shape = AsterShape.control, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 9.dp, top = 9.dp, bottom = 9.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
@@ -704,7 +717,8 @@ private fun ReferenceImageRow(
                     model = model,
                     contentDescription = "参考图 ${index + 1}",
                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(13.dp)).background(Hairline)
-                        .clickable(onClick = onPreview),
+                        .onGloballyPositioned { thumbBounds = it.boundsInWindow() }
+                        .clickable { onPreview(thumbBounds) },
                     contentScale = ContentScale.Crop
                 )
                 Surface(
@@ -844,6 +858,18 @@ private fun imageModel(source: String): Any = when {
     else -> source
 }
 
+@Composable
+private fun rememberThumbImageRequest(source: String, maxPx: Int): ImageRequest {
+    val context = LocalContext.current
+    return remember(context, source, maxPx) {
+        ImageRequest.Builder(context)
+            .data(imageModel(source))
+            .size(Size(maxPx, maxPx))
+            .crossfade(false)
+            .build()
+    }
+}
+
 private fun formatFileSize(bytes: Long): String = when {
     bytes >= 1024 * 1024 -> String.format(Locale.ROOT, "%.1f MB", bytes / 1024f / 1024f)
     bytes >= 1024 -> String.format(Locale.ROOT, "%.0f KB", bytes / 1024f)
@@ -949,7 +975,7 @@ private fun EmptyGallery() {
 private fun MangaArtworkSeriesCard(
     collection: ArtworkCollection,
     modifier: Modifier = Modifier,
-    onPreview: (GeneratedImage) -> Unit,
+    onPreview: (GeneratedImage, Rect?) -> Unit,
     onSave: (GeneratedImage) -> Unit,
     onReuse: (GeneratedImage) -> Unit,
     onDelete: (GeneratedImage) -> Unit
@@ -1010,10 +1036,12 @@ private fun MangaArtworkSeriesCard(
                             horizontalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
                             collection.images.take(4).forEach { image ->
-                                val thumbModel = remember(image.source) { imageModel(image.source) }
+                                val thumbModel = rememberThumbImageRequest(image.source, maxPx = 480)
+                                var thumbBounds by remember(image.id) { mutableStateOf<Rect?>(null) }
                                 Box(
                                     Modifier.weight(1f).fillMaxHeight().background(SurfaceInset)
-                                        .clickable { onPreview(image) },
+                                        .onGloballyPositioned { thumbBounds = it.boundsInWindow() }
+                                        .clickable { onPreview(image, thumbBounds) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     AsyncImage(
@@ -1062,7 +1090,7 @@ private fun MangaArtworkSeriesCard(
                         Spacer(Modifier.height(12.dp))
                         ArtworkCard(
                             image = image,
-                            onPreview = { onPreview(image) },
+                            onPreview = { rect -> onPreview(image, rect) },
                             onSave = { onSave(image) },
                             onReuse = { onReuse(image) },
                             onDelete = { onDelete(image) }
@@ -1089,13 +1117,14 @@ private fun MangaArtworkSeriesCard(
 private fun ArtworkCard(
     image: GeneratedImage,
     modifier: Modifier = Modifier,
-    onPreview: () -> Unit,
+    onPreview: (Rect?) -> Unit,
     onSave: () -> Unit,
     onReuse: () -> Unit,
     onDelete: () -> Unit
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
-    val model = remember(image.source) { imageModel(image.source) }
+    val model = rememberThumbImageRequest(image.source, maxPx = 1080)
+    var cardBounds by remember(image.id) { mutableStateOf<Rect?>(null) }
     val ratio = when (image.size) { "1536x1024" -> 1.5f; "1024x1536" -> 0.667f; else -> 1f }
     var imageLoaded by remember(image.source) { mutableStateOf(false) }
     var imageFailed by remember(image.source) { mutableStateOf(false) }
@@ -1113,7 +1142,9 @@ private fun ArtworkCard(
         Column {
             Box(
                 Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
-                    .background(SurfaceInset).clickable(onClick = onPreview),
+                    .background(SurfaceInset)
+                    .onGloballyPositioned { cardBounds = it.boundsInWindow() }
+                    .clickable { onPreview(cardBounds) },
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
@@ -1233,6 +1264,7 @@ private fun ImageLightbox(
     title: String,
     subtitle: String,
     prompt: String?,
+    originRect: Rect? = null,
     onDismiss: () -> Unit,
     onSave: (() -> Unit)? = null,
     onReuse: (() -> Unit)? = null
@@ -1241,6 +1273,7 @@ private fun ImageLightbox(
     val model = remember(source) { imageModel(source) }
     val scaleAnim = remember(source) { Animatable(1f) }
     val offsetAnim = remember(source) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    var dismissDragY by remember(source) { mutableFloatStateOf(0f) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
     var controlsVisible by remember { mutableStateOf(true) }
     var imageLoaded by remember(source) { mutableStateOf(false) }
@@ -1248,6 +1281,12 @@ private fun ImageLightbox(
     val motionEnabled = LocalAsterMotionEnabled.current
     var entered by remember { mutableStateOf(!motionEnabled) }
     var dismissing by remember { mutableStateOf(false) }
+
+    val animatedDragY by animateFloatAsState(
+        targetValue = dismissDragY,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+        label = "lightbox-dismiss-drag-y"
+    )
 
     fun clampOffset(raw: Offset, targetScale: Float): Offset {
         if (targetScale <= 1.01f) return Offset.Zero
@@ -1265,7 +1304,7 @@ private fun ImageLightbox(
         dismissing = true
         entered = false
         scope.launch {
-            delay(150)
+            delay(160)
             onDismiss()
         }
     }
@@ -1279,14 +1318,16 @@ private fun ImageLightbox(
         }
     }
     LaunchedEffect(Unit) { entered = true }
-    val entryScale by animateFloatAsState(
-        targetValue = if (entered) 1f else 0.94f,
-        animationSpec = if (motionEnabled) AsterSpring.spatial() else snap(),
-        label = "lightbox-entry-scale"
+    val morphProgress by animateFloatAsState(
+        targetValue = if (entered) 1f else 0f,
+        animationSpec = if (!motionEnabled) snap()
+            else if (entered) AsterSpring.spatial() else tween(155, easing = AsterEase),
+        label = "lightbox-hero-morph"
     )
     val entryAlpha by animateFloatAsState(
         targetValue = if (entered) 1f else 0f,
-        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
+        animationSpec = if (!motionEnabled) snap()
+            else if (entered) AsterSpring.editorial() else tween(145, easing = AsterEase),
         label = "lightbox-entry-alpha"
     )
     Dialog(
@@ -1298,15 +1339,26 @@ private fun ImageLightbox(
             LocalAsterPalette provides AsterPaletteDark,
             LocalThemeDark provides true
         ) {
+            val backdropBase = Night
             Box(
                 Modifier
                     .fillMaxSize()
                     .onSizeChanged { viewportSize = it }
-                    .background(Night.copy(alpha = if (motionEnabled) entryAlpha else 1f))
-                    .graphicsLayer {
-                        scaleX = if (motionEnabled) entryScale else 1f
-                        scaleY = if (motionEnabled) entryScale else 1f
-                        alpha = if (motionEnabled) entryAlpha else 1f
+                    .drawBehind {
+                        val dragFade = 1f - (abs(animatedDragY) / 760f).coerceIn(0f, 0.55f)
+                        val a = dragFade * (if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f)
+                        drawRect(backdropBase.copy(alpha = a))
+                    }
+                    .pointerInput(source) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (scaleAnim.value <= 1.02f && abs(dismissDragY) > 160f) requestDismiss()
+                                else dismissDragY = 0f
+                            },
+                            onDragCancel = { dismissDragY = 0f }
+                        ) { _, dragAmount ->
+                            if (scaleAnim.value <= 1.02f) dismissDragY += dragAmount
+                        }
                     }
             ) {
                 AsyncImage(
@@ -1314,10 +1366,23 @@ private fun ImageLightbox(
                     contentDescription = title,
                     modifier = Modifier.fillMaxSize()
                         .graphicsLayer {
-                            scaleX = scaleAnim.value
-                            scaleY = scaleAnim.value
-                            translationX = offsetAnim.value.x
-                            translationY = offsetAnim.value.y
+                            val p = if (motionEnabled) morphProgress else 1f
+                            val startScale = if (originRect != null && viewportSize.width > 0) {
+                                (originRect.width / viewportSize.width.toFloat()).coerceIn(0.20f, 0.92f)
+                            } else 0.90f
+                            val startTx = if (originRect != null && viewportSize.width > 0) {
+                                originRect.center.x - viewportSize.width * 0.5f
+                            } else 0f
+                            val startTy = if (originRect != null && viewportSize.height > 0) {
+                                originRect.center.y - viewportSize.height * 0.5f
+                            } else 0f
+                            val heroScale = startScale + (1f - startScale) * p
+                            val dragScale = 1f - (abs(animatedDragY) / 1800f).coerceIn(0f, 0.14f)
+                            scaleX = scaleAnim.value * heroScale * dragScale
+                            scaleY = scaleAnim.value * heroScale * dragScale
+                            translationX = offsetAnim.value.x + startTx * (1f - p)
+                            translationY = offsetAnim.value.y + animatedDragY + startTy * (1f - p)
+                            alpha = if (motionEnabled) (entryAlpha * 1.15f).coerceIn(0f, 1f) else 1f
                         }
                         .transformable(transformState)
                         .pointerInput(source) {
@@ -1360,7 +1425,7 @@ private fun ImageLightbox(
                     }
                 }
                 AnimatedVisibility(
-                    visible = controlsVisible,
+                    visible = controlsVisible && entered && abs(animatedDragY) < 48f,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
                     exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None,
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -1388,7 +1453,7 @@ private fun ImageLightbox(
                     }
                 }
                 AnimatedVisibility(
-                    visible = controlsVisible,
+                    visible = controlsVisible && entered && abs(animatedDragY) < 48f,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = 0.96f) else EnterTransition.None,
                     exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + scaleOut(AsterSpring.snappy(), targetScale = 0.97f) else ExitTransition.None,
                     modifier = Modifier.align(Alignment.BottomCenter)
@@ -1404,7 +1469,7 @@ private fun ImageLightbox(
                                 Text(prompt, color = Color.White, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.height(7.dp))
                             }
-                            Text("双击缩放 · 双指移动 · 单击隐藏控件", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                            Text("双击缩放 · 双指移动 · 下滑关闭 · 单击隐藏控件", color = MutedInk, style = MaterialTheme.typography.labelMedium)
                             if (onSave != null || onReuse != null) {
                                 Spacer(Modifier.height(14.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {

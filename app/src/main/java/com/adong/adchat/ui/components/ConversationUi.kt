@@ -26,6 +26,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
@@ -75,6 +83,7 @@ fun ConversationComposer(
     onSuggestionClick: () -> Unit = {},
     contextAction: (@Composable () -> Unit)? = null,
     reasoningAction: (@Composable () -> Unit)? = null,
+    enterToSend: Boolean = false,
     onSurfaceBounds: (Rect) -> Unit = {},
     onExpandedChange: (Boolean) -> Unit = {}
 ) {
@@ -257,15 +266,27 @@ fun ConversationComposer(
                                 .layoutId("field")
                                 .testTag("${testTag}-input")
                                 .focusRequester(resolvedFocusRequester)
-                                .onFocusChanged { isFocused = it.isFocused },
+                                .onFocusChanged { isFocused = it.isFocused }
+                                .onPreviewKeyEvent { event ->
+                                    if (enterToSend &&
+                                        event.type == KeyEventType.KeyDown &&
+                                        (event.key == Key.Enter || event.key == Key.NumPadEnter) &&
+                                        !event.isShiftPressed && !event.isAltPressed && !event.isCtrlPressed
+                                    ) {
+                                        if (!loading && canSend) submit()
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                },
                             textStyle = inputStyle,
                             cursorBrush = SolidColor(Accent),
                             maxLines = 5,
                             keyboardOptions = KeyboardOptions(
                                 capitalization = KeyboardCapitalization.Sentences,
-                                imeAction = ImeAction.Send
+                                imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
                             ),
-                            keyboardActions = KeyboardActions(onSend = { submit() }),
+                            keyboardActions = if (enterToSend) KeyboardActions(onSend = { submit() }) else KeyboardActions.Default,
                             decorationBox = { innerTextField ->
                                 Box(Modifier.fillMaxWidth()) {
                                     val summarizeDraft = !expanded && fieldValue.text.isNotEmpty()

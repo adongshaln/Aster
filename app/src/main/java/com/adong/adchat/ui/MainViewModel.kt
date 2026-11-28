@@ -46,6 +46,7 @@ enum class ConnectionPhase { Idle, Testing, Success, Error }
 enum class ImageGenerationPhase { Idle, AnalyzingManga, UploadingReference, Rendering, Saving }
 enum class ImageWorkflow { Standard, MangaTranslation }
 
+@Immutable
 data class ImageTaskUiState(
     val id: String,
     val startedAt: Long,
@@ -57,6 +58,7 @@ data class ImageTaskUiState(
     val total: Int = 0
 )
 
+@Immutable
 data class ConnectionUiState(
     val phase: ConnectionPhase = ConnectionPhase.Idle,
     val title: String = "尚未验证",
@@ -88,6 +90,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val chatDrafts = linkedMapOf<String, String>()
     private var lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
     private var sessionSaveJob: Job? = null
+    private var systemPromptSaveJob: Job? = null
 
     val messages = mutableStateListOf<ChatMessage>()
     val images = mutableStateListOf<GeneratedImage>()
@@ -609,7 +612,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSystemPrompt(value: String) {
-        appConfig = appConfig.copy(systemPrompt = value); persist()
+        if (appConfig.systemPrompt == value) return
+        appConfig = appConfig.copy(systemPrompt = value)
+        val snapshot = appConfig
+        systemPromptSaveJob?.cancel()
+        systemPromptSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(260)
+            store.save(snapshot)
+        }
+    }
+
+    /** 切换是否启用回车键直接发送消息；关闭时回车用于换行。 */
+    fun setEnterToSend(enabled: Boolean) {
+        if (appConfig.enterToSend == enabled) return
+        appConfig = appConfig.copy(enterToSend = enabled)
+        persist()
     }
 
     /** 首启询问称呼的填写；标记弹窗完成，之后不再打扰。 */
@@ -2693,6 +2710,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         stashCurrentDraft()
         chatSessionStore.save(chatDrafts.toMap(), currentChatKey(), newConversationIllustrationsEnabled)
+        if (systemPromptSaveJob?.isActive == true) {
+            systemPromptSaveJob?.cancel()
+            store.save(appConfig)
+        }
         super.onCleared()
     }
 
@@ -2714,7 +2735,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun persist() = store.save(appConfig)
+    private fun persist() {
+        systemPromptSaveJob?.cancel()
+        store.save(appConfig)
+    }
 
     private fun friendlyError(error: Throwable): String {
         val raw = error.message.orEmpty()
