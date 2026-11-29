@@ -6,6 +6,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
@@ -16,6 +17,7 @@ import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -23,6 +25,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
@@ -95,8 +98,11 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import com.adong.adchat.ui.markdown.linkAt
+import com.adong.adchat.ui.clawd.ClawdGreetingChoreography
+import com.adong.adchat.ui.clawd.ClawdGreetingMascotStage
 import com.adong.adchat.ui.clawd.ClawdHost
 import com.adong.adchat.ui.clawd.ClawdPileBandHeight
+import com.adong.adchat.ui.clawd.rememberClawdGreetingController
 import androidx.compose.ui.text.Placeholder
 import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
@@ -465,11 +471,14 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 Modifier.fillMaxSize()
             ) {
                 if (!hasMessages) {
+                    val emptyDraftProvider = remember(vm) { { vm.chatInput } }
                     EmptyChat(
                         model = vm.chatProfile.chatModel,
                         onConfigure = onOpenSettings,
                         onStart = { vm.updateChatInput(it); composerFocusRequester.requestFocus() },
                         compact = composerFocused,
+                        userName = vm.appConfig.userName,
+                        draftTextProvider = emptyDraftProvider,
                         modifier = Modifier.fillMaxSize().padding(bottom = composerClearance + ClawdPileBandHeight)
                     )
                 } else {
@@ -943,9 +952,16 @@ private fun ChatHeader(
 }
 
 @Composable
-internal fun EmptyChat(model: String, onConfigure: () -> Unit, modifier: Modifier = Modifier, onStart: (String) -> Unit = {}, compact: Boolean = false) {
-    // 星标 + 一句开场白；未配置模型时保留连接入口。
-    // 进入空态或跨时段时抽一句，重组不闪句；时段只影响候选池，不强制寒暄或称呼。
+internal fun EmptyChat(
+    model: String,
+    onConfigure: () -> Unit,
+    modifier: Modifier = Modifier,
+    onStart: (String) -> Unit = {},
+    compact: Boolean = false,
+    userName: String = "",
+    draftTextProvider: () -> String = { "" },
+) {
+    // 迎宾大 Clawd + 时段语境开场白；轻点大 Clawd 或问候语可切换同语境开场，长按/轻抚触发顺毛比心。
     fun nowHour() = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
     var hourOfDay by remember { mutableIntStateOf(nowHour()) }
     var band by remember { mutableIntStateOf(greetingBand(hourOfDay)) }
@@ -957,90 +973,124 @@ internal fun EmptyChat(model: String, onConfigure: () -> Unit, modifier: Modifie
         }
     }
 
-    // 星标是可点的实体：每点一次角速度加一档，惯性旋转并摩擦减速，越点越快。
-    // 旋转通过 graphicsLayer 的延迟读取应用在绘制阶段，不触发每帧重组。
     val motionEnabled = LocalAsterMotionEnabled.current
-    val haptics = LocalHapticFeedback.current
-    var angle by remember { mutableFloatStateOf(0f) }
-    var spinSpeed by remember { mutableFloatStateOf(0f) }
-    val spinning by remember { derivedStateOf { spinSpeed > 0f && motionEnabled } }
-    ForegroundEffect(spinning) {
-        if (!spinning) return@ForegroundEffect
-        var last = withFrameNanos { it }
-        while (spinSpeed > 0f && motionEnabled) {
-            val now = withFrameNanos { it }
-            val dt = ((now - last) / 1_000_000_000.0).toFloat()
-            last = now
-            if (spinSpeed > 0f) {
-                angle = (angle + spinSpeed * dt) % 360f
-                spinSpeed = (spinSpeed - 80f * dt).coerceAtLeast(0f)
-            }
-        }
+    val hasModel = model.isNotBlank()
+    val greetingController = rememberClawdGreetingController()
+    var subtitle by remember {
+        mutableStateOf(ClawdGreetingChoreography.sceneFor(band, roll, hasModel).subtitle)
     }
+    val greetingText = emptyChatGreeting(hourOfDay, roll)
+
     val topInset by androidx.compose.animation.core.animateDpAsState(
-        if (compact) 24.dp else 64.dp,
+        if (compact) 16.dp else 44.dp,
         AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "welcome-inset"
     )
-    val starSize by androidx.compose.animation.core.animateDpAsState(
-        if (compact) 40.dp else 56.dp,
-        AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
-        label = "welcome-star-size"
+    val stageGap by androidx.compose.animation.core.animateDpAsState(
+        if (compact) 10.dp else 16.dp,
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "welcome-stage-gap"
     )
     Box(modifier, contentAlignment = Alignment.TopStart) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(start = 28.dp, end = 28.dp, top = topInset),
             horizontalAlignment = Alignment.Start
         ) {
-            Box(
-                Modifier
-                    .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .size(starSize)
-                    .claudeBreathingFloat(amplitudeDp = 2.dp, durationMillis = 3200)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        role = Role.Button,
-                        onClickLabel = "旋转星标",
-                        onClick = rememberAsterClick({
-                            if (motionEnabled) spinSpeed = (spinSpeed + 120f).coerceAtMost(540f)
-                        })
-                    )
-                    .semantics { contentDescription = "Aster 星标" },
-                contentAlignment = Alignment.Center
-            ) {
-                AsterMark(
-                    Modifier.size(starSize).graphicsLayer { rotationZ = if (motionEnabled) angle else 0f }
-                )
-            }
-            Spacer(Modifier.height(24.dp))
-            Text(
-                text = emptyChatGreeting(hourOfDay, roll),
-                style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
-                color = Ink,
-                textAlign = TextAlign.Start
+            ClawdGreetingMascotStage(
+                band = band,
+                roll = roll,
+                hasModel = hasModel,
+                compact = compact,
+                userName = userName,
+                draftTextProvider = draftTextProvider,
+                controller = greetingController,
+                onCycleGreeting = { roll = if (roll == Int.MAX_VALUE) 0 else roll + 1 },
+                onSubtitleChanged = { subtitle = it },
+                modifier = Modifier.fillMaxWidth()
             )
+            Spacer(Modifier.height(stageGap))
+            Box(
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    role = Role.Button,
+                    onClickLabel = "换一句问候语",
+                    onClick = rememberAsterClick({
+                        roll = if (roll == Int.MAX_VALUE) 0 else roll + 1
+                        greetingController.notifyGreetingTapped()
+                    })
+                )
+            ) {
+                AnimatedContent(
+                    targetState = greetingText,
+                    transitionSpec = {
+                        if (motionEnabled) {
+                            (fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.editorial()) { it / 4 }) togetherWith
+                                fadeOut(AsterSpring.fadeOutSpec())
+                        } else {
+                            fadeIn(snap()) togetherWith fadeOut(snap())
+                        }
+                    },
+                    label = "welcome-greeting-text"
+                ) { line ->
+                    Text(
+                        text = line,
+                        style = if (compact) MaterialTheme.typography.headlineSmall else MaterialTheme.typography.headlineMedium,
+                        color = Ink,
+                        textAlign = TextAlign.Start
+                    )
+                }
+            }
             AnimatedVisibility(
                 visible = !compact,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
                 exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
-                    Spacer(Modifier.height(12.dp))
-                    Text("写作、思考，或开启一段对话。", color = MutedInk,
-                        style = MaterialTheme.typography.bodyMedium)
-                    if (model.isNotBlank()) {
-                        Spacer(Modifier.height(28.dp))
+                    Spacer(Modifier.height(10.dp))
+                    AnimatedContent(
+                        targetState = subtitle,
+                        transitionSpec = {
+                            if (motionEnabled) {
+                                fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
+                            } else {
+                                fadeIn(snap()) togetherWith fadeOut(snap())
+                            }
+                        },
+                        label = "welcome-greeting-subtitle"
+                    ) { note ->
+                        Text(
+                            text = note,
+                            color = MutedInk,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (hasModel) {
+                        Spacer(Modifier.height(26.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            AsterPillButton("一起想想", { onStart("帮我梳理一下这个想法：") }, compact = true,
-                                icon = Icons.Rounded.Lightbulb)
-                            AsterPillButton("写点什么", { onStart("我想写一段文字，帮我从这里开始：") }, compact = true,
-                                icon = Icons.Rounded.EditNote)
+                            AsterPillButton(
+                                "一起想想",
+                                {
+                                    greetingController.notifyStarterSelected("一起想想")
+                                    onStart("帮我梳理一下这个想法：")
+                                },
+                                compact = true,
+                                icon = Icons.Rounded.Lightbulb
+                            )
+                            AsterPillButton(
+                                "写点什么",
+                                {
+                                    greetingController.notifyStarterSelected("写点什么")
+                                    onStart("我想写一段文字，帮我从这里开始：")
+                                },
+                                compact = true,
+                                icon = Icons.Rounded.EditNote
+                            )
                         }
                     }
                 }
             }
-            if (model.isBlank()) {
+            if (!hasModel) {
                 Spacer(Modifier.height(20.dp))
                 AsterPillButton(
                     text = "连接第一个模型",

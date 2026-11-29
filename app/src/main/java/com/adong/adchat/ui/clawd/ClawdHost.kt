@@ -241,9 +241,9 @@ internal fun normalizeGenerationOutcome(outcome: String): String = when (outcome
     else -> "done"
 }
 
-private data class ClawdBundle(val rig: RigData, val pile: PileData)
+internal data class ClawdBundle(val rig: RigData, val pile: PileData)
 
-private object ClawdBundleCache {
+internal object ClawdBundleCache {
     @Volatile var cached: ClawdBundle? = null
         private set
     private val mutex = Mutex()

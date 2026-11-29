@@ -336,10 +336,10 @@ fun ClawdBigOverlay(
                                             if (f.clipGround) {
                                                 // 地面线以下裁掉：框内 y=16 格 = 48dp（原版 groundClipRule）
                                                 clipRect(-400f * d, -400f * d, 400f * d, 48f * d) {
-                                                    drawParts(f, d, cellDp)
+                                                    drawParts(f, d, cellDp.toFloat())
                                                 }
                                             } else {
-                                                drawParts(f, d, cellDp)
+                                                drawParts(f, d, cellDp.toFloat())
                                             }
                                         }
                                     }
@@ -365,7 +365,7 @@ private class Ghost(
 )
 
 /** 彩棒调色板（原版 CLAWD_STICK_COLORS） */
-private val STICK_COLORS = intArrayOf(
+internal val STICK_COLORS = intArrayOf(
     0xFF7DFF9B.toInt(), 0xFFFF6BD6.toInt(), 0xFF6BE4FF.toInt(), 0xFFFFF36B.toInt(),
     0xFFFF9B4A.toInt(), 0xFFB18CFF.toInt(), 0xFFFF5C6C.toInt(),
 )
@@ -376,9 +376,9 @@ private fun withAlpha(argb: Int, a: Double): Int {
 }
 
 /** 精灵包络窗：全部部件、全部帧、含镜像的最大范围（格）。位图按此开窗，不再 0..16 硬裁。 */
-private class RigWindow(val x0: Int, val y0: Int, val w: Int, val h: Int)
+internal class RigWindow(val x0: Int, val y0: Int, val w: Int, val h: Int)
 
-private fun rigWindow(rig: RigData): RigWindow {
+internal fun rigWindow(rig: RigData): RigWindow {
     var x0 = Int.MAX_VALUE; var y0 = Int.MAX_VALUE
     var x1 = Int.MIN_VALUE; var y1 = Int.MIN_VALUE
     for (part in rig.parts) {
@@ -406,12 +406,13 @@ private fun rigWindow(rig: RigData): RigWindow {
 }
 
 /** 逐层画部件位图。parts 已按 z 升序；x/y 是位图原点的框内格坐标（含 root 位移）。 */
-private fun DrawScope.drawParts(f: BigFrame, d: Float, cellDp: Int) {
+internal fun DrawScope.drawParts(f: BigFrame, d: Float, cellDp: Float) {
+    val scalePx = cellDp * d
     for (p in f.parts) {
-        val drawX = (p.x * cellDp * d)
-        val drawY = (p.y * cellDp * d)
-        val bmpW = (p.bw * cellDp * d).roundToInt()
-        val bmpH = (p.bh * cellDp * d).roundToInt()
+        val drawX = (p.x * scalePx)
+        val drawY = (p.y * scalePx)
+        val bmpW = (p.bw * scalePx).roundToInt()
+        val bmpH = (p.bh * scalePx).roundToInt()
         if (p.sc == 1f && p.r == 0f) {
             drawImage(
                 p.bitmap,
@@ -422,14 +423,14 @@ private fun DrawScope.drawParts(f: BigFrame, d: Float, cellDp: Int) {
             )
         } else {
             // 绕部件自己的变换中心（sym 用原版 transform-origin 格）
-            val px = drawX + (p.cx * cellDp * d).toFloat()
-            val py = drawY + (p.cy * cellDp * d).toFloat()
+            val px = drawX + (p.cx * scalePx).toFloat()
+            val py = drawY + (p.cy * scalePx).toFloat()
             translate(px.toFloat(), py.toFloat()) {
                 rotate(p.r, pivot = Offset.Zero) {
                     scale(p.sc, p.sc, pivot = Offset.Zero) {
                         drawImage(
                             p.bitmap,
-                            dstOffset = IntOffset((-p.cx * cellDp * d).roundToInt(), (-p.cy * cellDp * d).roundToInt()),
+                            dstOffset = IntOffset((-p.cx * scalePx).roundToInt(), (-p.cy * scalePx).roundToInt()),
                             dstSize = IntSize(bmpW, bmpH),
                             alpha = p.a,
                             filterQuality = FilterQuality.None,
@@ -442,10 +443,10 @@ private fun DrawScope.drawParts(f: BigFrame, d: Float, cellDp: Int) {
 }
 
 /** 一帧要画的内容（帧循环产出，Canvas 消费）。 */
-private class BigFrame(
+internal class BigFrame(
     val parts: List<Part>,           // z 升序
     val flexSx: Float, val flexSy: Float, val flexR: Float,
-    val flexTx: Float, val flexTy: Float,   // 美术格单位（×px=3 = dp）
+    val flexTx: Float, val flexTy: Float,   // 美术格单位（×cellDp = dp）
     val clipGround: Boolean,
 ) {
     class Part(
@@ -636,7 +637,7 @@ private fun applyRhythm(
 private val UPPER_PARTS = listOf("body", "eyes", "clawL", "clawR", "sym")
 
 /** 减动效模式下的静止待机帧：睁眼 + 双钳自然停放，零轮询唤醒。 */
-private fun staticRestFrame(
+internal fun staticRestFrame(
     rig: RigData,
     cache: BigSpriteCache,
     win: RigWindow,
@@ -654,7 +655,7 @@ private fun staticRestFrame(
 }
 
 /** 待机帧：rest 姿势 + 眨眼（clr-blink 4400ms）+ 进入空闲后一次柔和双钳收尾呼吸（2600ms）。 */
-private fun restFrame(
+internal fun restFrame(
     rig: RigData,
     cache: BigSpriteCache,
     win: RigWindow,
@@ -690,7 +691,7 @@ private fun restFrame(
 private fun easeInOut(p: Float): Float = p * p * (3 - 2 * p)
 
 /** 采样状态 → 可画部件列表（z 升序）。原版 mirrorState：dx 取反（sym 1−dx）、root.dx 取反。 */
-private fun buildParts(
+internal fun buildParts(
     rig: RigData,
     cache: BigSpriteCache,
     win: RigWindow,
