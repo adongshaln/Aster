@@ -78,7 +78,10 @@ fun StoryScreen(
     onCreateStory: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
-    LaunchedEffect(Unit) { storyVm.resumeMemoryMaintenance() }
+    LaunchedEffect(Unit) {
+        storyVm.ensureLoaded()
+        storyVm.resumeMemoryMaintenance()
+    }
     val story = storyVm.activeStory
     if (story == null) {
         StoryEmptyState(onOpenDrawer, onCreateStory)
@@ -96,7 +99,7 @@ fun StoryScreen(
     }
     val profile = mainVm.profiles.firstOrNull { it.id == story.profileId }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         StoryHeader(
             story = story,
             workspace = storyVm.activeWorkspace,
@@ -1824,7 +1827,7 @@ internal fun StoryWorkspaceEmpty(workspace: StoryWorkspace, modifier: Modifier =
 
 @Composable
 private fun StoryEmptyState(onOpenDrawer: () -> Unit, onCreateStory: () -> Unit) {
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             AsterIconButton(Icons.Rounded.Menu, "打开侧栏", onOpenDrawer)
             Text("故事", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(horizontal = 8.dp))
