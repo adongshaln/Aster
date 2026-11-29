@@ -32,6 +32,7 @@ class ClawdBigRuntime(
     private val scope: CoroutineScope,
     private val random: Random = Random.Default,
     private val isReducedMotion: () -> Boolean = { false },
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     // ── 外部输入（Compose 侧写，runtime 读）──
     var inputText by androidx.compose.runtime.mutableStateOf("")
@@ -201,7 +202,10 @@ class ClawdBigRuntime(
 
     fun setForeground(active: Boolean) = activityGate.setActive(active)
 
-    private fun now() = SystemClock.elapsedRealtime()
+    internal val isHeld: Boolean get() = held
+    internal val currentWriteRate: Double get() = writeRate
+
+    private fun now() = clock()
 
     private fun wakePhysics() {
         physicsWake.trySend(Unit)
@@ -561,7 +565,7 @@ class ClawdBigRuntime(
     }
 
     /** 每帧推进生成倍速（原版 rhythm 的 write 档位）：按最后一条 assistant 文本的出字速度。 */
-    private fun stepWriteRate(nowMs: Long) {
+    internal fun stepWriteRate(nowMs: Long) {
         val writing = clipId == "write" || clipId == "sitWrite" || clipId == "writeHeld"
         if (!writing) {
             rateTier = 0
@@ -1053,7 +1057,13 @@ class ClawdBigRuntime(
         petTimer?.cancel(); petting = false; held = false; tookPointer = true
         dragVariantJob?.cancel(); dragVariantJob = null
         dragging = false; rot0 = 0.0
-        if (moved || fy < floor - .5) ballistic(drop = true) else setClawdC(null)
+        if (moved || fy < floor - .5) {
+            ballistic(drop = true)
+        } else {
+            setClawdC(null)
+            syncPileBigState()
+            onChanged?.invoke()
+        }
     }
 
     private fun a2Phys(): Phys {
@@ -1098,7 +1108,7 @@ class ClawdBigRuntime(
         fun centerAt(xv: Double) = xv + bandLeftOffset + 20.0
         ballisticSteps = Ballistic(
             my = my, P = P, bx = bx, by = by, bounces = bounces, drop = drop,
-            centerAt = ::centerAt,
+            centerAt = ::centerAt, last = now(),
         )
         flyingActive = true
         syncPileBigState()
@@ -1107,10 +1117,8 @@ class ClawdBigRuntime(
 
     private class Ballistic(
         val my: Int, val P: Phys, var bx: Double, var by: Double, var bounces: Int,
-        val drop: Boolean, val centerAt: (Double) -> Double,
-    ) {
-        var last = SystemClock.elapsedRealtime()
-    }
+        val drop: Boolean, val centerAt: (Double) -> Double, var last: Long,
+    )
 
     private var ballisticSteps: Ballistic? = null
 
@@ -1536,6 +1544,19 @@ class ClawdBigRuntime(
     // ── 视口尺寸（host 设置；最后防线用，不依赖任何布局计算）──
     var viewportW: Double = 0.0
     var viewportH: Double = 0.0
+
+    /** 旋转/分屏/折叠屏尺寸变更后，立即重算边界并把大 Clawd 拉回新视口内。 */
+    fun onViewportChanged() {
+        invalidateBounds()
+        val prevX = x
+        val prevFy = fy
+        clampToViewport()
+        if (x != prevX || fy != prevFy) {
+            homeX = x
+            syncPileBigState()
+            onChanged?.invoke()
+        }
+    }
 
     // ── 边界矩形（调用方填，单位 dp）──
     var formRect: RectF? = null

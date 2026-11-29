@@ -46,6 +46,7 @@ internal class ScreenSelectionView(
     private val palette: IslandPalette,
     private val onConfirm: (Rect) -> Unit,
     private val onCancel: () -> Unit,
+    private val onDestroyed: () -> Unit = {},
 ) : FrameLayout(context) {
     companion object {
         private const val CUTOUT_CENTER_Y_DP = 25.5f
@@ -55,14 +56,70 @@ internal class ScreenSelectionView(
         private const val GULP_WIDTH_DP = 40f
         private const val GULP_KICK = 5.5f
         private val SPRING_INTERPOLATOR = android.animation.TimeInterpolator { IslandSpring.progress(it) }
+
+        /**
+         * 选区边缘/角点/内部命中测试：左右边与上下边均按「更近的一侧」判定，
+         * 修复选区宽或高小于 2 * hitPx（52dp）时右/下边缘永远被左/上边缘抢占的问题。
+         * 返回位掩码：1=左 2=上 4=右 8=下 16=整体移动 0=新建选区。
+         */
+        internal fun hitTestSelectionEdges(x: Float, y: Float, selection: RectF, hitPx: Float): Int {
+            if (selection.isEmpty) return 0
+            if (x !in (selection.left - hitPx)..(selection.right + hitPx) ||
+                y !in (selection.top - hitPx)..(selection.bottom + hitPx)
+            ) {
+                return 0
+            }
+            var flags = 0
+            val distLeft = abs(x - selection.left)
+            val distRight = abs(x - selection.right)
+            if (distLeft < hitPx || distRight < hitPx) {
+                flags = flags or if (distLeft <= distRight) 1 else 4
+            }
+            val distTop = abs(y - selection.top)
+            val distBottom = abs(y - selection.bottom)
+            if (distTop < hitPx || distBottom < hitPx) {
+                flags = flags or if (distTop <= distBottom) 2 else 8
+            }
+            if (flags == 0 && selection.contains(x, y)) return 16
+            return flags
+        }
+
+        /**
+         * 计算底部操作栏的垂直偏移量（translationY）：
+         * 松手后若底部操作栏会遮挡靠底部的选区下沿手柄，自动上浮到选区上方（或留出安全操作间距）。
+         */
+        internal fun computeActionBarTranslationY(
+            selection: RectF,
+            actionsTop: Float,
+            actionsHeight: Float,
+            topSafeLimit: Float,
+            handleClearance: Float,
+        ): Float {
+            if (selection.isEmpty || actionsTop <= 0f || actionsHeight <= 0f) return 0f
+            // 底部默认位置未遮挡选区下沿手柄，留在底部。
+            if (selection.bottom + handleClearance <= actionsTop) return 0f
+            // 优先上浮到选区上方，完全避开上下四枚手柄。
+            val aboveTop = selection.top - handleClearance - actionsHeight
+            if (aboveTop >= topSafeLimit) {
+                return aboveTop - actionsTop
+            }
+            // 选区同时贴近顶部与底部（如全屏框选）：将操作栏上移至下沿手柄之上，留出足够抓取间距。
+            val insideBottomClearTop = (selection.bottom - handleClearance - actionsHeight)
+                .coerceAtLeast(topSafeLimit)
+                .coerceAtMost(actionsTop)
+            return insideBottomClearTop - actionsTop
+        }
     }
 
     private val manager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val density = resources.displayMetrics.density
+    private val screenshotWidth = screenshot.width
+    private val screenshotHeight = screenshot.height
     private fun dp(n: Int): Int = (n * density).roundToInt()
     private fun dpF(n: Float): Float = n * density
 
     private var attached = false
+    private var destroyedNotified = false
     private var submitted = false
     private var interactive = false
     private var dismissing = false
@@ -70,6 +127,7 @@ internal class ScreenSelectionView(
     private var gulped = true
     private var detectedBezelRadiusPx = 0f
     private var detectedCutoutCenterYPx = 0f
+    private var safeTopInsetPx = 0
     private var animationClock: TimeAnimator? = null
     private var transitionEnd: (() -> Unit)? = null
     private val inkSpring = IslandJellySpring(1f, 0.3f, 0.46f)
@@ -85,6 +143,7 @@ internal class ScreenSelectionView(
     internal val currentProgress: Float get() = morph.body.progress
     internal val visualSelectionBounds: RectF get() = RectF(crop.currentVisualSelection)
     internal val hasLiveDragFeedback: Boolean get() = crop.isActivelyDragging
+    internal val actionBarTranslationY: Float get() = actions.translationY
 
     init {
         isFocusableInTouchMode = true
@@ -233,6 +292,7 @@ internal class ScreenSelectionView(
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                safeTopInsetPx = bars.top
                 (hint.layoutParams as LayoutParams).also {
                     it.topMargin = max(dp(54), bars.top + dp(10))
                     hint.layoutParams = it
@@ -301,15 +361,21 @@ internal class ScreenSelectionView(
     fun destroy() {
         dismissing = true
         crop.cancelAnimations()
+        actions.animate().cancel()
         animationClock?.cancel()
         animationClock = null
         if (attached) runCatching { manager.removeViewImmediate(this) }
         attached = false
+        if (!destroyedNotified) {
+            destroyedNotified = true
+            onDestroyed()
+        }
     }
 
     /** Retract the frozen screen sheet and any active selection smoothly back into the camera ring. */
     fun dismiss(after: () -> Unit = {}) {
         if (!attached) {
+            destroy()
             after()
             return
         }
@@ -526,10 +592,10 @@ internal class ScreenSelectionView(
         val isActivelyDragging: Boolean get() = pointerDown
 
         override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-            if (w <= 0 || h <= 0) return
-            val scale = minOf(w.toFloat() / screenshot.width, h.toFloat() / screenshot.height)
-            val bw = screenshot.width * scale
-            val bh = screenshot.height * scale
+            if (w <= 0 || h <= 0 || screenshotWidth <= 0 || screenshotHeight <= 0) return
+            val scale = minOf(w.toFloat() / screenshotWidth, h.toFloat() / screenshotHeight)
+            val bw = screenshotWidth * scale
+            val bh = screenshotHeight * scale
             imageBounds.set((w - bw) / 2f, (h - bh) / 2f, (w + bw) / 2f, (h + bh) / 2f)
         }
 
@@ -552,6 +618,7 @@ internal class ScreenSelectionView(
             crossedReadyThreshold = false
             animateSelectionTo(RectF())
             updateActionButtons(ready = false, hasAnyBox = false)
+            updateActionBarPlacement(selection)
             hint.text = "拖动框选要提问的区域"
         }
 
@@ -571,15 +638,17 @@ internal class ScreenSelectionView(
         }
 
         fun selectedBounds(): Rect? {
+            if (screenshot.isRecycled) return null
             val minPx = dpF(MIN_SELECTION_DP)
             return if (selection.width() < minPx || selection.height() < minPx) null
-            else screenCropBounds(selection, imageBounds, screenshot.width, screenshot.height)
+            else screenCropBounds(selection, imageBounds, screenshotWidth, screenshotHeight)
         }
 
         private fun isSelectionReady(rect: RectF = selection): Boolean =
             rect.width() >= dpF(MIN_SELECTION_DP) && rect.height() >= dpF(MIN_SELECTION_DP)
 
         override fun onDraw(canvas: Canvas) {
+            if (screenshot.isRecycled) return
             canvas.drawColor(Color.BLACK)
             canvas.drawBitmap(screenshot, null, imageBounds, bitmapPaint)
 
@@ -669,8 +738,8 @@ internal class ScreenSelectionView(
 
         private fun drawLiveReadoutBadge(canvas: Canvas, shown: RectF, ready: Boolean, presence: Float) {
             val cropPx = if (imageBounds.width() > 0f && imageBounds.height() > 0f) {
-                val wPx = ((shown.width() / imageBounds.width()) * screenshot.width).roundToInt().coerceAtLeast(1)
-                val hPx = ((shown.height() / imageBounds.height()) * screenshot.height).roundToInt().coerceAtLeast(1)
+                val wPx = ((shown.width() / imageBounds.width()) * screenshotWidth).roundToInt().coerceAtLeast(1)
+                val hPx = ((shown.height() / imageBounds.height()) * screenshotHeight).roundToInt().coerceAtLeast(1)
                 "${wPx} × ${hPx}"
             } else ""
             val label = when {
@@ -720,17 +789,8 @@ internal class ScreenSelectionView(
                     downY = y
                     dragStart.set(selection)
                     val hit = dpF(26f)
-                    drag = 0
                     val hasExisting = isSelectionReady(selection)
-                    if (hasExisting && x in (selection.left - hit)..(selection.right + hit) &&
-                        y in (selection.top - hit)..(selection.bottom + hit)
-                    ) {
-                        if (abs(x - selection.left) < hit) drag = drag or 1
-                        else if (abs(x - selection.right) < hit) drag = drag or 4
-                        if (abs(y - selection.top) < hit) drag = drag or 2
-                        else if (abs(y - selection.bottom) < hit) drag = drag or 8
-                        if (drag == 0 && selection.contains(x, y)) drag = 16
-                    }
+                    drag = if (hasExisting) hitTestSelectionEdges(x, y, selection, hit) else 0
                     if (drag == 0) {
                         selection.set(x, y, x, y)
                         visualSelection.setEmpty()
@@ -796,6 +856,7 @@ internal class ScreenSelectionView(
                     hint.text = if (finalReady) "拖动边角调整，拖动框内移动" else "拖动框选要提问的区域"
                     animateSelectionTo(selection)
                     updateActionButtons(ready = finalReady, hasAnyBox = finalReady)
+                    updateActionBarPlacement(if (finalReady) selection else RectF())
                     performClick()
                 }
                 MotionEvent.ACTION_CANCEL -> {
@@ -806,15 +867,45 @@ internal class ScreenSelectionView(
                     val finalReady = isSelectionReady(selection)
                     animateSelectionTo(selection)
                     updateActionButtons(ready = finalReady, hasAnyBox = finalReady)
+                    updateActionBarPlacement(if (finalReady) selection else RectF())
                 }
             }
             return true
         }
 
+        private fun updateActionBarPlacement(targetSelection: RectF) {
+            val actionsHeight = actions.height.takeIf { it > 0 }?.toFloat() ?: dpF(64f)
+            val topSafeLimit = max(
+                max(dpF(54f), safeTopInsetPx + dpF(10f)),
+                if (hint.bottom > 0) hint.bottom + dpF(8f) else 0f,
+            )
+            val targetTy = computeActionBarTranslationY(
+                selection = targetSelection,
+                actionsTop = actions.top.toFloat(),
+                actionsHeight = actionsHeight,
+                topSafeLimit = topSafeLimit,
+                handleClearance = dpF(26f),
+            )
+            if (abs(actions.translationY - targetTy) < 0.5f) return
+            actions.animate().cancel()
+            if (!ValueAnimator.areAnimatorsEnabled()) {
+                actions.translationY = targetTy
+                return
+            }
+            actions.animate()
+                .translationY(targetTy)
+                .setDuration(200L)
+                .setInterpolator(SPRING_INTERPOLATOR)
+                .start()
+        }
+
         private fun updateChromeAvoidance(pointerY: Float) {
+            val actionsTopNow = actions.top + actions.translationY
+            val actionsBottomNow = actions.bottom + actions.translationY
             val nearTop = pointerY < hint.bottom + dpF(24f) || (!visualSelection.isEmpty && visualSelection.top < hint.bottom + dpF(12f))
-            val nearBottom = pointerY > actions.top - dpF(24f) || (!visualSelection.isEmpty && visualSelection.bottom > actions.top - dpF(12f))
-            animateChromeSuppression(if (nearTop || nearBottom) 0.78f else 0.18f)
+            val nearActions = (pointerY in (actionsTopNow - dpF(24f))..(actionsBottomNow + dpF(24f))) ||
+                (!visualSelection.isEmpty && visualSelection.bottom > actionsTopNow - dpF(12f) && visualSelection.top < actionsBottomNow + dpF(12f))
+            animateChromeSuppression(if (nearTop || nearActions) 0.78f else 0.18f)
         }
 
         private fun animateTouchPresence(target: Float) {

@@ -48,11 +48,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.flow.collectLatest
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** User-triggered clipboard tools, with requests isolated from ordinary conversations. */
 class IslandService : Service(), IslandView.Callbacks {
@@ -64,6 +66,9 @@ class IslandService : Service(), IslandView.Callbacks {
         const val EXTRA_CHAT_SOURCE = "com.adong.adchat.island.EXTRA_CHAT_SOURCE"
         const val EXTRA_CHAT_RESULT = "com.adong.adchat.island.EXTRA_CHAT_RESULT"
         const val EXTRA_CHAT_ACTION = "com.adong.adchat.island.EXTRA_CHAT_ACTION"
+        const val ACTION_OPEN_MEDIA_HISTORY = com.adong.adchat.island.ACTION_OPEN_MEDIA_HISTORY
+        const val EXTRA_MEDIA_HISTORY_ID = com.adong.adchat.island.EXTRA_MEDIA_HISTORY_ID
+        const val EXTRA_MEDIA_LOCAL_PATH = com.adong.adchat.island.EXTRA_MEDIA_LOCAL_PATH
         const val ACTION_THEME_CHANGED = "com.adong.adchat.island.THEME_CHANGED"
         const val EXTRA_THEME_NIGHT = "com.adong.adchat.island.THEME_NIGHT"
         const val EXTRA_THEME_FOLLOW_SYSTEM = "com.adong.adchat.island.THEME_FOLLOW_SYSTEM"
@@ -114,6 +119,7 @@ class IslandService : Service(), IslandView.Callbacks {
     private var taskGeneration = 0L
     private var stopRequestedGeneration: Long? = null
     private var currentTask: StarIslandTaskState? = null
+    private var lastCompletedMediaRecord: MediaDownloadRecord? = null
     private var themeNightOverride: Boolean? = null
     private var viewConfiguration: Configuration? = null
     private var landscapeMode = false
@@ -129,7 +135,8 @@ class IslandService : Service(), IslandView.Callbacks {
     private var captureGeneration = 0L
     private var capturing = false
     private var screenSelection: ScreenSelectionView? = null
-    private var selectionScreenshot: android.graphics.Bitmap? = null
+    private val liveSelections = mutableSetOf<ScreenSelectionView>()
+    private var selectionScreenshotLease: ManagedBitmap? = null
     private var unlockRecoveryJob: Job? = null
     private val displayListener = object : DisplayManager.DisplayListener {
         override fun onDisplayAdded(displayId: Int) = Unit
@@ -311,6 +318,7 @@ class IslandService : Service(), IslandView.Callbacks {
         taskJob?.cancel()
         taskJob = null
         currentTask = null
+        lastCompletedMediaRecord = null
     }
 
     override fun onContentShown(content: StarIslandContent) {
@@ -514,6 +522,7 @@ class IslandService : Service(), IslandView.Callbacks {
                 }
 
                 if (generation == taskGeneration) {
+                    lastCompletedMediaRecord = savedRecord
                     val savedToGallery = savedRecord.galleryUri.isNotBlank()
                     publishTask(
                         StarIslandTaskState(
@@ -531,9 +540,20 @@ class IslandService : Service(), IslandView.Callbacks {
                     currentTask?.let { publishTask(it.stopped()) }
                 }
                 throw cancelled
-            } catch (verification: DouyinVerificationNeededException) {
+            } catch (_: DouyinVerificationNeededException) {
                 if (generation == taskGeneration) {
-                    onParseRequested(link)
+                    val opened = launchParseActivity(link)
+                    if (!opened) {
+                        publishTask(
+                            StarIslandTaskState(
+                                action = StarIslandAction.Download,
+                                phase = StarIslandPhase.Error,
+                                detail = "抖音需要人机验证，请点击前往验证",
+                                badge = "需验证",
+                                needsConfiguration = true,
+                            )
+                        )
+                    }
                 }
             } catch (error: Exception) {
                 if (generation == taskGeneration) {
@@ -638,24 +658,40 @@ class IslandService : Service(), IslandView.Callbacks {
     }
 
     override fun onParseRequested(link: IslandLink) {
-        val parseUrl = if (link.platform == com.adong.adchat.media.MediaPlatform.Douyin) {
+        launchParseActivity(link)
+    }
+
+    private fun launchParseActivity(link: IslandLink): Boolean {
+        val parseUrl = if (link.platform == MediaPlatform.Douyin) {
             link.originalUrl.ifBlank { link.cleanedUrl }
         } else {
             link.cleanedUrl.ifBlank { link.originalUrl }
         }
-        openActivity(Intent(this, MainActivity::class.java).apply {
+        return openActivity(Intent(this, MainActivity::class.java).apply {
             action = Intent.ACTION_SEND
             type = "text/plain"
             putExtra(Intent.EXTRA_TEXT, parseUrl)
         })
     }
 
-    private fun openActivity(intent: Intent) {
-        try {
+    override fun onOpenMediaHistoryRequested() {
+        val record = lastCompletedMediaRecord
+        val intent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_OPEN_MEDIA_HISTORY
+            record?.id?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_MEDIA_HISTORY_ID, it) }
+            record?.filePath?.takeIf { it.isNotBlank() }?.let { putExtra(EXTRA_MEDIA_LOCAL_PATH, it) }
+        }
+        openActivity(intent)
+    }
+
+    private fun openActivity(intent: Intent): Boolean {
+        return try {
             startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             islandView?.collapse()
+            true
         } catch (_: Exception) {
             Toast.makeText(this, "暂时无法打开，请稍后再试", Toast.LENGTH_SHORT).show()
+            false
         }
     }
 
@@ -691,67 +727,103 @@ class IslandService : Service(), IslandView.Callbacks {
         capturing = true
         islandView?.hideKeyboard()
         captureJob = scope.launch {
-            var unownedScreenshot: android.graphics.Bitmap? = null
+            var unownedLease: ManagedBitmap? = null
             try {
                 islandView?.prepareForScreenCapture()
                 val screenshot = withTimeout(5_000) { host.captureScreen() }
-                unownedScreenshot = screenshot
+                val lease = ManagedBitmap(screenshot)
+                unownedLease = lease
                 if (generation != captureGeneration || shuttingDown) return@launch
-                val selector = ScreenSelectionView(host, screenshot,
-                    islandView?.islandPalette ?: IslandPalette.forNightMode(IslandPalette.isNight(resources.configuration)),
+                lateinit var selector: ScreenSelectionView
+                selector = ScreenSelectionView(
+                    context = host,
+                    screenshot = screenshot,
+                    palette = islandView?.islandPalette ?: IslandPalette.forNightMode(IslandPalette.isNight(resources.configuration)),
                     onConfirm = { crop ->
+                        if (!lease.retain()) {
+                            cancelScreenSelection()
+                            Toast.makeText(this@IslandService, "无法准备选区，请重新长按框选", Toast.LENGTH_LONG).show()
+                            return@ScreenSelectionView
+                        }
+                        val cropLeaseHeld = AtomicBoolean(true)
+                        fun releaseCropLease() {
+                            if (cropLeaseHeld.compareAndSet(true, false)) lease.release()
+                        }
                         captureJob = scope.launch {
                             try {
-                                val session = withContext(Dispatchers.Default) { prepareScreenQuestion(screenshot, crop) }
-                                if (generation != captureGeneration || shuttingDown) {
-                                    if (!session.preview.isRecycled) session.preview.recycle()
+                                val session = withContext(Dispatchers.Default) {
+                                    try {
+                                        if (!isActive || lease.bitmap.isRecycled) return@withContext null
+                                        val prepared = prepareScreenQuestion(lease.bitmap, crop)
+                                        if (!isActive) {
+                                            if (!prepared.preview.isRecycled) prepared.preview.recycle()
+                                            null
+                                        } else {
+                                            prepared
+                                        }
+                                    } finally {
+                                        releaseCropLease()
+                                    }
+                                }
+                                if (session == null || generation != captureGeneration || shuttingDown) {
+                                    if (session != null && !session.preview.isRecycled) session.preview.recycle()
                                     return@launch
                                 }
                                 val selection = screenSelection
                                 selection?.dismiss {
                                     if (generation != captureGeneration || shuttingDown) {
-                                        releaseSelectionScreenshot()
+                                        if (!session.preview.isRecycled) session.preview.recycle()
                                         return@dismiss
                                     }
-                                    releaseSelectionScreenshot()
                                     showPreparedScreenQuestion(session)
-                } ?: run {
-                    if (generation == captureGeneration && !shuttingDown) {
-                        releaseSelectionScreenshot()
-                        showPreparedScreenQuestion(session)
-                    }
-                }
+                                } ?: run {
+                                    if (generation == captureGeneration && !shuttingDown) {
+                                        showPreparedScreenQuestion(session)
+                                    } else if (!session.preview.isRecycled) {
+                                        session.preview.recycle()
+                                    }
+                                }
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (_: Exception) {
                                 cancelScreenSelection()
                                 Toast.makeText(this@IslandService, "无法准备选区，请重新长按框选", Toast.LENGTH_LONG).show()
+                            } finally {
+                                releaseCropLease()
                             }
                         }
                     },
                     onCancel = {
                         cancelScreenSelection()
                     },
+                    onDestroyed = {
+                        liveSelections.remove(selector)
+                        if (selectionScreenshotLease === lease) selectionScreenshotLease = null
+                        lease.release()
+                    },
                 )
                 screenSelection = selector
-                selectionScreenshot = screenshot
-                unownedScreenshot = null
-                check(selector.attach()) { "无法显示选区，请检查星岛无障碍服务" }
+                selectionScreenshotLease = lease
+                liveSelections.add(selector)
+                unownedLease = null
+                if (!selector.attach()) {
+                    selector.disposeImmediately()
+                    if (screenSelection === selector) screenSelection = null
+                    throw IllegalStateException("无法显示选区，请检查星岛无障碍服务")
+                }
                 captureJob = null
             } catch (cancelled: kotlinx.coroutines.TimeoutCancellationException) {
-                releaseSelectionScreenshot()
                 cancelScreenSelection()
                 Toast.makeText(this@IslandService, "截屏超时，请重新长按星岛", Toast.LENGTH_LONG).show()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                releaseSelectionScreenshot()
                 cancelScreenSelection()
                 val message = if (error is SecurityException) "请在系统设置中重新开启星岛无障碍服务，允许主动截屏"
                     else error.message ?: "暂时无法截取屏幕"
                 Toast.makeText(this@IslandService, message, Toast.LENGTH_LONG).show()
             } finally {
-                unownedScreenshot?.let { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() }
+                unownedLease?.release()
             }
         }
     }
@@ -762,9 +834,8 @@ class IslandService : Service(), IslandView.Callbacks {
         captureJob = null
         val selection = screenSelection
         if (selection != null && !restore) {
-            selection.disposeImmediately()
             screenSelection = null
-            releaseSelectionScreenshot()
+            selection.disposeImmediately()
             capturing = false
             islandView?.restoreAfterScreenCapture(animate = false)
             return
@@ -773,7 +844,6 @@ class IslandService : Service(), IslandView.Callbacks {
             selection.dismiss {
                 if (generation != captureGeneration) return@dismiss
                 if (screenSelection === selection) screenSelection = null
-                releaseSelectionScreenshot()
                 capturing = false
                 islandView?.restoreAfterScreenCapture(seamlessFromContour = true)
                 updateOverlayVisibility()
@@ -781,16 +851,10 @@ class IslandService : Service(), IslandView.Callbacks {
             return
         }
         capturing = false
-        releaseSelectionScreenshot()
         if (restore) {
             islandView?.restoreAfterScreenCapture(seamlessFromContour = false)
             updateOverlayVisibility()
         }
-    }
-
-    private fun releaseSelectionScreenshot() {
-        selectionScreenshot?.let { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() }
-        selectionScreenshot = null
     }
 
     private fun showPreparedScreenQuestion(session: ScreenQuestionSession) {
@@ -865,6 +929,30 @@ class IslandService : Service(), IslandView.Callbacks {
         screenSession?.task?.output?.takeIf(String::isNotBlank)?.let { copyText(it, "回答已复制") }
     }
 
+    override fun onScreenContinueInChatRequested() {
+        val session = screenSession ?: return
+        val questionSource = buildString {
+            session.history.forEach { msg ->
+                val body = msg.content.trim()
+                if (body.isNotEmpty()) {
+                    append(if (msg.role == "user") "问：" else "答：")
+                    append(body)
+                    append("\n\n")
+                }
+            }
+            if (session.question.isNotBlank()) {
+                append(session.question.trim())
+            }
+        }.trim().ifBlank { "屏幕选区问答" }
+        val answerResult = session.task?.output.orEmpty().trim()
+        openActivity(Intent(this, MainActivity::class.java).apply {
+            action = ACTION_CONTINUE_IN_CHAT
+            putExtra(EXTRA_CHAT_SOURCE, questionSource)
+            putExtra(EXTRA_CHAT_RESULT, answerResult)
+            putExtra(EXTRA_CHAT_ACTION, StarIslandAction.AskScreen.label)
+        })
+    }
+
     override fun onScreenQuestionClosed() {
         clearScreenQuestion()
         islandView?.collapse()
@@ -934,6 +1022,8 @@ class IslandService : Service(), IslandView.Callbacks {
         runCatching { (getSystemService(DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener) }
         runCatching { unregisterReceiver(screenReceiver) }
         cancelScreenSelection(restore = false)
+        liveSelections.toList().forEach { it.disposeImmediately() }
+        liveSelections.clear()
         clearScreenQuestion()
         invalidateTask()
         invalidateLinkResolution()

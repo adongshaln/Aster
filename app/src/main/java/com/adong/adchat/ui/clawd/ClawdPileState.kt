@@ -23,6 +23,7 @@ class ClawdPileState(
     private val scope: CoroutineScope,
     private val random: Random = Random.Default,
     private val isReducedMotion: () -> Boolean = { false },
+    private val clock: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     /** 位置持久化：状态机不知道 Android，存取由外部注入 */
     interface PositionStore {
@@ -150,11 +151,43 @@ class ClawdPileState(
         store.save(actors.mapValues { (_, k) -> SavedPos(k.x - width / 2, k.on.toList()) })
     }
 
-    private fun lift(k: Inner): Int =
-        if (k.on.isEmpty()) 0 else k.on.maxOf { supportTop(it) }
+    private fun lift(k: Inner, visited: MutableSet<String> = hashSetOf()): Int {
+        if (!visited.add(k.name)) return 0
+        return try {
+            if (k.on.isEmpty()) 0 else k.on.maxOf { supportTop(it, visited) }
+        } finally {
+            visited.remove(k.name)
+        }
+    }
 
-    private fun supportTop(n: String): Int =
-        if (n == "big") (bigSatName?.let { supportTop(it) } ?: 0) + BIG_REST else lift(actors.getValue(n)) + liftH
+    private fun supportTop(n: String, visited: MutableSet<String> = hashSetOf()): Int {
+        if (n == "big") {
+            if (!visited.add("big")) return 0
+            return try {
+                (bigSatName?.let { supportTop(it, visited) } ?: 0) + BIG_REST
+            } finally {
+                visited.remove("big")
+            }
+        }
+        val actor = actors[n] ?: return 0
+        if (n in visited) return 0
+        return lift(actor, visited) + liftH
+    }
+
+    /** 判断从 node 沿支撑链往下（含 big -> bigSatName）是否能到达 target，用于入边前防环。 */
+    private fun dependsOn(from: String, target: String, visited: MutableSet<String> = hashSetOf()): Boolean {
+        if (from == target) return true
+        if (!visited.add(from)) return false
+        return try {
+            if (from == "big") {
+                bigSatName?.let { dependsOn(it, target, visited) } == true
+            } else {
+                actors[from]?.on?.any { dependsOn(it, target, visited) } == true
+            }
+        } finally {
+            visited.remove(from)
+        }
+    }
 
     private fun carriers(k: Inner): List<String> =
         actors.values.filter { it.on.contains(k.name) }.map { it.name } +
@@ -206,9 +239,82 @@ class ClawdPileState(
 
     /* ===== 叠放几何（原版 523–535 行 stackX/unstack） ===== */
 
-    private fun depthOf(k: Inner): Int =
-        if (k.on.isEmpty()) 0
-        else 1 + k.on.maxOf { if (it == "big") 0 else depthOf(actors.getValue(it)) }
+    private fun depthOf(k: Inner, visited: MutableSet<String> = hashSetOf()): Int {
+        if (!visited.add(k.name)) return 0
+        return try {
+            if (k.on.isEmpty()) 0
+            else 1 + k.on.maxOf { support ->
+                if (support == "big") {
+                    if (!visited.add("big")) 0
+                    else try {
+                        bigSatName?.let { sat -> actors[sat]?.let { 1 + depthOf(it, visited) } } ?: 0
+                    } finally {
+                        visited.remove("big")
+                    }
+                } else {
+                    actors[support]?.let { depthOf(it, visited) } ?: 0
+                }
+            }
+        } finally {
+            visited.remove(k.name)
+        }
+    }
+
+    /** 校验并打破支撑图中的任意 2-cycle / N-cycle（例如损坏存档或跨组件异常状态）。 */
+    private fun breakCycles(): Boolean {
+        var broke = false
+        val state = HashMap<String, Int>(actors.size) // 0=unvisited, 1=visiting, 2=done
+
+        fun dfs(name: String) {
+            state[name] = 1
+            val actor = actors[name] ?: run {
+                state[name] = 2
+                return
+            }
+            val cleaned = ArrayList<String>(actor.on.size)
+            for (support in actor.on) {
+                if (support == name) {
+                    broke = true
+                    continue
+                }
+                if (support == "big") {
+                    if (bigSatName == name || (bigSatName != null && state[bigSatName] == 1)) {
+                        broke = true
+                        continue
+                    }
+                    cleaned.add(support)
+                    continue
+                }
+                if (!actors.containsKey(support)) {
+                    broke = true
+                    continue
+                }
+                when (state[support] ?: 0) {
+                    1 -> {
+                        // 回边形成环：移除该支撑依赖以拆环。
+                        broke = true
+                    }
+                    0 -> {
+                        cleaned.add(support)
+                        dfs(support)
+                    }
+                    else -> cleaned.add(support)
+                }
+            }
+            actor.on = cleaned
+            state[name] = 2
+        }
+
+        for (n in data.names) {
+            if ((state[n] ?: 0) == 0) dfs(n)
+        }
+        val sat = bigSatName
+        if (sat != null && (actors[sat] == null || dependsOn(sat, "big"))) {
+            bigSatName = null
+            broke = true
+        }
+        return broke
+    }
 
     private fun stackX() {
         val stacked = actors.values.filter { it.on.isNotEmpty() }.sortedBy { depthOf(it) }
@@ -242,11 +348,14 @@ class ClawdPileState(
             k.x = clampX(if (saved == null) position else centerX + position)
             k.on = layout[n]?.on
                 ?.filter { it != n && it in data.names }
+                ?.distinct()
                 ?.toMutableList()
                 ?: mutableListOf()
         }
+        val brokeCycle = breakCycles()
         stackX()
         laid = true
+        if (brokeCycle) save()
         for (n in data.names) sleep(actors.getValue(n), first = true)
         changed()
     }
@@ -550,7 +659,7 @@ class ClawdPileState(
         changed()
         later(k, 520) {
             k.pose = PilePose.CROUCH
-            k.squashAt = android.os.SystemClock.elapsedRealtime()
+            k.squashAt = clock()
             changed()
             later(k, 400) { done() }
         }
@@ -571,7 +680,7 @@ class ClawdPileState(
             k.face = 0
         }
         k.eyes = PileEyes.OPEN
-        k.hopAt = android.os.SystemClock.elapsedRealtime()
+        k.hopAt = clock()
         changed()
         later(k, 1000) {
             if (k.mode == Mode.HELD) return@later
@@ -612,8 +721,12 @@ class ClawdPileState(
         k.mode = Mode.HELD
         lowerFrom(carriers(k).map { it }, name)
         k.on = mutableListOf()
-        // 支撑被抽走：大爪如果坐在这只头上，座位失效，runtime 会重新落座（原版 pickUp 341 行 lowerBig）
-        if (bigSatName == k.name) bigSeatDirty = true
+        // 支撑被抽走：大爪如果坐在这只头上，立即清空 bigSatName 并标记失效，
+        // 避免在 runtime.tick() 的 200ms 窗口内将该小爪扔到大爪头顶而形成双向循环依赖。
+        if (bigSatName == k.name) {
+            bigSatName = null
+            bigSeatDirty = true
+        }
         k.pose = PilePose.DANGLE_A
         k.eyes = PileEyes.OPEN
         k.face = 0
@@ -624,8 +737,8 @@ class ClawdPileState(
         val k = actors.getValue(name)
         resizeOffsets = null
         atHome = false
-        k.squashAt = android.os.SystemClock.elapsedRealtime()
-        if (onHead == "big") {
+        k.squashAt = clock()
+        if (onHead == "big" && bigSatName != name && !dependsOn("big", name)) {
             // 放在大爪头上（原版 drop 的 onBigHead 分支）
             k.x = clampX(cx)
             k.on = mutableListOf("big")
@@ -642,7 +755,10 @@ class ClawdPileState(
             }
             return
         }
-        if (onHead != null && actors.containsKey(onHead) && actors.getValue(onHead).mode != Mode.HELD) {
+        if (onHead != null && onHead != "big" && onHead != name &&
+            actors.containsKey(onHead) && actors.getValue(onHead).mode != Mode.HELD &&
+            !dependsOn(onHead, name)
+        ) {
             val below = actors.getValue(onHead)
             if (below.walk != null) {
                 endWalk(below)
@@ -829,8 +945,9 @@ class ClawdPileState(
     private fun lowerFrom(list: List<String>, gone: String, hop: Boolean = false) {
         if (list.isEmpty()) return
         for (n in list) {
-            // 'big' 不是小爪 actor（carriers 会算进来）：座位失效即可
+            // 'big' 不是小爪 actor（carriers 会算进来）：立即断开座位关系并标记失效
             if (n == "big") {
+                if (bigSatName == gone) bigSatName = null
                 bigSeatDirty = true
                 continue
             }
@@ -919,7 +1036,14 @@ class ClawdPileState(
     }
 
     /** 间接或直接坐在大 Clawd 头上（on 链里含 'big'）。 */
-    private fun onBig(k: Inner): Boolean = k.on.any { it == "big" || onBig(actors.getValue(it)) }
+    private fun onBig(k: Inner, visited: MutableSet<String> = hashSetOf()): Boolean {
+        if (!visited.add(k.name)) return false
+        return try {
+            k.on.any { it == "big" || actors[it]?.let { a -> onBig(a, visited) } == true }
+        } finally {
+            visited.remove(k.name)
+        }
+    }
 
     /** 渲染层读取：这只小爪是否正骑在大 Clawd 头上（需要跟随大爪走路偏移 followDx）。 */
     fun isOnBig(name: String): Boolean = actors[name]?.let { onBig(it) } == true
@@ -957,7 +1081,10 @@ class ClawdPileState(
     /** 大 Clawd 坐到某只头上（name）/ 落回地上（null）。 */
     fun bigSat(name: String?) {
         resizeOffsets = null
-        bigSatName = name?.takeIf { actors.containsKey(it) }
+        bigSatName = name?.takeIf { candidate ->
+            val actor = actors[candidate]
+            actor != null && actor.mode != Mode.HELD && !onBig(actor)
+        }
         if (bigSatName != null) atHome = false
         val k = bigSatName?.let { actors.getValue(it) }
         if (k != null && k.walk != null) {

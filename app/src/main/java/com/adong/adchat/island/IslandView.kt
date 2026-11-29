@@ -79,6 +79,7 @@ class IslandView(
         fun onBackRequested() {}
         fun onCopyRequested() {}
         fun onConfigureRequested() {}
+        fun onOpenMediaHistoryRequested() {}
         fun onRingTapped(): Boolean = false
         fun onScreenCaptureRequested() {}
         fun onScreenQuestionRequested(question: String) {}
@@ -86,6 +87,7 @@ class IslandView(
         fun onScreenQuestionStopped() {}
         fun onScreenQuestionClosed() {}
         fun onScreenAnswerCopyRequested() {}
+        fun onScreenContinueInChatRequested() {}
         fun onImmersiveModeChanged(hidden: Boolean) {}
     }
 
@@ -94,6 +96,7 @@ class IslandView(
         private const val CUTOUT_CENTER_Y_DP = 25.5f
         private const val WINDOW_SIZE_DP = 64f
         private const val CARD_TIMEOUT_MS = 12_000L
+        private const val DOWNLOAD_COMPLETE_TIMEOUT_MS = 4_500L
         private const val BREATH_PERIOD_MS = 2_800L
         private const val MIN_TAP_HOLD_MS = 150L
         /** The open tag's top edge sits this far above the lens centre, clearing the ink ring. */
@@ -188,6 +191,7 @@ class IslandView(
     private val clipboardCard: LinearLayout
     private var screenPanel: ScreenQuestionPanel? = null
     private var screenKeyboardInset = 0
+    private var waitingForImeHideAfterBack = false
     private val platformIcon: ImageView
     private val cardTitle: TextView
     private val cardBadge: TextView
@@ -278,6 +282,7 @@ class IslandView(
                 val bottom = insets.getInsets(WindowInsets.Type.ime()).bottom
                 if (bottom != screenKeyboardInset) {
                     screenKeyboardInset = bottom
+                    waitingForImeHideAfterBack = false
                     prepareExpandedViewport()
                 }
             }
@@ -347,7 +352,7 @@ class IslandView(
             prepareExpandedViewport()
         }
         if (task.action == StarIslandAction.Download && task.phase == StarIslandPhase.Complete) {
-            mainHandler.postDelayed(hideRunnable, 2_400L)
+            scheduleReadyTimeout()
         }
     }
 
@@ -363,6 +368,7 @@ class IslandView(
     fun collapse(): Unit = onMain {
         cancelTemporaryHide()
         mediaProgressBar.stopPulse()
+        waitingForImeHideAfterBack = false
         hideKeyboard()
         setWindowFocusable(false)
         if (state == State.Hidden) return@onMain
@@ -386,8 +392,10 @@ class IslandView(
         alpha = 1f
         val alreadyOpen = state is State.Screen && surface.body.opened
         state = State.Screen(session)
+        waitingForImeHideAfterBack = false
         clipboardCard.visibility = GONE
         val panel = screenPanel ?: ScreenQuestionPanel(context, callbacks, ::collapse) {
+            waitingForImeHideAfterBack = false
             setWindowFocusable(true)
         }.also {
             screenPanel = it
@@ -1180,7 +1188,7 @@ class IslandView(
         } else if (isMediaDownload) when (task.phase) {
             StarIslandPhase.Working -> listOf(CardAction("停止", true) { callbacks.onStopRequested() }, dismiss)
             StarIslandPhase.Complete -> listOf(
-                CardAction("查看下载", true) { content.mediaLink?.let(callbacks::onParseRequested) },
+                CardAction("查看下载", true) { callbacks.onOpenMediaHistoryRequested() },
                 dismiss
             )
             StarIslandPhase.Stopped -> listOf(
@@ -1189,7 +1197,7 @@ class IslandView(
             )
             StarIslandPhase.Error -> listOf(
                 if (task.needsConfiguration) {
-                    CardAction("打开 Aster 验证", true) { content.mediaLink?.let(callbacks::onParseRequested) }
+                    CardAction("点击前往验证", true) { content.mediaLink?.let(callbacks::onParseRequested) }
                 } else {
                     CardAction("重试", true) { callbacks.onActionRequested(content, StarIslandAction.Download) }
                 },
@@ -1317,9 +1325,19 @@ class IslandView(
         override fun getIntrinsicHeight() = 24
     }
 
+    private fun isDownloadCompleteCard(): Boolean =
+        (state as? State.Card)?.task?.let {
+            it.action == StarIslandAction.Download && it.phase == StarIslandPhase.Complete
+        } == true
+
     private fun scheduleReadyTimeout() {
         mainHandler.removeCallbacks(hideRunnable)
-        if (state is State.Card && displayedTask == null) mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+        when {
+            state is State.Card && displayedTask == null ->
+                mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+            isDownloadCompleteCard() ->
+                mainHandler.postDelayed(hideRunnable, DOWNLOAD_COMPLETE_TIMEOUT_MS)
+        }
     }
 
     // ---------- Touch, clipboard and focus ----------
@@ -1349,7 +1367,8 @@ class IslandView(
                 outputLocation[0] + outputScroll.width, outputLocation[1] + outputScroll.height)
             gestureInOutput = outputScroll.visibility == VISIBLE &&
                 outputBounds.contains(event.rawX.roundToInt(), event.rawY.roundToInt())
-            scheduleReadyTimeout()
+            // Pause auto-dismiss while the user is actively interacting with the card.
+            mainHandler.removeCallbacks(hideRunnable)
             if (state is State.Card && !surface.containsPoint(event.x, event.y)) {
                 collapse()
                 return true
@@ -1369,7 +1388,13 @@ class IslandView(
             return true
         }
         if (swipeDismissed) return true
-        return super.dispatchTouchEvent(event)
+        val handled = super.dispatchTouchEvent(event)
+        if ((event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) &&
+            state is State.Card && !swipeDismissed
+        ) {
+            scheduleReadyTimeout()
+        }
+        return handled
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
@@ -1377,7 +1402,15 @@ class IslandView(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (state is State.Screen && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) collapse()
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (screenKeyboardInset > 0 && !waitingForImeHideAfterBack) {
+                    waitingForImeHideAfterBack = true
+                    hideKeyboard()
+                } else {
+                    waitingForImeHideAfterBack = false
+                    collapse()
+                }
+            }
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -1988,6 +2021,7 @@ class IslandView(
         params.width = size
         params.height = size
         screenKeyboardInset = 0
+        waitingForImeHideAfterBack = false
         params.y = calcWindowY()
         runCatching { windowManager.updateViewLayout(this, params) }
     }
