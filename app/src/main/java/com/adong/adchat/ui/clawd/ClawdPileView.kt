@@ -301,7 +301,7 @@ fun ClawdPileOverlay(
                             )
                         }
                         .size(sheetWDp.dp, sheetHDp.dp)
-                        .pointerInput(actor.name, touchSlopPx) {
+                        .pointerInput(pile, actor.name, touchSlopPx) {
                             awaitEachGesture {
                                 val down = awaitFirstDown()
                                 // 按下即消费：爪子矩形就是触摸区（原版 .clawd-pile-c pointer-events:auto
@@ -310,62 +310,90 @@ fun ClawdPileOverlay(
                                 var dragging = false
                                 var grab = Offset.Zero
                                 var prevUptime = down.uptimeMillis
-                                val dragCompleted = drag(down.id) { change ->
-                                    if (!dragging && (change.position - down.position).getDistance() > touchSlopPx) {
-                                        dragging = true
-                                        // 拎起瞬间取最新位置（闭包里的 actor 可能过期）
-                                        val fresh = pile.snapshot().first { it.name == actor.name }
-                                        val origin0 = Offset(
-                                            visualXOf(fresh, pile),
-                                            bandHeightDp - sheetHDp - pile.liftOf(actor.name),
-                                        )
-                                        grab = Offset(
-                                            down.position.x / density - origin0.x,
-                                            down.position.y / density - origin0.y,
-                                        )
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        pile.pickUp(actor.name)
-                                        heldPos = origin0
-                                        dragInfo = DragInfo(actor.name, origin0)
-                                        animWake.trySend(Unit)
-                                        throwVx = 0f; throwVy = 0f
-                                    }
-                                    if (dragging) {
-                                        val nx = change.position.x / density - grab.x
-                                        val ny = change.position.y / density - grab.y
-                                        // 松手弹道速度：最后几帧的指数平均（dp/16.7ms 帧）
-                                        val prev = heldPos
-                                        if (prev != null) {
-                                            val dtMs = (change.uptimeMillis - prevUptime).coerceAtLeast(1)
-                                            val fvx = (nx - prev.x) / dtMs * 16.6667f
-                                            val fvy = (ny - prev.y) / dtMs * 16.6667f
-                                            throwVx = throwVx * .45f + fvx * .55f
-                                            throwVy = throwVy * .45f + fvy * .55f
+                                var releaseHandled = false
+                                try {
+                                    val dragCompleted = drag(down.id) { change ->
+                                        if (!dragging && (change.position - down.position).getDistance() > touchSlopPx) {
+                                            dragging = true
+                                            // 拎起瞬间取最新位置（闭包里的 actor 可能过期）
+                                            val fresh = pile.snapshot().first { it.name == actor.name }
+                                            val origin0 = Offset(
+                                                visualXOf(fresh, pile),
+                                                bandHeightDp - sheetHDp - pile.liftOf(actor.name),
+                                            )
+                                            grab = Offset(
+                                                down.position.x / density - origin0.x,
+                                                down.position.y / density - origin0.y,
+                                            )
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            pile.pickUp(actor.name)
+                                            heldPos = origin0
+                                            dragInfo = DragInfo(actor.name, origin0)
+                                            animWake.trySend(Unit)
+                                            throwVx = 0f; throwVy = 0f
                                         }
-                                        prevUptime = change.uptimeMillis
-                                        heldPos = Offset(nx, ny)
-                                        change.consume()
-                                    }
-                                }
-                                if (!dragging) {
-                                    if (dragCompleted) {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        pile.poke(actor.name)
-                                    }
-                                } else {
-                                    val release = heldPos
-                                    if (release != null) {
-                                        // 松手 → 弹道飞行（落座/落地由 state 机在落地回调里判）
-                                        pile.throwAt(
-                                            actor.name, release.x.toDouble(), release.y.toDouble(),
-                                            if (dragCompleted) throwVx.toDouble() else 0.0,
-                                            if (dragCompleted) throwVy.toDouble() else 0.0,
-                                        ) { n, landX, target ->
-                                            pile.drop(n, landX, target)
+                                        if (dragging) {
+                                            val nx = change.position.x / density - grab.x
+                                            val ny = change.position.y / density - grab.y
+                                            // 松手弹道速度：最后几帧的指数平均（dp/16.7ms 帧）
+                                            val prev = heldPos
+                                            if (prev != null) {
+                                                val dtMs = (change.uptimeMillis - prevUptime).coerceAtLeast(1)
+                                                val fvx = (nx - prev.x) / dtMs * 16.6667f
+                                                val fvy = (ny - prev.y) / dtMs * 16.6667f
+                                                throwVx = throwVx * .45f + fvx * .55f
+                                                throwVy = throwVy * .45f + fvy * .55f
+                                            }
+                                            prevUptime = change.uptimeMillis
+                                            heldPos = Offset(nx, ny)
+                                            change.consume()
                                         }
                                     }
-                                    heldPos = null
-                                    dragInfo = null
+                                    if (!dragging) {
+                                        if (dragCompleted) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            pile.poke(actor.name)
+                                        }
+                                    } else {
+                                        val release = heldPos
+                                        if (release != null) {
+                                            // 松手 → 弹道飞行（落座/落地由 state 机在落地回调里判）
+                                            pile.throwAt(
+                                                actor.name, release.x.toDouble(), release.y.toDouble(),
+                                                if (dragCompleted) throwVx.toDouble() else 0.0,
+                                                if (dragCompleted) throwVy.toDouble() else 0.0,
+                                            ) { n, landX, target ->
+                                                pile.drop(n, landX, target)
+                                            }
+                                        }
+                                        if (dragInfo?.name == actor.name) {
+                                            heldPos = null
+                                            dragInfo = null
+                                        }
+                                    }
+                                    releaseHandled = true
+                                } finally {
+                                    if (!releaseHandled && dragging) {
+                                        val release = heldPos ?: dragInfo?.takeIf { it.name == actor.name }?.origin
+                                        if (dragInfo?.name == actor.name) {
+                                            heldPos = null
+                                            dragInfo = null
+                                        }
+                                        if (release != null) {
+                                            pile.throwAt(
+                                                actor.name,
+                                                release.x.toDouble(),
+                                                release.y.toDouble(),
+                                                0.0,
+                                                0.0,
+                                            ) { n, landX, target ->
+                                                pile.drop(n, landX, target)
+                                            }
+                                        } else {
+                                            val fallbackX = pile.snapshot().firstOrNull { it.name == actor.name }?.x ?: 0
+                                            pile.drop(actor.name, fallbackX, null)
+                                        }
+                                    }
                                 }
                             }
                         }

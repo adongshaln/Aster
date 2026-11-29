@@ -148,8 +148,11 @@ internal class ScreenQuestionPanel(
     }
     private val status = label("", 12f).apply {
         typeface = IslandTypefaces.uiRegular
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
     }
     private val copy = pillButton("复制回答", compact = true) { callbacks.onScreenAnswerCopyRequested() }
+    private val continueInChat = pillButton("转入对话", compact = true) { callbacks.onScreenContinueInChatRequested() }
     private val stop = pillButton("停止", compact = true) { callbacks.onScreenQuestionStopped() }
     private val configure = pillButton("设置", compact = true) { callbacks.onConfigureRequested() }
     private val tools = LinearLayout(context).apply {
@@ -253,6 +256,7 @@ internal class ScreenQuestionPanel(
         tools.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         tools.addView(configure, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         tools.addView(copy, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
+        tools.addView(continueInChat, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         tools.addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         addView(tools, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
@@ -362,7 +366,7 @@ internal class ScreenQuestionPanel(
             strokeColor = IslandMarkdown.blendColor(next.edge, next.clay, 0.30f),
             radiusDp = 11,
         )
-        listOf(collapse, close, copy, stop, configure).forEach { btn ->
+        listOf(collapse, close, copy, continueInChat, stop, configure).forEach { btn ->
             btn.setTextColor(next.ink)
             btn.background = pillDrawable(next.well, next.edge, radiusDp = 17)
         }
@@ -405,7 +409,15 @@ internal class ScreenQuestionPanel(
     fun setCompact(compact: Boolean) {
         isCompact = compact
         previewRow.visibility = if (compact && hasConversation) GONE else VISIBLE
-        quickChipsScroll.visibility = if (hasConversation || compact) GONE else VISIBLE
+        // 键盘展开但尚未发起首轮提问时，保留紧凑的一行横向快捷提问胶囊条。
+        quickChipsScroll.visibility = if (hasConversation) GONE else VISIBLE
+        (quickChipsScroll.layoutParams as? LayoutParams)?.let { lp ->
+            val wantTop = dp(if (compact) 6 else 9)
+            if (lp.topMargin != wantTop) {
+                lp.topMargin = wantTop
+                quickChipsScroll.layoutParams = lp
+            }
+        }
         // Keep >= 44dp top clearance below tagTop (9.5dp) so the header never touches the camera lens/ring.
         setPadding(dp(18), dp(if (compact) 44 else 46), dp(18), dp(if (compact) 12 else 10))
     }
@@ -480,7 +492,7 @@ internal class ScreenQuestionPanel(
             hasConversation = session.history.isNotEmpty() || session.question.isNotBlank() || task != null
             scroll.visibility = if (hasConversation) VISIBLE else GONE
             tools.visibility = if (hasConversation) VISIBLE else GONE
-            quickChipsScroll.visibility = if (hasConversation || isCompact) GONE else VISIBLE
+            quickChipsScroll.visibility = if (hasConversation) GONE else VISIBLE
             previewRow.visibility = if (isCompact && hasConversation) GONE else VISIBLE
 
             if (renderedHistory !== session.history) {
@@ -541,7 +553,9 @@ internal class ScreenQuestionPanel(
             status.contentDescription = task?.detail ?: status.text
             stop.visibility = if (working) VISIBLE else GONE
             configure.visibility = if (task?.needsConfiguration == true) VISIBLE else GONE
-            copy.visibility = if (!task?.output.isNullOrBlank()) VISIBLE else GONE
+            val hasAnswer = !task?.output.isNullOrBlank()
+            copy.visibility = if (hasAnswer) VISIBLE else GONE
+            continueInChat.visibility = if (!working && (hasAnswer || session.history.isNotEmpty())) VISIBLE else GONE
             setSendEnabled(!working && input.text.isNotBlank())
         } finally {
             rendering = false
