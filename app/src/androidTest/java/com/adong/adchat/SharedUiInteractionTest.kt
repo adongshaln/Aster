@@ -627,7 +627,14 @@ class SharedUiInteractionTest {
             vm.selectConversation("forest")
         }
         content {
-            if (redesigned) AppDrawer(vm, AppPage.Chat, {}, {}, { selected = it }, { destination = it }, {})
+            if (redesigned) AppDrawer(
+                vm = vm,
+                currentPage = AppPage.Chat,
+                onNewChat = {},
+                onConversation = { selected = it },
+                onNavigate = { destination = it },
+                onClose = {}
+            )
             else BaselineAppDrawer(vm, AppPage.Chat, {}, {}, {}, {}, {})
         }
         screenshot("drawer-before")

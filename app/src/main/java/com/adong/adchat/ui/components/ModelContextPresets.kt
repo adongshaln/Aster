@@ -72,7 +72,7 @@ fun ModelContextPresets(profileId: String, model: String, limits: ModelContextLi
         AnimatedVisibility(
             visible = expanded,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
         ) {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

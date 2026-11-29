@@ -7,9 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
+import com.adong.adchat.ui.components.safeCopyText
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
@@ -648,9 +647,11 @@ class IslandService : Service(), IslandView.Callbacks {
     }
 
     private fun copyText(text: String, confirmation: String) {
-        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("星岛", text))
-        Toast.makeText(this, confirmation, Toast.LENGTH_SHORT).show()
+        if (safeCopyText(this, "星岛", text)) {
+            Toast.makeText(this, confirmation, Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
+        }
     }
 
     override fun onConfigureRequested() {

@@ -541,7 +541,7 @@ private fun PromptStudio(
             AnimatedVisibility(
                 visible = !mangaTranslation,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -694,7 +694,7 @@ private fun PromptStudio(
             AnimatedVisibility(
                 visible = !mangaTranslation,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
                     Spacer(Modifier.height(18.dp))
@@ -778,7 +778,7 @@ private fun PromptStudio(
             AnimatedVisibility(
                 visible = error != null,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
                     Spacer(Modifier.height(14.dp))
@@ -800,7 +800,7 @@ private fun PromptStudio(
             AnimatedVisibility(
                 visible = loading,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
                     Spacer(Modifier.height(16.dp))
@@ -1247,7 +1247,7 @@ private fun MangaArtworkSeriesCard(
             AnimatedVisibility(
                 visible = !expanded,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 val previewImages = remember(collection.images) { collection.images.take(4) }
                 val overflowCount = (collection.images.size - 4).coerceAtLeast(0)
@@ -1675,7 +1675,7 @@ internal fun ImageLightbox(
                 AnimatedVisibility(
                     visible = controlsVisible && entered && abs(animatedDragY) < 48f,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None,
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Row(
@@ -1716,7 +1716,7 @@ internal fun ImageLightbox(
                         AnimatedVisibility(
                             visible = savedInline,
                             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = 0.9f) else EnterTransition.None,
-                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
                         ) {
                             Row {
                                 Surface(color = Sage.copy(alpha = 0.92f), contentColor = Color.White, shape = CircleShape) {
@@ -1738,7 +1738,7 @@ internal fun ImageLightbox(
                 AnimatedVisibility(
                     visible = controlsVisible && entered && abs(animatedDragY) < 48f,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = 0.96f) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + scaleOut(AsterSpring.snappy(), targetScale = 0.97f) else ExitTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + scaleOut(AsterSpring.snappy(), targetScale = 0.97f) else ExitTransition.None,
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
                     Surface(

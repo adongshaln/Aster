@@ -6,7 +6,9 @@
 
 # Cold-start Application & Activity entry points
 Lcom/adong/adchat/AsterApplication;
+Lcom/adong/adchat/AsterApplication$**;
 HSPLcom/adong/adchat/AsterApplication;->**(**)**
+HSPLcom/adong/adchat/AsterApplication$**;->**(**)**
 Lcom/adong/adchat/MainActivity;
 Lcom/adong/adchat/MainActivity$**;
 HSPLcom/adong/adchat/MainActivity;->**(**)**
@@ -15,6 +17,12 @@ Lcom/adong/adchat/MainActivityKt;
 Lcom/adong/adchat/MainActivityKt$**;
 HSPLcom/adong/adchat/MainActivityKt;->**(**)**
 HSPLcom/adong/adchat/MainActivityKt$**;->**(**)**
+Lcom/adong/adchat/DrawerEdgeSwipeElement;
+Lcom/adong/adchat/DrawerEdgeSwipeNode;
+Lcom/adong/adchat/DrawerEdgeSwipeNode$**;
+HSPLcom/adong/adchat/DrawerEdgeSwipeElement;->**(**)**
+HSPLcom/adong/adchat/DrawerEdgeSwipeNode;->**(**)**
+HSPLcom/adong/adchat/DrawerEdgeSwipeNode$**;->**(**)**
 
 # Main ViewModel & primary ChatScreen
 Lcom/adong/adchat/ui/MainViewModel;
@@ -36,9 +44,15 @@ HSPLcom/adong/adchat/ui/theme/AsterPalette;->**(**)**
 Lcom/adong/adchat/ui/theme/AsterApplePhysicsKt;
 Lcom/adong/adchat/ui/theme/AsterApplePhysicsKt$**;
 Lcom/adong/adchat/ui/theme/AsterSpring;
+Lcom/adong/adchat/ui/theme/AppleSpringPressableElement;
+Lcom/adong/adchat/ui/theme/AppleSpringPressableNode;
+Lcom/adong/adchat/ui/theme/AppleSpringPressableNode$**;
 HSPLcom/adong/adchat/ui/theme/AsterApplePhysicsKt;->**(**)**
 HSPLcom/adong/adchat/ui/theme/AsterApplePhysicsKt$**;->**(**)**
 HSPLcom/adong/adchat/ui/theme/AsterSpring;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AppleSpringPressableElement;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AppleSpringPressableNode;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AppleSpringPressableNode$**;->**(**)**
 
 # Core Conversation UI, Design System & Header
 Lcom/adong/adchat/ui/components/ConversationUiKt;
@@ -62,22 +76,30 @@ HSPLcom/adong/adchat/ui/markdown/MarkdownTableParserKt;->**(**)**
 
 # Persistence, Config, Networking & SSE Streaming hot paths
 Lcom/adong/adchat/data/ConversationStore;
+Lcom/adong/adchat/data/ConversationStore$**;
 Lcom/adong/adchat/data/ConversationStoreKt;
 HSPLcom/adong/adchat/data/ConversationStore;->**(**)**
+HSPLcom/adong/adchat/data/ConversationStore$**;->**(**)**
 HSPLcom/adong/adchat/data/ConversationStoreKt;->**(**)**
 Lcom/adong/adchat/data/ConfigStore;
+Lcom/adong/adchat/data/ConfigStore$**;
 HSPLcom/adong/adchat/data/ConfigStore;->**(**)**
+HSPLcom/adong/adchat/data/ConfigStore$**;->**(**)**
 Lcom/adong/adchat/data/ApiRepository;
 Lcom/adong/adchat/data/ApiRepository$**;
 HSPLcom/adong/adchat/data/ApiRepository;->**(**)**
 HSPLcom/adong/adchat/data/ApiRepository$**;->**(**)**
 Lcom/adong/adchat/data/NetworkTrust;
+Lcom/adong/adchat/data/NetworkTrust$**;
 Lcom/adong/adchat/data/NetworkTrustKt;
 HSPLcom/adong/adchat/data/NetworkTrust;->**(**)**
+HSPLcom/adong/adchat/data/NetworkTrust$**;->**(**)**
 HSPLcom/adong/adchat/data/NetworkTrustKt;->**(**)**
 Lcom/adong/adchat/data/ServerSentEventsKt;
 Lcom/adong/adchat/data/ServerSentEventsKt$**;
 HSPLcom/adong/adchat/data/ServerSentEventsKt;->**(**)**
 HSPLcom/adong/adchat/data/ServerSentEventsKt$**;->**(**)**
 Lcom/adong/adchat/data/SharedHttp;
+Lcom/adong/adchat/data/SharedHttp$**;
 HSPLcom/adong/adchat/data/SharedHttp;->**(**)**
+HSPLcom/adong/adchat/data/SharedHttp$**;->**(**)**

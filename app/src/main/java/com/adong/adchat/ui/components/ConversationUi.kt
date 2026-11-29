@@ -633,7 +633,7 @@ fun ConversationReasoningPanel(
                 Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = rememberAsterClick({
-                        if (copyToClipboardSafely(context, "Aster 思考过程", reasoning)) copied = true
+                        if (safeCopyText(context, "Aster 思考过程", reasoning)) copied = true
                     }),
                     interactionSource = copyInteraction,
                     color = Color.Transparent,
@@ -1139,27 +1139,6 @@ fun ComposerToolToggle(
     }
 }
 
-internal fun copyToClipboardSafely(
-    context: android.content.Context,
-    label: String,
-    text: String
-): Boolean {
-    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
-    val clip = android.content.ClipData.newPlainText(label, text)
-    if (clip.itemCount <= 0) return false
-    return runCatching {
-        clipboard.setPrimaryClip(clip)
-        true
-    }.getOrDefault(false)
-}
-
-internal fun readClipboardTextSafely(context: android.content.Context): String? {
-    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java) ?: return null
-    val clip = clipboard.primaryClip ?: return null
-    if (clip.itemCount <= 0) return null
-    return runCatching { clip.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
-}
-
 @Composable
 fun ConversationCopyAction(content: String) {
     val context = LocalContext.current
@@ -1175,7 +1154,7 @@ fun ConversationCopyAction(content: String) {
         if (copied) "已复制" else "复制",
         accent = copied,
         onClick = {
-            if (copyToClipboardSafely(context, "Aster", content)) {
+            if (safeCopyText(context, "Aster", content)) {
                 copied = true
             }
         }

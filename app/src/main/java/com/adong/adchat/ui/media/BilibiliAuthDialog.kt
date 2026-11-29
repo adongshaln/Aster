@@ -163,7 +163,7 @@ fun BilibiliAuthDialog(
                 targetState = activeSession,
                 contentKey = { it != null },
                 transitionSpec = {
-                    if (motionEnabled) fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.snappy())
+                    if (motionEnabled) fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
                     else fadeIn(snap()) togetherWith fadeOut(snap())
                 },
                 label = "bili-auth-mode"

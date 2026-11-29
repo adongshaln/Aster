@@ -1,8 +1,6 @@
 package com.adong.adchat.ui.components
 
 import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
@@ -168,15 +166,6 @@ internal fun ConfigureFullscreenDialogSystemBars(dark: Boolean) {
             isAppearanceLightNavigationBars = !dark
         }
     }
-}
-
-/** Null-safe clipboard write helper shared by HTML & Mermaid artifact cards. */
-internal fun copyTextToClipboard(context: Context, label: String, text: String): Boolean {
-    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
-    return runCatching {
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-        true
-    }.getOrDefault(false)
 }
 
 internal fun decodeJsStringResult(raw: String?): String? {

@@ -162,7 +162,7 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
                                 targetState = step,
                                 transitionSpec = {
                                     if (motionEnabled) {
-                                        fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.snappy())
+                                        fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
                                     } else {
                                         fadeIn(snap()) togetherWith fadeOut(snap())
                                     }
@@ -301,7 +301,7 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
                     AnimatedVisibility(
                         visible = step == 0,
                         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                     ) {
                         Surface(
                             color = Surface,

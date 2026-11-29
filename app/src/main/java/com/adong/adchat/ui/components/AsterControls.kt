@@ -89,7 +89,7 @@ fun AsterTextField(
                 AnimatedVisibility(
                     visible = value.isNotEmpty() && enabled && !readOnly,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.snappy(), initialScale = 0.78f) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + scaleOut(AsterSpring.snappy(), targetScale = 0.78f) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + scaleOut(AsterSpring.snappy(), targetScale = 0.78f) else ExitTransition.None
                 ) {
                     AsterIconButton(
                         icon = Icons.Rounded.Close,

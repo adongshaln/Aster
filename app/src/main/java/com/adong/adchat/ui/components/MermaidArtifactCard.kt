@@ -93,7 +93,7 @@ internal fun MermaidArtifactCard(code: String, ready: Boolean = true) {
                     contentDescription = if (copied) "已复制 Mermaid 代码" else "复制 Mermaid 代码",
                     tint = if (copied) AccentInk else MutedInk,
                     onClick = {
-                        if (copyTextToClipboard(context, "mermaid", code)) {
+                        if (safeCopyText(context, "mermaid", code)) {
                             copied = true
                         } else {
                             Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
@@ -204,7 +204,7 @@ internal fun MermaidArtifactCard(code: String, ready: Boolean = true) {
                             contentDescription = if (fullscreenCopied) "已复制 Mermaid 代码" else "复制 Mermaid 代码",
                             tint = if (fullscreenCopied) AccentInk else MutedInk,
                             onClick = {
-                                if (copyTextToClipboard(context, "mermaid", code)) {
+                                if (safeCopyText(context, "mermaid", code)) {
                                     fullscreenCopied = true
                                 } else {
                                     Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()

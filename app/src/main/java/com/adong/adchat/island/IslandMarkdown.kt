@@ -1,9 +1,8 @@
 package com.adong.adchat.island
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import com.adong.adchat.ui.components.safeCopyText
 import android.graphics.Canvas
 import android.graphics.ColorFilter
 import android.graphics.Paint
@@ -486,10 +485,10 @@ internal class IslandMarkdownView(
             it.invoke(code)
             return
         }
-        runCatching {
-            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            clipboard.setPrimaryClip(ClipData.newPlainText("星岛代码", code))
+        if (safeCopyText(context, "星岛代码", code)) {
             Toast.makeText(context, "代码已复制", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
         }
     }
 

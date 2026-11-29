@@ -236,7 +236,7 @@ fun SkillLibrarySheet(conversationScope: String?, onDismiss: () -> Unit) {
                         AnimatedVisibility(
                             visible = detail == skill.sourceUrl,
                             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                         ) {
                             Surface(
                                 color = Canvas,

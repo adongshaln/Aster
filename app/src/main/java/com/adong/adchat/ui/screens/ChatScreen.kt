@@ -840,6 +840,17 @@ private fun ChatClawdLayer(
     )
 }
 
+internal fun resolveChatClawdOutcome(isChatLoading: Boolean, lastMessage: ChatMessage?): String {
+    if (isChatLoading) return "done"
+    val lastAssistant = lastMessage?.takeIf { it.role == "assistant" }
+    return when {
+        lastAssistant == null -> "stopped"
+        lastAssistant.isError -> "error"
+        lastAssistant.isStopped || lastAssistant.isInterrupted -> "stopped"
+        else -> "done"
+    }
+}
+
 /** Leaf scope for fast-changing streaming/typing/scroll reads so ChatClawdLayer & ChatScreen stay skipped. */
 @Composable
 private fun ChatClawdContent(
@@ -850,18 +861,26 @@ private fun ChatClawdContent(
     scrollTickState: State<Int>,
     modifier: Modifier = Modifier
 ) {
-    val lastAssistantText by remember(vm) {
-        derivedStateOf { vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "" }
+    val lastTextProvider = remember(vm) {
+        { vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "" }
+    }
+    val generationOutcome by remember(vm) {
+        derivedStateOf {
+            if (vm.isChatLoading) "done"
+            else resolveChatClawdOutcome(isChatLoading = false, lastMessage = vm.messages.lastOrNull())
+        }
     }
     ClawdHost(
         modifier = modifier,
         inputText = vm.chatInput,
         inputFocused = composerFocused,
         generating = vm.isChatLoading,
-        lastText = lastAssistantText,
+        lastText = "",
         formAnchor = ground,
         chatAnchor = viewport,
         scrollTick = scrollTickState.value,
+        lastTextProvider = lastTextProvider,
+        generationOutcome = generationOutcome,
     )
 }
 
@@ -2215,7 +2234,7 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                 val copyInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = rememberAsterClick({
-                        if (copyToClipboardSafely(context, "code", code)) {
+                        if (safeCopyText(context, "code", code)) {
                             copied = true
                         }
                     }),
@@ -2788,7 +2807,7 @@ private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error:
                         contentDescription = if (tableCopied) "已复制表格" else "复制表格",
                         tint = if (tableCopied) AccentInk else MutedInk,
                         onClick = {
-                            if (copyToClipboardSafely(context, "Aster 表格", markdownTableToTsv(table))) {
+                            if (safeCopyText(context, "Aster 表格", markdownTableToTsv(table))) {
                                 tableCopied = true
                             }
                         }

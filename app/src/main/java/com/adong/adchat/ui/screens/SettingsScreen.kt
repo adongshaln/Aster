@@ -2144,7 +2144,7 @@ private fun ProfileEditor(
                                     AnimatedVisibility(
                                         visible = draft.apiKey.isNotEmpty(),
                                         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
-                                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                                        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
                                     ) {
                                         AsterIconButton(
                                             icon = Icons.Outlined.Close,

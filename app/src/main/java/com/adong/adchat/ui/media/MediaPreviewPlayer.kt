@@ -450,7 +450,7 @@ private fun PreviewSurfaceContent(
 ) {
     val context = LocalContext.current
     val fadeEnter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None
-    val fadeExit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+    val fadeExit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
 
     Box(
         modifier = modifier.background(Night).clickable(onClick = onToggleControls)

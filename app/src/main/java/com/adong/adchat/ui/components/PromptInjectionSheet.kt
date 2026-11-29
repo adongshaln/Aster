@@ -146,7 +146,7 @@ fun PromptInjectionSheet(
         AnimatedVisibility(
             visible = addingNew,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
         ) {
             EntryEditorCard(
                 initialName = "自定义注入指令",
@@ -223,7 +223,7 @@ fun PromptInjectionSheet(
                             AnimatedVisibility(
                                 visible = isEditing,
                                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                             ) {
                                 EntryEditorCard(
                                     initialName = entry.name,

@@ -177,7 +177,7 @@ internal fun HtmlArtifactCard(
                             contentDescription = if (fullscreenCopied) "已复制 HTML 代码" else "复制 HTML 代码",
                             tint = if (fullscreenCopied) AccentInk else MutedInk,
                             onClick = {
-                                if (copyTextToClipboard(context, filename, code)) {
+                                if (safeCopyText(context, filename, code)) {
                                     fullscreenCopied = true
                                 } else {
                                     Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
@@ -270,7 +270,7 @@ private fun HtmlArtifactActionsBar(
             contentDescription = if (copied) "已复制 HTML 代码" else "复制 HTML 代码",
             tint = if (copied) AccentInk else MutedInk,
             onClick = {
-                if (copyTextToClipboard(context, filename, code)) {
+                if (safeCopyText(context, filename, code)) {
                     copied = true
                 } else {
                     Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()

@@ -121,7 +121,7 @@ class IslandView(
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val clipboard = runCatching { context.getSystemService(ClipboardManager::class.java) }.getOrNull()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
     private val screenSize = Point().also {
@@ -1494,7 +1494,7 @@ class IslandView(
     }
 
     private fun currentClipText(): String? = runCatching {
-        val item = clipboard.primaryClip?.getItemAt(0) ?: return@runCatching null
+        val item = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return@runCatching null
         // coerceToText may open/read an arbitrary content provider synchronously on the UI thread.
         // Read actual text or the URI only. The parser rejects oversized input explicitly;
         // truncating here would silently send a different selection to the model.

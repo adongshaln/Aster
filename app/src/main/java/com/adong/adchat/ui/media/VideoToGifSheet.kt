@@ -115,7 +115,7 @@ fun VideoToGifSheet(
                     targetState = state.phase,
                     transitionSpec = {
                         if (motionEnabled) {
-                            fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.snappy())
+                            fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
                         } else {
                             fadeIn(snap()) togetherWith fadeOut(snap())
                         }
@@ -249,7 +249,7 @@ fun VideoToGifSheet(
                                 AnimatedVisibility(
                                     visible = !state.saveMessage.isNullOrBlank(),
                                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
-                                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
                                 ) {
                                     val isErr = state.saveMessageIsError
                                     Surface(

@@ -83,7 +83,7 @@ fun ChatIllustrationCard(
             AnimatedContent(
                 targetState = image.status == IllustrationStatus.Complete,
                 transitionSpec = {
-                    if (motionEnabled) fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.snappy())
+                    if (motionEnabled) fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
                     else fadeIn(snap()) togetherWith fadeOut(snap())
                 },
                 label = "illustration-state"

@@ -79,7 +79,14 @@ class ExperiencePolishUiTest {
     @Test fun drawerKeepsOnlyActiveWorkspacesAndReadableFilters() {
         val vm = model()
         content {
-            AppDrawer(vm, AppPage.Chat, {}, {}, {}, {}, {})
+            AppDrawer(
+                vm = vm,
+                currentPage = AppPage.Chat,
+                onNewChat = {},
+                onConversation = {},
+                onNavigate = {},
+                onClose = {}
+            )
         }
         listOf("对话", "创作", "下载").forEach { rule.onNodeWithText(it).assertIsDisplayed() }
         rule.onNodeWithText("故事").assertDoesNotExist()
@@ -94,7 +101,14 @@ class ExperiencePolishUiTest {
     @Test fun drawerSearchCanRecoverFromEmptyResultsWithLargeText() {
         val vm = model()
         content(fontScale = 1.6f) {
-            AppDrawer(vm, AppPage.Chat, {}, {}, {}, {}, {})
+            AppDrawer(
+                vm = vm,
+                currentPage = AppPage.Chat,
+                onNewChat = {},
+                onConversation = {},
+                onNavigate = {},
+                onClose = {}
+            )
         }
         rule.onNodeWithText("创作").assertIsDisplayed()
         rule.onNodeWithText("收藏").assertHeightIsAtLeast(48.dp)
