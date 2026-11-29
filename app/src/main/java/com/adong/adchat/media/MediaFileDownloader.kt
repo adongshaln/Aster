@@ -14,7 +14,7 @@ import kotlin.coroutines.coroutineContext
 import kotlin.math.min
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import com.adong.adchat.data.applyNetworkTrust
+import com.adong.adchat.data.SharedHttp
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,7 +24,6 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.Call
-import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -32,24 +31,24 @@ import okhttp3.Request
 import okhttp3.Response
 
 class MediaFileDownloader(context: Context) {
-    private val outputDirectory = File(context.filesDir, "media_downloads").apply { mkdirs() }
+    private val outputDirectory by lazy { File(context.filesDir, "media_downloads").apply { mkdirs() } }
     private val storageManager = context.getSystemService(StorageManager::class.java)
     private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
-    private val client = OkHttpClient.Builder()
-        .dispatcher(Dispatcher().apply {
-            maxRequests = 16
-            maxRequestsPerHost = 8
-        })
-        .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(30, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .applyNetworkTrust()
-        .build()
+    private val client: OkHttpClient by lazy {
+        SharedHttp.baseClient.newBuilder()
+            .dispatcher(Dispatcher().apply {
+                maxRequests = 16
+                maxRequestsPerHost = 8
+            })
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     @Volatile
     private var cancelled = false

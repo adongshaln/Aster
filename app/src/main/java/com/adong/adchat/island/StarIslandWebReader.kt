@@ -1,5 +1,6 @@
 package com.adong.adchat.island
 
+import com.adong.adchat.data.SharedHttp
 import com.adong.adchat.data.withCancellableResponse
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -28,18 +29,20 @@ import org.jsoup.nodes.TextNode
 data class StarIslandWebPage(val title: String, val url: String, val text: String, val truncated: Boolean)
 
 /** Fetches only after an explicit reading action; no scripts, subresources or browser credentials. */
-class StarIslandWebReader internal constructor(client: OkHttpClient) {
-    constructor() : this(publicWebClient(OkHttpClient()))
+class StarIslandWebReader internal constructor(client: OkHttpClient? = null) {
+    constructor() : this(null)
 
     // The public constructor owns the network policy. Internal callers may supply a trusted
     // transport (for example a local test server), while redirect handling stays in this reader.
-    private val client = client.newBuilder()
-        .followRedirects(false)
-        .followSslRedirects(false)
-        .connectTimeout(8, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient by lazy {
+        (client ?: publicWebClient(SharedHttp.strictBaseClient)).newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .callTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
 
     suspend fun read(url: String): StarIslandWebPage = try {
         withContext(Dispatchers.IO) {

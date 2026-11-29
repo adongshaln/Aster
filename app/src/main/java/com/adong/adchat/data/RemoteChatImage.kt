@@ -13,12 +13,11 @@ internal const val CHAT_IMAGE_USER_AGENT =
 private const val MAX_CHAT_IMAGE_BYTES = 15 * 1024 * 1024
 
 private val chatImageClient: OkHttpClient by lazy {
-    OkHttpClient.Builder()
+    SharedHttp.baseClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(25, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
-        .applyNetworkTrust()
         .build()
 }
 

@@ -51,13 +51,14 @@ class NativeSkillsUnsupportedException(message: String) : IllegalStateException(
 
 /** Downloads the actual GitHub skill directory and repacks it as a clean skill ZIP. */
 object GitHubSkillBundleRuntime : SkillBundleLoader {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(60, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .applyNetworkTrust()
-        .build()
+    private val client: OkHttpClient by lazy {
+        SharedHttp.baseClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     override fun loadBundle(sourceUrl: String): SkillBundle {
         val target = GitHubSkillRuntime.resolve(sourceUrl)
@@ -174,13 +175,14 @@ object GitHubSkillBundleRuntime : SkillBundleLoader {
  * the native API succeeded.
  */
 object NativeSkillsApi : NativeSkillUploader {
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .applyNetworkTrust()
-        .build()
+    private val client: OkHttpClient by lazy {
+        SharedHttp.baseClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     override fun upload(profile: ApiProfile, bundle: SkillBundle): NativeSkillReference {
         val url = skillsUrl(profile)

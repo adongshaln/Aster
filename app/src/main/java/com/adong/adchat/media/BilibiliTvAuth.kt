@@ -4,7 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
-import com.adong.adchat.data.applyNetworkTrust
+import com.adong.adchat.data.SharedHttp
 import com.adong.adchat.data.withCancellableResponse
 import java.security.KeyStore
 import java.util.concurrent.TimeUnit
@@ -148,8 +148,9 @@ class BilibiliTvAuthStore(context: Context) {
 }
 
 class BilibiliTvAuthClient(
-    private val client: OkHttpClient = defaultClient()
+    client: OkHttpClient? = null
 ) {
+    private val client: OkHttpClient by lazy { client ?: defaultClient }
     suspend fun requestQrCode(): BilibiliTvQrSession = withContext(Dispatchers.IO) {
         val ts = (System.currentTimeMillis() / 1000L).toString()
         val params = sortedMapOf(
@@ -295,12 +296,13 @@ class BilibiliTvAuthClient(
     }
 
     companion object {
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(20, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .applyNetworkTrust()
-            .build()
+        private val defaultClient: OkHttpClient by lazy {
+            SharedHttp.baseClient.newBuilder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
     }
 }

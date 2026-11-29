@@ -1,5 +1,6 @@
 package com.adong.adchat.island
 
+import com.adong.adchat.data.SharedHttp
 import com.adong.adchat.data.withCancellableResponse
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -8,7 +9,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
@@ -18,7 +18,7 @@ import java.util.concurrent.TimeUnit
  */
 object IslandLinkResolver {
     private val client by lazy {
-        publicWebClient(OkHttpClient()).newBuilder()
+        publicWebClient(SharedHttp.strictBaseClient).newBuilder()
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(5, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS)
