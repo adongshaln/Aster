@@ -1,6 +1,14 @@
 package com.adong.adchat.ui.media
 
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.graphics.drawable.Drawable
+import android.os.Build
+import android.widget.ImageView
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
@@ -10,19 +18,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Gif
 import androidx.compose.material.icons.rounded.GifBox
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -34,6 +46,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import com.adong.adchat.media.MediaDownloadRecord
 import com.adong.adchat.media.MediaGallerySaveResult
@@ -44,10 +60,13 @@ import com.adong.adchat.ui.components.AsterCheckCircle
 import com.adong.adchat.ui.components.AsterLoadingIndicator
 import com.adong.adchat.ui.components.AsterPillButton
 import com.adong.adchat.ui.components.AsterProgressBar
+import com.adong.adchat.ui.components.rememberAdDialogDismissAction
 import com.adong.adchat.ui.theme.*
 import java.io.File
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun VideoToGifSheet(
@@ -67,13 +86,6 @@ fun VideoToGifSheet(
         vm.dismiss()
         onDismiss()
     }
-    val requestClose = {
-        if (state.phase == VideoToGifState.Phase.Converting && state.progress > 0.15f) {
-            confirmCancelConverting = true
-        } else {
-            closeNow()
-        }
-    }
 
     LaunchedEffect(state.phase, state.result?.id) {
         if (state.phase == VideoToGifState.Phase.Done) {
@@ -85,13 +97,18 @@ fun VideoToGifSheet(
         title = "转为 GIF",
         subtitle = state.source?.title,
         icon = Icons.Rounded.GifBox,
-        onDismiss = requestClose,
+        onDismiss = closeNow,
+        interceptDismiss = {
+            if (state.phase == VideoToGifState.Phase.Converting && state.progress > 0.15f) {
+                confirmCancelConverting = true
+                true
+            } else {
+                false
+            }
+        },
         content = {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 440.dp)
-                    .verticalScroll(rememberScrollState()),
+                modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 AnimatedContent(
@@ -205,13 +222,14 @@ fun VideoToGifSheet(
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         if (gifFile != null) {
-                                            AsyncImage(
-                                                model = gifFile,
+                                            AnimatedGifView(
+                                                file = gifFile,
                                                 contentDescription = "GIF 预览",
-                                                contentScale = ContentScale.Fit,
+                                                scaleType = ImageView.ScaleType.FIT_CENTER,
+                                                maxDimensionPx = 720,
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .heightIn(min = 100.dp, max = 180.dp)
+                                                    .heightIn(min = 120.dp, max = 200.dp)
                                                     .clip(AsterShape.control)
                                                     .background(SurfaceInset)
                                             )
@@ -226,6 +244,38 @@ fun VideoToGifSheet(
                                             )
                                         }
                                         Text("GIF 已加入下载历史。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                AnimatedVisibility(
+                                    visible = !state.saveMessage.isNullOrBlank(),
+                                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
+                                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                                ) {
+                                    val isErr = state.saveMessageIsError
+                                    Surface(
+                                        color = if (isErr) DangerSoft else SageSoft,
+                                        shape = AsterShape.control,
+                                        border = BorderStroke(1.dp, if (isErr) Danger.copy(alpha = 0.28f) else Sage.copy(alpha = 0.28f)),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                imageVector = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = if (isErr) Danger else Sage,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            Text(
+                                                state.saveMessage.orEmpty(),
+                                                color = if (isErr) OnDangerSoft else Sage,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Medium
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -249,17 +299,18 @@ fun VideoToGifSheet(
                     }
                 }
 
-                state.error?.takeIf { state.phase != VideoToGifState.Phase.Failed }?.let {
+                state.error?.takeIf { state.phase != VideoToGifState.Phase.Failed && state.saveMessage == null }?.let {
                     Text(it, color = Danger, style = MaterialTheme.typography.bodySmall)
                 }
             }
         },
         actions = {
+            val animatedClose = rememberAdDialogDismissAction(closeNow)
             when (state.phase) {
                 VideoToGifState.Phase.Idle -> {
                     AsterPillButton(
                         text = "取消",
-                        onClick = closeNow,
+                        onClick = animatedClose,
                         modifier = Modifier.weight(1f).height(48.dp)
                     )
                     AsterPillButton(
@@ -285,7 +336,7 @@ fun VideoToGifSheet(
                         text = when {
                             state.savingToGallery -> "保存中…"
                             state.result?.galleryUri.isNullOrBlank() -> "保存到相册"
-                            else -> "已保存"
+                            else -> "已保存 ✓"
                         },
                         enabled = !state.savingToGallery && state.result?.galleryUri.isNullOrBlank(),
                         onClick = {
@@ -294,10 +345,9 @@ fun VideoToGifSheet(
                                 when (val result = vm.saveToGallery()) {
                                     is MediaGallerySaveResult.Saved -> {
                                         onRecordUpdated(record.copy(galleryUri = result.uri))
-                                        onNotice("GIF 已保存到相册")
                                     }
                                     MediaGallerySaveResult.PermissionRequired -> onRequestLegacyGalleryPermission(record)
-                                    is MediaGallerySaveResult.Failed -> onNotice(result.reason)
+                                    is MediaGallerySaveResult.Failed -> Unit
                                 }
                             }
                         },
@@ -306,7 +356,11 @@ fun VideoToGifSheet(
                     AsterPillButton(
                         text = "分享",
                         primary = true,
-                        onClick = { state.result?.let { record -> closeNow(); onShare(record) } },
+                        onClick = {
+                            val record = state.result ?: return@AsterPillButton
+                            closeNow()
+                            onShare(record)
+                        },
                         modifier = Modifier.weight(1f).height(48.dp)
                     )
                 }
@@ -314,7 +368,7 @@ fun VideoToGifSheet(
                 VideoToGifState.Phase.Failed -> {
                     AsterPillButton(
                         text = "关闭",
-                        onClick = closeNow,
+                        onClick = animatedClose,
                         modifier = Modifier.weight(1f).height(48.dp)
                     )
                     AsterPillButton(
@@ -341,6 +395,102 @@ fun VideoToGifSheet(
                 vm.cancel()
             },
             onDismiss = { confirmCancelConverting = false }
+        )
+    }
+}
+
+/**
+ * Renders animated GIFs using Android API 28+ native ImageDecoder + AnimatedImageDrawable,
+ * falling back to Coil's first-frame decode on API 26-27 without adding extra dependencies.
+ */
+@Composable
+internal fun AnimatedGifView(
+    file: File,
+    contentDescription: String,
+    modifier: Modifier = Modifier,
+    scaleType: ImageView.ScaleType = ImageView.ScaleType.FIT_CENTER,
+    maxDimensionPx: Int = 720,
+    animate: Boolean = true
+) {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        var lifecycleStarted by remember(lifecycleOwner) {
+            mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+        }
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_START -> lifecycleStarted = true
+                    Lifecycle.Event.ON_STOP -> lifecycleStarted = false
+                    else -> Unit
+                }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
+        val drawable by produceState<Drawable?>(
+            initialValue = null,
+            key1 = file.absolutePath,
+            key2 = file.lastModified(),
+            key3 = maxDimensionPx
+        ) {
+            value = withContext(Dispatchers.IO) {
+                if (!file.isFile || file.length() <= 0L) return@withContext null
+                runCatching {
+                    val source = ImageDecoder.createSource(file)
+                    ImageDecoder.decodeDrawable(source) { decoder, info, _ ->
+                        val maxSide = maxOf(info.size.width, info.size.height)
+                        if (maxDimensionPx > 0 && maxSide > maxDimensionPx) {
+                            val sample = (maxSide.toFloat() / maxDimensionPx.toFloat()).toInt().coerceAtLeast(1)
+                            decoder.setTargetSampleSize(sample)
+                        }
+                    }
+                }.getOrNull()
+            }
+        }
+        DisposableEffect(drawable, animate, lifecycleStarted) {
+            val animated = drawable as? AnimatedImageDrawable
+            if (animate && lifecycleStarted) animated?.start() else animated?.stop()
+            onDispose { animated?.stop() }
+        }
+        if (drawable != null) {
+            AndroidView(
+                factory = { ctx ->
+                    ImageView(ctx).apply {
+                        this.scaleType = scaleType
+                        this.contentDescription = contentDescription
+                        adjustViewBounds = true
+                        setImageDrawable(drawable)
+                    }
+                },
+                update = { view ->
+                    view.scaleType = scaleType
+                    view.contentDescription = contentDescription
+                    if (view.drawable !== drawable) view.setImageDrawable(drawable)
+                    val animated = drawable as? AnimatedImageDrawable
+                    if (animate && lifecycleStarted) {
+                        if (animated?.isRunning == false) animated.start()
+                    } else {
+                        animated?.stop()
+                    }
+                },
+                onRelease = { view ->
+                    (view.drawable as? AnimatedImageDrawable)?.stop()
+                    view.setImageDrawable(null)
+                },
+                modifier = modifier
+            )
+        } else {
+            Box(modifier.background(SurfaceInset), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.Gif, contentDescription = contentDescription, tint = AccentInk, modifier = Modifier.size(28.dp))
+            }
+        }
+    } else {
+        AsyncImage(
+            model = file,
+            contentDescription = contentDescription,
+            contentScale = if (scaleType == ImageView.ScaleType.CENTER_CROP) ContentScale.Crop else ContentScale.Fit,
+            modifier = modifier
         )
     }
 }

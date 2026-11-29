@@ -2,12 +2,13 @@ package com.adong.adchat.ui.media
 
 import android.annotation.SuppressLint
 import android.content.Context
-import android.graphics.Color
+import android.content.res.Configuration
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -21,12 +22,14 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.viewinterop.AndroidView
 import com.adong.adchat.media.DouyinMediaSourceSelector
 import com.adong.adchat.media.DouyinResolveRequest
 import com.adong.adchat.media.DouyinUrlParser
 import com.adong.adchat.media.MediaVariant
 import com.adong.adchat.media.ResolvedMedia
+import com.adong.adchat.ui.theme.Canvas
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -40,6 +43,7 @@ fun DouyinResolverWebView(
     onResolved: (ResolvedMedia) -> Unit,
     onFailure: (String) -> Unit
 ) {
+    val backgroundColorArgb = Canvas.toArgb()
     val progressCallback = rememberUpdatedState(onProgress)
     val verificationCallback = rememberUpdatedState(onVerificationRequired)
     val resolvedCallback = rememberUpdatedState(onResolved)
@@ -57,14 +61,22 @@ fun DouyinResolverWebView(
     key(request.token) {
         AndroidView(
             modifier = modifier,
-            factory = { context -> session.createWebView(context) },
-            update = { session.ensureStarted(it) }
+            factory = { context -> session.createWebView(context, backgroundColorArgb) },
+            update = { view ->
+                view.setBackgroundColor(backgroundColorArgb)
+                session.ensureStarted(view)
+            }
         )
     }
 
     DisposableEffect(session) {
         onDispose { session.destroy() }
     }
+}
+
+private fun defaultResolverWebViewBg(context: Context): Int {
+    val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+    return if (night) 0xFF171715.toInt() else 0xFFF5F3EF.toInt()
 }
 
 internal class DouyinResolverSession(
@@ -88,11 +100,26 @@ internal class DouyinResolverSession(
     private var lastSniffedUrl = ""
 
     @SuppressLint("SetJavaScriptEnabled")
-    fun createWebView(context: Context): WebView {
+    fun createWebView(
+        context: Context,
+        backgroundColorArgb: Int = defaultResolverWebViewBg(context)
+    ): WebView {
         val cookieManager = CookieManager.getInstance().apply { setAcceptCookie(true) }
-        return WebView(context).apply {
+        return object : WebView(context) {
+            override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+                when (ev?.actionMasked) {
+                    MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        parent?.requestDisallowInterceptTouchEvent(false)
+                    }
+                }
+                return super.dispatchTouchEvent(ev)
+            }
+        }.apply {
             webView = this
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(backgroundColorArgb)
             overScrollMode = WebView.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = true
             isHorizontalScrollBarEnabled = false

@@ -26,9 +26,30 @@ import com.adong.adchat.data.ModelCatalogCopy
 import com.adong.adchat.ui.ConnectionPhase
 import com.adong.adchat.ui.MainViewModel
 import com.adong.adchat.ui.theme.*
+import java.util.Locale
 import kotlinx.coroutines.launch
 
 enum class RouteKind { Chat, Image, Analysis }
+
+private val IMAGE_LIKE_MODEL_KEYWORDS = listOf(
+    "image",
+    "dall",
+    "flux",
+    "stable-diffusion",
+    "sdxl",
+    "ideogram",
+    "recraft",
+    "nai",
+    "novelai",
+    "diffusion"
+)
+
+/** Shared Chat/Draw model classification predicate used by QuickModelSwitcher and SettingsScreen. */
+fun isImageLikeModel(id: String): Boolean {
+    val normalized = id.trim().lowercase(Locale.ROOT)
+    if (normalized.isEmpty()) return false
+    return IMAGE_LIKE_MODEL_KEYWORDS.any(normalized::contains)
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,8 +96,8 @@ fun QuickModelSwitcher(
     }
     val allModels = remember(cached, kind, configuredModel) {
         val filteredByKind = when (kind) {
-            RouteKind.Chat -> cached.filterNot { it.id.isImageLike() }.ifEmpty { cached }
-            RouteKind.Image -> cached.filter { it.id.isImageLike() }.ifEmpty { cached }
+            RouteKind.Chat -> cached.filterNot { isImageLikeModel(it.id) }.ifEmpty { cached }
+            RouteKind.Image -> cached.filter { isImageLikeModel(it.id) }.ifEmpty { cached }
             RouteKind.Analysis -> cached
         }
         buildList {
@@ -93,14 +114,24 @@ fun QuickModelSwitcher(
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    var dismissing by remember { mutableStateOf(false) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
     fun dismissAnimated(after: () -> Unit = {}) {
-        scope.launch { sheetState.hide() }.invokeOnCompletion {
-            onDismiss()
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            runCatching { sheetState.hide() }
+            latestOnDismiss()
             after()
         }
     }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!dismissing) {
+                dismissing = true
+                latestOnDismiss()
+            }
+        },
         sheetState = sheetState,
         containerColor = Canvas,
         shape = AsterShape.sheet,
@@ -261,16 +292,17 @@ fun QuickModelSwitcher(
                         )
                         Column(Modifier.animateItem()) {
                             Surface(
-                                enabled = modelSelectionEnabled,
+                                enabled = modelSelectionEnabled && !dismissing,
                                 interactionSource = modelInteraction,
                                 onClick = rememberAsterClick({
+                                    if (dismissing) return@rememberAsterClick
                                     when (kind) {
                                         RouteKind.Chat -> (onSelectChatModel ?: vm::selectChatModel)(selectedProfile.id, model.id)
                                         RouteKind.Image -> vm.selectImageModel(selectedProfile.id, model.id)
                                         RouteKind.Analysis -> vm.selectMangaAnalysisModel(selectedProfile.id, model.id)
                                     }
                                     dismissAnimated()
-                                }, modelSelectionEnabled),
+                                }, modelSelectionEnabled && !dismissing),
                                 color = rowFill,
                                 contentColor = Ink,
                                 border = if (selected) BorderStroke(0.8.dp, Hairline) else null,
@@ -372,9 +404,4 @@ fun QuickModelSwitcher(
             Spacer(Modifier.height(16.dp))
         }
     }
-}
-
-private fun String.isImageLike(): Boolean {
-    val id = lowercase()
-    return listOf("image", "dall", "flux", "stable-diffusion", "sdxl", "ideogram", "recraft").any(id::contains)
 }

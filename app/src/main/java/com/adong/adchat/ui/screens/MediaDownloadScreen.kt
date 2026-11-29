@@ -1,11 +1,11 @@
 package com.adong.adchat.ui.screens
 
 import android.Manifest
-import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.os.Build
 import android.util.LruCache
+import android.widget.ImageView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,9 +21,11 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -63,6 +65,7 @@ import com.adong.adchat.media.*
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.media.*
 import com.adong.adchat.ui.theme.*
+import java.io.File
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -73,12 +76,21 @@ import kotlinx.coroutines.withContext
 
 @Composable
 fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
-    val state by vm.state
+    val context = LocalContext.current
+    val phase by remember(vm) { derivedStateOf { vm.state.value.phase } }
+    val downloads by remember(vm) { derivedStateOf { vm.state.value.downloads } }
+    val biliSession by remember(vm) { derivedStateOf { vm.state.value.biliSession } }
+    val notice by remember(vm) { derivedStateOf { vm.state.value.notice } }
+    val galleryPermissionRecordId by remember(vm) { derivedStateOf { vm.state.value.galleryPermissionRecordId } }
+
     val snackbarHostState = remember { SnackbarHostState() }
     var deleteCandidate by remember { mutableStateOf<MediaDownloadRecord?>(null) }
+    var selectionMode by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
+    var confirmBatchDelete by remember { mutableStateOf(false) }
     var biliAuthDialogVisible by remember { mutableStateOf(false) }
     val gifVm: VideoToGifViewModel = viewModel()
-    var gifSource by remember { mutableStateOf<MediaDownloadRecord?>(null) }
+    val gifSheetVisible by gifVm.hasActiveSource.collectAsState()
     var pendingGifGalleryRecord by remember { mutableStateOf<MediaDownloadRecord?>(null) }
     val gifScope = rememberCoroutineScope()
     val galleryPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -89,6 +101,7 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
         pendingGifGalleryRecord = null
         if (record == null) return@rememberLauncherForActivityResult
         if (!granted) {
+            gifVm.reportSaveFeedback("GIF 已生成，未获得相册权限", isError = true)
             vm.showNotice("GIF 已生成，未获得相册权限")
             return@rememberLauncherForActivityResult
         }
@@ -96,22 +109,36 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
             when (val result = gifVm.saveToGallery(record)) {
                 is MediaGallerySaveResult.Saved -> {
                     vm.updateDownloadRecord(record.copy(galleryUri = result.uri))
-                    vm.showNotice("GIF 已保存到相册")
                 }
-                MediaGallerySaveResult.PermissionRequired -> vm.showNotice("GIF 已生成，未获得相册权限")
-                is MediaGallerySaveResult.Failed -> vm.showNotice(result.reason)
+                MediaGallerySaveResult.PermissionRequired -> {
+                    gifVm.reportSaveFeedback("GIF 已生成，未获得相册权限", isError = true)
+                }
+                is MediaGallerySaveResult.Failed -> Unit
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        vm.refreshHistory()
+        vm.ensureLoaded()
     }
-    LaunchedEffect(state.notice) {
-        state.notice?.let { snackbarHostState.showSnackbar(it); vm.consumeNotice() }
+    LaunchedEffect(downloads) {
+        if (downloads.isEmpty()) {
+            selectionMode = false
+            selectedIds = emptySet()
+        } else if (selectedIds.isNotEmpty()) {
+            val validIds = downloads.mapTo(hashSetOf()) { it.id }
+            selectedIds = selectedIds.intersect(validIds)
+        }
     }
-    LaunchedEffect(state.galleryPermissionRecordId) {
-        if (state.galleryPermissionRecordId != null) {
+    LaunchedEffect(notice) {
+        notice?.let {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(it)
+            vm.consumeNotice()
+        }
+    }
+    LaunchedEffect(galleryPermissionRecordId) {
+        if (galleryPermissionRecordId != null) {
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
                 galleryPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             } else {
@@ -119,7 +146,11 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
             }
         }
     }
-    BackHandler(enabled = state.phase == MediaWorkspacePhase.Verification) { vm.cancelResolve() }
+    BackHandler(enabled = selectionMode) {
+        selectionMode = false
+        selectedIds = emptySet()
+    }
+    BackHandler(enabled = !selectionMode && phase == MediaWorkspacePhase.Verification) { vm.cancelResolve() }
 
     val motionEnabled = LocalAsterMotionEnabled.current
 
@@ -133,87 +164,68 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
             ) {
                 item(key = "header") { MediaHeader() }
                 item(key = "input-card") {
-                    LinkInputCard(
-                        value = state.input,
-                        detectedPlatform = state.detectedPlatform,
-                        biliSession = state.biliSession,
-                        busy = state.phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading),
-                        onValueChange = vm::updateInput,
-                        onOpenBiliAuth = { biliAuthDialogVisible = true },
-                        onResolve = vm::resolve
+                    LinkInputSection(
+                        vm = vm,
+                        biliSession = biliSession,
+                        busy = phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading),
+                        onOpenBiliAuth = { biliAuthDialogVisible = true }
                     )
                 }
                 item(key = "workspace") {
-                    AnimatedContent(
-                        targetState = state.phase,
-                        // Progress/verification updates belong to the existing card. Retain its
-                        // WebView/card state instead of crossfading two copies of the workspace.
-                        contentKey = { phase -> when (phase) {
-                            MediaWorkspacePhase.Verification -> MediaWorkspacePhase.Resolving
-                            MediaWorkspacePhase.Downloading -> MediaWorkspacePhase.Ready
-                            else -> phase
-                        } },
-                        transitionSpec = {
-                            if (motionEnabled) {
-                                ((fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.spatial()) { it / 20 }) togetherWith
-                                    (fadeOut(AsterSpring.editorial()) + slideOutVertically(AsterSpring.spatial()) { -it / 24 }))
-                                    .using(null)
-                            } else {
-                                (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
-                            }
-                        },
-                        label = "media-workspace"
-                    ) { phase ->
-                        when (phase) {
-                            MediaWorkspacePhase.Idle -> CompactCapabilities()
-                            MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification -> {
-                                state.resolveRequest?.let { request ->
-                                    DouyinResolverCard(
-                                        request, phase == MediaWorkspacePhase.Verification, state.resolverMessage,
-                                        { vm.onResolverProgress(it, request.token) },
-                                        { vm.onVerificationRequired(it, request.token) },
-                                        { vm.onResolved(it, request.token) },
-                                        { vm.onResolveFailed(it, request.token) }, vm::cancelResolve
-                                    )
-                                } ?: RemoteResolverCard(state.detectedPlatform, state.resolverMessage, vm::cancelResolve)
-                            }
-                            MediaWorkspacePhase.Ready, MediaWorkspacePhase.Downloading -> state.resolvedMedia?.let { media ->
-                                val record = state.downloads.firstOrNull {
-                                    it.videoId == media.videoId && it.platform == media.platform &&
-                                        (it.qualityLabel == media.qualityLabel || media.availableVariants.size <= 1)
-                                }
-                                ResolvedMediaCard(
-                                    media,
-                                    phase == MediaWorkspacePhase.Downloading,
-                                    state.savingToGallery,
-                                    state.downloadProgress,
-                                    record,
-                                    state.biliSession,
-                                    vm::selectVariant,
-                                    { biliAuthDialogVisible = true },
-                                    vm::startDownload,
-                                    vm::openDownload,
-                                    vm::cancelDownload
-                                )
-                            }
-                            MediaWorkspacePhase.Error -> ErrorCard(state.errorMessage, state.input.isNotBlank(), vm::resolve)
-                        }
-                    }
+                    MediaWorkspaceSection(
+                        vm = vm,
+                        phase = phase,
+                        downloads = downloads,
+                        biliSession = biliSession,
+                        motionEnabled = motionEnabled,
+                        onOpenBiliAuth = { biliAuthDialogVisible = true }
+                    )
                 }
-                item(key = "history-header") { DownloadSectionHeader(state.downloads.size) }
-                if (state.downloads.isEmpty()) item(key = "history-empty") { EmptyDownloadHistory() }
-                else items(state.downloads, key = MediaDownloadRecord::id) { record ->
+                item(key = "history-header") {
+                    DownloadSectionHeader(
+                        count = downloads.size,
+                        selectionMode = selectionMode,
+                        selectedCount = selectedIds.size,
+                        onToggleSelectionMode = {
+                            selectionMode = !selectionMode
+                            if (!selectionMode) selectedIds = emptySet()
+                        },
+                        onToggleSelectAll = {
+                            selectedIds = if (selectedIds.size == downloads.size) emptySet()
+                            else downloads.mapTo(hashSetOf()) { it.id }
+                        },
+                        onRequestBatchDelete = {
+                            if (selectedIds.isNotEmpty()) confirmBatchDelete = true
+                        }
+                    )
+                }
+                if (downloads.isEmpty()) item(key = "history-empty") { EmptyDownloadHistory() }
+                else items(downloads, key = MediaDownloadRecord::id) { record ->
+                    val isSelected = record.id in selectedIds
                     DownloadHistoryItem(
                         record = record,
+                        selectionMode = selectionMode,
+                        selected = isSelected,
                         modifier = Modifier.animateItem(),
                         onOpen = { vm.openDownload(record) },
                         onShare = { vm.shareDownload(record) },
+                        onCopyLink = record.sourceUrl.takeIf(String::isNotBlank)?.let { url ->
+                            {
+                                val copied = safeCopyText(context, "原链接", url)
+                                vm.showNotice(if (copied) "原链接已复制" else "无法访问剪贴板")
+                            }
+                        },
+                        onResaveToGallery = { vm.saveRecordToGallery(record) },
                         onDelete = { deleteCandidate = record },
                         onConvertToGif = if (record.isGifFile()) null else {
-                            {
-                                gifSource = record
-                                gifVm.start(record)
-                            }
+                            { gifVm.start(record) }
+                        },
+                        onToggleSelect = {
+                            selectedIds = if (isSelected) selectedIds - record.id else selectedIds + record.id
+                        },
+                        onEnterSelection = {
+                            selectionMode = true
+                            selectedIds = selectedIds + record.id
                         }
                     )
                 }
@@ -222,9 +234,10 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
         SnackbarHost(
             hostState = snackbarHostState,
             modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 16.dp, vertical = 14.dp)
         ) { data ->
             AsterPaperSnackbar(
                 message = data.visuals.message,
@@ -246,31 +259,146 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
         )
     }
 
+    if (confirmBatchDelete && selectedIds.isNotEmpty()) {
+        val count = selectedIds.size
+        AdConfirmDialog(
+            title = "删除选中的 $count 个文件？",
+            message = "应用内保存的文件会被删除，已写入系统相册的副本不受影响。",
+            confirmLabel = "删除 ($count)",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.DeleteOutline,
+            destructive = true,
+            onConfirm = {
+                val idsToRemove = selectedIds
+                confirmBatchDelete = false
+                selectionMode = false
+                selectedIds = emptySet()
+                vm.removeDownloads(idsToRemove, deleteFiles = true)
+            },
+            onDismiss = { confirmBatchDelete = false }
+        )
+    }
+
     if (biliAuthDialogVisible) {
         BilibiliAuthDialog(
-            currentSession = state.biliSession,
+            currentSession = biliSession,
             onAuthorized = vm::onBilibiliAuthorized,
             onLogout = vm::logoutBilibili,
             onDismiss = { biliAuthDialogVisible = false }
         )
     }
 
-    if (gifSource != null) {
+    if (gifSheetVisible) {
         VideoToGifSheet(
             vm = gifVm,
             onCreated = vm::addDownloadRecord,
             onRecordUpdated = vm::updateDownloadRecord,
-            onShare = { record -> gifVm.dismiss(); vm.shareDownload(record) },
+            onShare = { record -> vm.shareDownload(record) },
             onRequestLegacyGalleryPermission = { record ->
                 pendingGifGalleryRecord = record
                 gifGalleryPermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
             },
             onNotice = vm::showNotice,
             onDismiss = {
-                gifSource = null
                 pendingGifGalleryRecord = null
             }
         )
+    }
+}
+
+@Composable
+private fun LinkInputSection(
+    vm: MediaDownloadViewModel,
+    biliSession: BilibiliTvSession?,
+    busy: Boolean,
+    onOpenBiliAuth: () -> Unit
+) {
+    val input by remember(vm) { derivedStateOf { vm.state.value.input } }
+    val detectedPlatform by remember(vm) { derivedStateOf { vm.state.value.detectedPlatform } }
+    LinkInputCard(
+        value = input,
+        detectedPlatform = detectedPlatform,
+        biliSession = biliSession,
+        busy = busy,
+        onValueChange = vm::updateInput,
+        onEmptyClipboard = { vm.showNotice("剪贴板为空") },
+        onOpenBiliAuth = onOpenBiliAuth,
+        onResolve = vm::resolve
+    )
+}
+
+@Composable
+private fun MediaWorkspaceSection(
+    vm: MediaDownloadViewModel,
+    phase: MediaWorkspacePhase,
+    downloads: List<MediaDownloadRecord>,
+    biliSession: BilibiliTvSession?,
+    motionEnabled: Boolean,
+    onOpenBiliAuth: () -> Unit
+) {
+    val resolveRequest by remember(vm) { derivedStateOf { vm.state.value.resolveRequest } }
+    val resolverMessage by remember(vm) { derivedStateOf { vm.state.value.resolverMessage } }
+    val detectedPlatform by remember(vm) { derivedStateOf { vm.state.value.detectedPlatform } }
+    val resolvedMedia by remember(vm) { derivedStateOf { vm.state.value.resolvedMedia } }
+    val errorMessage by remember(vm) { derivedStateOf { vm.state.value.errorMessage } }
+    val hasInput by remember(vm) { derivedStateOf { vm.state.value.input.isNotBlank() } }
+
+    AnimatedContent(
+        targetState = phase,
+        // Progress/verification updates belong to the existing card. Retain its
+        // WebView/card state instead of crossfading two copies of the workspace.
+        contentKey = { current -> when (current) {
+            MediaWorkspacePhase.Verification -> MediaWorkspacePhase.Resolving
+            MediaWorkspacePhase.Downloading -> MediaWorkspacePhase.Ready
+            else -> current
+        } },
+        transitionSpec = {
+            if (motionEnabled) {
+                ((fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.spatial()) { it / 20 }) togetherWith
+                    (fadeOut(AsterSpring.editorial()) + slideOutVertically(AsterSpring.spatial()) { -it / 24 }))
+                    .using(null)
+            } else {
+                (fadeIn(snap()) togetherWith fadeOut(snap())).using(null)
+            }
+        },
+        label = "media-workspace"
+    ) { currentPhase ->
+        when (currentPhase) {
+            MediaWorkspacePhase.Idle -> CompactCapabilities()
+            MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification -> {
+                resolveRequest?.let { request ->
+                    DouyinResolverCard(
+                        request, currentPhase == MediaWorkspacePhase.Verification, resolverMessage,
+                        { vm.onResolverProgress(it, request.token) },
+                        { vm.onVerificationRequired(it, request.token) },
+                        { vm.onResolved(it, request.token) },
+                        { vm.onResolveFailed(it, request.token) }, vm::cancelResolve
+                    )
+                } ?: RemoteResolverCard(detectedPlatform, resolverMessage, vm::cancelResolve)
+            }
+            MediaWorkspacePhase.Ready, MediaWorkspacePhase.Downloading -> resolvedMedia?.let { media ->
+                val record = remember(downloads, media.videoId, media.platform, media.qualityLabel, media.availableVariants.size) {
+                    downloads.firstOrNull {
+                        it.videoId == media.videoId && it.platform == media.platform &&
+                            (it.qualityLabel == media.qualityLabel || media.availableVariants.size <= 1)
+                    }
+                }
+                ResolvedMediaCard(
+                    vm = vm,
+                    media = media,
+                    downloading = currentPhase == MediaWorkspacePhase.Downloading,
+                    downloadedRecord = record,
+                    biliSession = biliSession,
+                    onVariantSelected = vm::selectVariant,
+                    onOpenBiliAuth = onOpenBiliAuth,
+                    onReResolve = vm::resolve,
+                    onDownload = vm::startDownload,
+                    onOpenDownloaded = vm::openDownload,
+                    onCancel = vm::cancelDownload
+                )
+            }
+            MediaWorkspacePhase.Error -> ErrorCard(errorMessage, hasInput, vm::resolve)
+        }
     }
 }
 
@@ -290,6 +418,7 @@ private fun LinkInputCard(
     biliSession: BilibiliTvSession?,
     busy: Boolean,
     onValueChange: (String) -> Unit,
+    onEmptyClipboard: () -> Unit,
     onOpenBiliAuth: () -> Unit,
     onResolve: () -> Unit
 ) {
@@ -310,9 +439,8 @@ private fun LinkInputCard(
                     compact = true,
                     enabled = !busy,
                     onClick = {
-                        val clipboard = context.getSystemService(ClipboardManager::class.java)
-                        val clip = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                        clip?.takeIf(String::isNotBlank)?.let(onValueChange)
+                        val clip = safePasteText(context)
+                        if (clip != null) onValueChange(clip) else onEmptyClipboard()
                     }
                 )
             }
@@ -502,14 +630,14 @@ private fun DouyinResolverCard(
 
 @Composable
 private fun ResolvedMediaCard(
+    vm: MediaDownloadViewModel,
     media: ResolvedMedia,
     downloading: Boolean,
-    savingToGallery: Boolean,
-    progress: MediaDownloadProgress,
     downloadedRecord: MediaDownloadRecord?,
     biliSession: BilibiliTvSession?,
     onVariantSelected: (String) -> Unit,
     onOpenBiliAuth: () -> Unit,
+    onReResolve: () -> Unit,
     onDownload: () -> Unit,
     onOpenDownloaded: (MediaDownloadRecord) -> Unit,
     onCancel: () -> Unit
@@ -536,7 +664,15 @@ private fun ResolvedMediaCard(
                 label = "preview"
             ) { showingPreview ->
                 if (showingPreview) {
-                    MediaPreviewPlayer(media, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) { previewVisible = false }
+                    MediaPreviewPlayer(
+                        media = media,
+                        modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f),
+                        onReResolve = {
+                            previewVisible = false
+                            onReResolve()
+                        },
+                        onClose = { previewVisible = false }
+                    )
                 } else {
                     Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
                         val thumbInteraction = remember(media.mediaUrl) { MutableInteractionSource() }
@@ -651,7 +787,7 @@ private fun ResolvedMediaCard(
             }
 
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                if (downloading) DownloadProgressBlock(progress, savingToGallery, onCancel)
+                if (downloading) DownloadProgressSection(vm, onCancel)
                 else Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     AsterPillButton(
                         text = "预览",
@@ -670,6 +806,13 @@ private fun ResolvedMediaCard(
             }
         }
     }
+}
+
+@Composable
+private fun DownloadProgressSection(vm: MediaDownloadViewModel, onCancel: () -> Unit) {
+    val progress by remember(vm) { derivedStateOf { vm.state.value.downloadProgress } }
+    val savingToGallery by remember(vm) { derivedStateOf { vm.state.value.savingToGallery } }
+    DownloadProgressBlock(progress, savingToGallery, onCancel)
 }
 
 @Composable
@@ -695,7 +838,9 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
                     }, color = MutedInk, style = MaterialTheme.typography.labelMedium
                 )
             }
-            AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = Danger)
+            if (!savingToGallery) {
+                AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = Danger)
+            }
         }
         Spacer(Modifier.height(9.dp))
         AsterProgressBar(
@@ -718,8 +863,58 @@ private fun ErrorCard(message: String, canRetry: Boolean, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun DownloadSectionHeader(count: Int) {
-    AsterSectionHeading("已保存", if (count == 0) null else "$count 个文件", Modifier.padding(top = 8.dp))
+private fun DownloadSectionHeader(
+    count: Int,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    onToggleSelectionMode: () -> Unit,
+    onToggleSelectAll: () -> Unit,
+    onRequestBatchDelete: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("已保存", style = MaterialTheme.typography.titleLarge, color = Ink)
+                if (count > 0) {
+                    Text(
+                        if (selectionMode) "已选 $selectedCount / $count" else "$count 个文件",
+                        color = MutedInk,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+            if (count > 0) {
+                if (selectionMode) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        AsterPillButton(
+                            text = if (selectedCount == count) "取消全选" else "全选",
+                            compact = true,
+                            onClick = onToggleSelectAll
+                        )
+                        AsterPillButton(
+                            text = if (selectedCount > 0) "删除 ($selectedCount)" else "删除",
+                            destructive = true,
+                            compact = true,
+                            enabled = selectedCount > 0,
+                            onClick = onRequestBatchDelete
+                        )
+                        AsterPillButton(
+                            text = "完成",
+                            compact = true,
+                            onClick = onToggleSelectionMode
+                        )
+                    }
+                } else {
+                    AsterPillButton(
+                        text = "批量管理",
+                        icon = Icons.Rounded.Checklist,
+                        compact = true,
+                        onClick = onToggleSelectionMode
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -727,32 +922,75 @@ private fun EmptyDownloadHistory() {
     AsterEmptyState(Icons.Rounded.VideoLibrary, "喜欢的片刻，慢慢收集", "保存的视频和 GIF 会出现在这里，随时查看或分享")
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DownloadHistoryItem(
     record: MediaDownloadRecord,
+    selectionMode: Boolean,
+    selected: Boolean,
     modifier: Modifier = Modifier,
     onOpen: () -> Unit,
     onShare: () -> Unit,
+    onCopyLink: (() -> Unit)?,
+    onResaveToGallery: () -> Unit,
     onDelete: () -> Unit,
-    onConvertToGif: (() -> Unit)?
+    onConvertToGif: (() -> Unit)?,
+    onToggleSelect: () -> Unit,
+    onEnterSelection: () -> Unit
 ) {
     val isGif = record.isGifFile()
     var showActions by remember(record.id) { mutableStateOf(false) }
     val itemInteraction = remember(record.id) { MutableInteractionSource() }
+    val gifFile = remember(record.filePath, isGif) {
+        if (isGif) File(record.filePath).takeIf { it.isFile && it.length() > 0L } else null
+    }
     Surface(
-        onClick = rememberAsterClick(onOpen),
-        interactionSource = itemInteraction,
-        color = Surface,
+        color = if (selectionMode && selected) AccentSoft else Surface,
         shape = AsterShape.content,
-        border = BorderStroke(1.dp, Hairline),
+        border = BorderStroke(1.dp, if (selectionMode && selected) Accent.copy(alpha = 0.45f) else Hairline),
         modifier = modifier
             .fillMaxWidth()
+            .clip(AsterShape.content)
             .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = itemInteraction)
+            .combinedClickable(
+                interactionSource = itemInteraction,
+                indication = null,
+                onClick = rememberAsterClick({ if (selectionMode) onToggleSelect() else onOpen() }),
+                onLongClick = { if (!selectionMode) onEnterSelection() else onToggleSelect() }
+            )
     ) {
         Row(Modifier.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (selectionMode) {
+                AsterCheckCircle(selected = selected, size = 22.dp)
+                Spacer(Modifier.width(9.dp))
+            }
             Box(Modifier.size(76.dp, 48.dp).clip(RoundedCornerShape(11.dp)).background(SurfaceInset), contentAlignment = Alignment.Center) {
                 if (isGif) {
-                    Icon(Icons.Rounded.Gif, contentDescription = "GIF", tint = AccentInk, modifier = Modifier.size(28.dp))
+                    if (gifFile != null) {
+                        AnimatedGifView(
+                            file = gifFile,
+                            contentDescription = "GIF 缩略图",
+                            scaleType = ImageView.ScaleType.CENTER_CROP,
+                            maxDimensionPx = 240,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(Icons.Rounded.Gif, contentDescription = "GIF", tint = AccentInk, modifier = Modifier.size(28.dp))
+                    }
+                    Surface(
+                        color = Night.copy(alpha = 0.72f),
+                        contentColor = Color.White,
+                        shape = RoundedCornerShape(6.dp),
+                        modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp)
+                    ) {
+                        Text(
+                            "GIF",
+                            Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
                 } else {
                     MediaThumbnail(
                         url = if (record.platform == MediaPlatform.Bilibili) BilibiliMediaPolicy.normalizeThumbnail(record.thumbnailUrl) else record.thumbnailUrl,
@@ -777,7 +1015,9 @@ private fun DownloadHistoryItem(
                     }, color = MutedInk, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            AsterIconButton(Icons.Rounded.MoreHoriz, if (isGif) "GIF 操作" else "视频操作", { showActions = true })
+            if (!selectionMode) {
+                AsterIconButton(Icons.Rounded.MoreHoriz, if (isGif) "GIF 操作" else "视频操作", { showActions = true })
+            }
         }
     }
     if (showActions) {
@@ -786,6 +1026,8 @@ private fun DownloadHistoryItem(
             actions = buildList {
                 add(AdActionOption("open", if (isGif) "查看 GIF" else "播放视频", icon = if (isGif) Icons.Rounded.Gif else Icons.Rounded.PlayArrow))
                 add(AdActionOption("share", "分享", icon = Icons.Rounded.Share))
+                add(AdActionOption("resave", "重新保存到相册", icon = Icons.Rounded.Download))
+                if (onCopyLink != null) add(AdActionOption("copy_link", "复制原链接", icon = Icons.Rounded.ContentCopy))
                 if (onConvertToGif != null) add(AdActionOption("gif", "转为 GIF", icon = Icons.Rounded.Gif))
                 add(AdActionOption("delete", "删除", icon = Icons.Rounded.DeleteOutline, destructive = true))
             },
@@ -794,6 +1036,8 @@ private fun DownloadHistoryItem(
                 when (it.id) {
                     "open" -> onOpen()
                     "share" -> onShare()
+                    "resave" -> onResaveToGallery()
+                    "copy_link" -> onCopyLink?.invoke()
                     "gif" -> onConvertToGif?.invoke()
                     "delete" -> onDelete()
                 }
@@ -881,9 +1125,10 @@ private fun MediaThumbnail(
             }
         )
     }
-    if ((request == null || failed) && frameBitmap != null) {
+    val imageBitmap = remember(frameBitmap) { frameBitmap?.asImageBitmap() }
+    if ((request == null || failed) && imageBitmap != null) {
         Image(
-            bitmap = frameBitmap!!.asImageBitmap(),
+            bitmap = imageBitmap,
             contentDescription = "视频首帧",
             modifier = modifier,
             contentScale = ContentScale.Crop
@@ -954,7 +1199,10 @@ private fun platformSoftColor(platform: MediaPlatform?): Color = when (platform)
 }
 
 private const val BILIBILI_IMAGE_USER_AGENT = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 Chrome/125.0 Mobile Safari/537.36"
-private val videoFrameCache = LruCache<String, Bitmap>(24)
+private const val VIDEO_FRAME_CACHE_MAX_BYTES = 8 * 1024 * 1024
+private val videoFrameCache = object : LruCache<String, Bitmap>(VIDEO_FRAME_CACHE_MAX_BYTES) {
+    override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
+}
 private val mediaDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.CHINA)
 
 private fun formatBytes(bytes: Long): String {

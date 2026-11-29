@@ -6,19 +6,25 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,6 +42,19 @@ import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal val LocalAdDialogRequestDismiss = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+
+@Composable
+internal fun rememberAdDialogDismissAction(action: () -> Unit): () -> Unit {
+    val requestDismiss = LocalAdDialogRequestDismiss.current
+    val latestAction by rememberUpdatedState(action)
+    return remember(requestDismiss) {
+        {
+            if (requestDismiss != null) requestDismiss { latestAction() } else latestAction()
+        }
+    }
+}
+
 @Composable
 fun AdModalDialog(
     title: String,
@@ -46,25 +65,30 @@ fun AdModalDialog(
     iconTint: Color = OnAccentSoft,
     iconContainerColor: Color = AccentSoft,
     content: @Composable ColumnScope.() -> Unit,
-    actions: @Composable RowScope.() -> Unit
+    actions: @Composable RowScope.() -> Unit,
+    dismissOnClickOutside: Boolean = true,
+    interceptDismiss: (() -> Boolean)? = null
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
     val scope = rememberCoroutineScope()
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestInterceptDismiss by rememberUpdatedState(interceptDismiss)
     var visible by remember { mutableStateOf(!motionEnabled) }
     var exiting by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
 
-    fun requestDismiss() {
+    fun requestDismiss(after: () -> Unit = { latestOnDismiss() }, checkIntercept: Boolean = true) {
         if (exiting) return
+        if (checkIntercept && latestInterceptDismiss?.invoke() == true) return
         if (!motionEnabled) {
-            onDismiss()
+            after()
             return
         }
         exiting = true
         visible = false
         scope.launch {
             delay(145)
-            onDismiss()
+            after()
         }
     }
 
@@ -92,12 +116,24 @@ fun AdModalDialog(
     )
 
     Dialog(
-        onDismissRequest = ::requestDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        onDismissRequest = { requestDismiss() },
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            dismissOnClickOutside = dismissOnClickOutside
+        )
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (dismissOnClickOutside) {
+                        Modifier.clickable(
+                            indication = null,
+                            interactionSource = remember { MutableInteractionSource() },
+                            onClick = { requestDismiss() }
+                        )
+                    } else Modifier
+                )
                 .imePadding()
                 .padding(horizontal = 20.dp, vertical = 24.dp),
             contentAlignment = Alignment.Center
@@ -106,6 +142,11 @@ fun AdModalDialog(
                 modifier = modifier
                     .fillMaxWidth()
                     .widthIn(max = 460.dp)
+                    .clickable(
+                        indication = null,
+                        interactionSource = remember { MutableInteractionSource() },
+                        onClick = {}
+                    )
                     .graphicsLayer {
                         this.alpha = if (motionEnabled) alpha.coerceIn(0f, 1f) else 1f
                         this.scaleX = if (motionEnabled) scaleX else 1f
@@ -120,53 +161,77 @@ fun AdModalDialog(
                 shadowElevation = 18.dp,
                 tonalElevation = 0.dp
             ) {
-                Column(Modifier.padding(20.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (icon != null) {
-                            Box(
-                                Modifier
-                                    .size(44.dp)
-                                    .clip(AsterShape.control)
-                                    .background(iconContainerColor),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(icon, null, Modifier.size(21.dp), tint = iconTint)
-                            }
-                            Spacer(Modifier.width(12.dp))
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(title, style = MaterialTheme.typography.titleLarge)
-                            subtitle?.takeIf { it.isNotBlank() }?.let {
-                                Spacer(Modifier.height(2.dp))
-                                Text(it, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
-                            }
-                        }
-                        val closeInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = rememberAsterClick(::requestDismiss),
-                            interactionSource = closeInteraction,
-                            color = Surface,
-                            contentColor = MutedInk,
-                            shape = CircleShape,
-                            border = BorderStroke(1.dp, Hairline),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .appleSpringPressable(pressedScale = 0.92f, enableHaptics = false, interactionSource = closeInteraction)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(Icons.Rounded.Close, "\u5173\u95ed", Modifier.size(18.dp))
-                            }
-                        }
+                CompositionLocalProvider(
+                    LocalAdDialogRequestDismiss provides { after ->
+                        requestDismiss(after = after, checkIntercept = false)
                     }
-                    Spacer(Modifier.height(18.dp))
-                    content()
-                    Spacer(Modifier.height(18.dp))
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        content = actions
-                    )
+                ) {
+                    Column(Modifier.padding(20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (icon != null) {
+                                Box(
+                                    Modifier
+                                        .size(44.dp)
+                                        .clip(AsterShape.control)
+                                        .background(iconContainerColor),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(icon, null, Modifier.size(21.dp), tint = iconTint)
+                                }
+                                Spacer(Modifier.width(12.dp))
+                            }
+                            Column(Modifier.weight(1f)) {
+                                Text(title, style = MaterialTheme.typography.titleLarge)
+                                subtitle?.takeIf { it.isNotBlank() }?.let {
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(it, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                            val closeInteraction = remember { MutableInteractionSource() }
+                            Surface(
+                                onClick = rememberAsterClick({ requestDismiss() }),
+                                interactionSource = closeInteraction,
+                                color = Surface,
+                                contentColor = MutedInk,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Hairline),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .appleSpringPressable(pressedScale = 0.92f, enableHaptics = false, interactionSource = closeInteraction)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Rounded.Close, "\u5173\u95ed", Modifier.size(18.dp))
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                val delegate = this
+                                val scrollSafeScope = remember(delegate) {
+                                    object : ColumnScope by delegate {
+                                        override fun Modifier.weight(weight: Float, fill: Boolean): Modifier = this
+                                    }
+                                }
+                                scrollSafeScope.content()
+                            }
+                        }
+                        Spacer(Modifier.height(18.dp))
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            content = actions
+                        )
+                    }
                 }
             }
         }
@@ -212,8 +277,10 @@ fun AdConfirmDialog(
             }
         },
         actions = {
+            val animatedDismiss = rememberAdDialogDismissAction(onDismiss)
+            val animatedConfirm = rememberAdDialogDismissAction(onConfirm)
             Surface(
-                onClick = rememberAsterClick(onDismiss),
+                onClick = rememberAsterClick(animatedDismiss),
                 interactionSource = dismissInteraction,
                 color = Surface,
                 contentColor = Ink,
@@ -229,7 +296,7 @@ fun AdConfirmDialog(
                 }
             }
             Surface(
-                onClick = rememberAsterClick(onConfirm),
+                onClick = rememberAsterClick(animatedConfirm),
                 interactionSource = confirmInteraction,
                 color = emphasis,
                 contentColor = onEmphasis,
