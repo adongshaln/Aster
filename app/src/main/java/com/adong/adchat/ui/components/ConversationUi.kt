@@ -4,6 +4,10 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -11,10 +15,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -34,11 +40,13 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextRange
@@ -49,14 +57,22 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.adong.adchat.data.ChatImageAttachment
 import com.adong.adchat.ui.fittedImageDp
 import com.adong.adchat.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -99,13 +115,7 @@ fun ConversationComposer(
 
     LaunchedEffect(value) {
         if (value != fieldValue.text) {
-            fieldValue = TextFieldValue(
-                value,
-                TextRange(
-                    fieldValue.selection.start.coerceIn(0, value.length),
-                    fieldValue.selection.end.coerceIn(0, value.length)
-                )
-            )
+            fieldValue = TextFieldValue(value, TextRange(value.length))
         }
     }
     val edit: (TextFieldValue) -> Unit = { next ->
@@ -127,7 +137,8 @@ fun ConversationComposer(
             },
             onSend = { editorOpen = false; onSend() },
             onStop = onStop,
-            testTag = testTag
+            testTag = testTag,
+            enterToSend = enterToSend
         )
     }
 
@@ -252,7 +263,7 @@ fun ConversationComposer(
                 AnimatedVisibility(
                     visible = attachments.isNotEmpty(),
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     ConversationAttachmentPreview(attachments, attachmentLoading, onRemoveImage)
                 }
@@ -354,7 +365,7 @@ fun ConversationComposer(
                                         } else {
                                             (fadeIn(AsterSpring.editorial()) +
                                                 scaleIn(AsterSpring.jelly(), initialScale = 0.72f)) togetherWith
-                                                (fadeOut(AsterSpring.snappy()) +
+                                                (fadeOut(AsterSpring.fadeOutSpec()) +
                                                     scaleOut(AsterSpring.snappy(), targetScale = 0.72f))
                                         }
                                     },
@@ -549,14 +560,22 @@ fun ConversationReasoningPanel(
     bodyStarted: Boolean = false
 ) {
     if (reasoning.isBlank()) return
+    val context = LocalContext.current
     val motionEnabled = LocalAsterMotionEnabled.current
     val thinkingLive = streaming && !bodyStarted
-    var expanded by remember { mutableStateOf(thinkingLive) }
-    var wasLive by remember { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(thinkingLive) }
+    var wasLive by rememberSaveable { mutableStateOf(false) }
+    var copied by remember(reasoning) { mutableStateOf(false) }
 
     LaunchedEffect(thinkingLive) {
         if (wasLive && !thinkingLive) expanded = false
         wasLive = thinkingLive
+    }
+    LaunchedEffect(copied) {
+        if (copied) {
+            delay(1800)
+            copied = false
+        }
     }
 
     val chevronRotation by animateFloatAsState(
@@ -565,6 +584,7 @@ fun ConversationReasoningPanel(
         label = "ReasoningChevronJelly"
     )
     val interactionSource = remember { MutableInteractionSource() }
+    val copyInteraction = remember { MutableInteractionSource() }
     val guideColor = Hairline
 
     Column(
@@ -574,36 +594,64 @@ fun ConversationReasoningPanel(
     ) {
         // 极简无框触发行（对齐 Claude App 原生 "Thought for X seconds ›"），保证 48dp 可触达高度
         Row(
-            modifier = Modifier
-                .heightIn(min = 44.dp)
-                .clip(AsterShape.icon)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = rememberAsterClick({ expanded = !expanded })
-                )
-                .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = interactionSource)
-                .padding(vertical = 8.dp, horizontal = 2.dp),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (thinkingLive) "正在思考…" else "已思考 · ${reasoning.length} 字",
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 13.sp
-                ),
-                color = MutedInk,
-                modifier = if (thinkingLive) Modifier.claudeStreamingPulse() else Modifier
-            )
-            Spacer(Modifier.width(3.dp))
-            Icon(
-                imageVector = Icons.Rounded.ChevronRight,
-                contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
+            Row(
                 modifier = Modifier
-                    .size(16.dp)
-                    .graphicsLayer { rotationZ = if (motionEnabled) chevronRotation else if (expanded) 90f else 0f },
-                tint = MutedInk.copy(alpha = 0.72f)
-            )
+                    .heightIn(min = 44.dp)
+                    .clip(AsterShape.icon)
+                    .clickable(
+                        interactionSource = interactionSource,
+                        indication = null,
+                        onClick = rememberAsterClick({ expanded = !expanded })
+                    )
+                    .appleSpringPressable(pressedScale = 0.96f, enableHaptics = false, interactionSource = interactionSource)
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (thinkingLive) "正在思考…" else "已思考 · ${reasoning.length} 字",
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.sp
+                    ),
+                    color = MutedInk,
+                    modifier = if (thinkingLive) Modifier.claudeStreamingPulse() else Modifier
+                )
+                Spacer(Modifier.width(3.dp))
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = if (expanded) "收起思考过程" else "展开思考过程",
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = if (motionEnabled) chevronRotation else if (expanded) 90f else 0f },
+                    tint = MutedInk.copy(alpha = 0.72f)
+                )
+            }
+            if (expanded && !streaming) {
+                Spacer(Modifier.weight(1f))
+                Surface(
+                    onClick = rememberAsterClick({
+                        if (copyToClipboardSafely(context, "Aster 思考过程", reasoning)) copied = true
+                    }),
+                    interactionSource = copyInteraction,
+                    color = Color.Transparent,
+                    contentColor = if (copied) AccentInk else MutedInk.copy(alpha = 0.78f),
+                    shape = AsterShape.icon,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .appleSpringPressable(pressedScale = 0.90f, enableHaptics = false, interactionSource = copyInteraction)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (copied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (copied) "已复制思考过程" else "复制思考过程",
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+            }
         }
 
         // 粘滞阻尼展开正文：用 drawBehind 绘制左侧 1.5dp 极细导引线，避免 IntrinsicSize.Min 二次测量开销
@@ -617,7 +665,7 @@ fun ConversationReasoningPanel(
                     )
             } else EnterTransition.None,
             exit = if (motionEnabled) {
-                fadeOut(animationSpec = AsterSpring.snappy()) +
+                fadeOut(animationSpec = AsterSpring.fadeOutSpec()) +
                     shrinkVertically(
                         shrinkTowards = Alignment.Top,
                         animationSpec = AsterSpring.spatial()
@@ -639,12 +687,15 @@ fun ConversationReasoningPanel(
                     }
                     .padding(start = 13.5.dp)
             ) {
-                Text(
-                    text = reasoning,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedInk.copy(alpha = 0.85f),
-                    lineHeight = 20.sp
-                )
+                val reasoningText: @Composable () -> Unit = {
+                    Text(
+                        text = reasoning,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MutedInk.copy(alpha = 0.85f),
+                        lineHeight = 20.sp
+                    )
+                }
+                if (!streaming) SelectionContainer { reasoningText() } else reasoningText()
             }
         }
     }
@@ -674,25 +725,184 @@ fun ConversationMessageAction(
     }
 }
 
+private class AttachmentImageBoundsRef(var rect: Rect? = null)
+
 @Composable
 fun ConversationImages(attachments: List<ChatImageAttachment>) {
+    var previewed by remember { mutableStateOf<Pair<ChatImageAttachment, Rect?>?>(null) }
+    previewed?.let { (attachment, originRect) ->
+        AttachmentImageLightbox(
+            attachment = attachment,
+            originRect = originRect,
+            onDismiss = { previewed = null }
+        )
+    }
     Row(
         Modifier.horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         attachments.forEach { attachment ->
+            val boundsRef = remember(attachment.id) { AttachmentImageBoundsRef() }
             val fitted = fittedImageDp(attachment.width, attachment.height, maxWidth = 200f, maxHeight = 200f)
             val frame = if (fitted == null) Modifier.size(116.dp) else Modifier.size(fitted.first.dp, fitted.second.dp)
             Surface(
                 color = Surface,
                 shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.8.dp, Hairline)
+                border = BorderStroke(0.8.dp, Hairline),
+                modifier = Modifier.onGloballyPositioned { boundsRef.rect = it.boundsInWindow() }
             ) {
                 AsyncImage(
                     model = attachment.uri,
                     contentDescription = attachment.name,
                     contentScale = ContentScale.Fit,
-                    modifier = frame.clip(RoundedCornerShape(15.dp))
+                    modifier = frame
+                        .clip(RoundedCornerShape(15.dp))
+                        .clickable(onClick = rememberAsterClick({ previewed = attachment to boundsRef.rect }))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AttachmentImageLightbox(
+    attachment: ChatImageAttachment,
+    originRect: Rect?,
+    onDismiss: () -> Unit
+) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val scope = rememberCoroutineScope()
+    val scaleAnim = remember(attachment.id) { Animatable(1f) }
+    var offset by remember(attachment.id) { mutableStateOf(Offset.Zero) }
+    var dismissDragY by remember(attachment.id) { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    val animatedDragY by animateFloatAsState(
+        targetValue = dismissDragY,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
+        label = "attachment-lightbox-drag-y"
+    )
+    var visible by remember { mutableStateOf(!motionEnabled) }
+    var exiting by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { visible = true }
+    fun requestDismiss() {
+        if (exiting) return
+        if (!motionEnabled) {
+            onDismiss()
+            return
+        }
+        exiting = true
+        visible = false
+        scope.launch {
+            delay(155)
+            onDismiss()
+        }
+    }
+    val transform = rememberTransformableState { zoom, pan, _ ->
+        val next = (scaleAnim.value * zoom).coerceIn(1f, 5f)
+        scope.launch { scaleAnim.snapTo(next) }
+        offset = if (next <= 1f) Offset.Zero else offset + pan
+    }
+    val morphProgress by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!motionEnabled) snap()
+            else if (visible) AsterSpring.spatial() else tween(150, easing = AsterEase),
+        label = "attachment-lightbox-morph"
+    )
+    val entryAlpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = if (!motionEnabled) snap()
+            else if (visible) AsterSpring.editorial() else tween(140, easing = AsterEase),
+        label = "attachment-lightbox-alpha"
+    )
+    val backdropBase = Night
+    Dialog(
+        onDismissRequest = ::requestDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
+    ) {
+        val view = LocalView.current
+        SideEffect {
+            val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+        }
+        CompositionLocalProvider(
+            LocalAsterPalette provides AsterPaletteDark,
+            LocalThemeDark provides true
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .onSizeChanged { viewportSize = it }
+                    .drawBehind {
+                        val dragFade = 1f - (abs(animatedDragY) / 720f).coerceIn(0f, 0.55f)
+                        val a = 0.94f * dragFade * (if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f)
+                        drawRect(backdropBase.copy(alpha = a))
+                    }
+                    .pointerInput(attachment.id) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                val target = if (scaleAnim.value > 1.05f) 1f else 2.4f
+                                if (target == 1f) offset = Offset.Zero
+                                scope.launch {
+                                    if (motionEnabled) scaleAnim.animateTo(target, AsterSpring.spatial())
+                                    else scaleAnim.snapTo(target)
+                                }
+                            },
+                            onTap = { if (scaleAnim.value <= 1.02f) requestDismiss() }
+                        )
+                    }
+                    .pointerInput(attachment.id) {
+                        detectVerticalDragGestures(
+                            onDragEnd = {
+                                if (scaleAnim.value <= 1.02f && abs(dismissDragY) > 160f) requestDismiss()
+                                else dismissDragY = 0f
+                            },
+                            onDragCancel = { dismissDragY = 0f }
+                        ) { _, dragAmount ->
+                            if (scaleAnim.value <= 1.02f) dismissDragY += dragAmount
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = attachment.bytes ?: attachment.uri,
+                    contentDescription = attachment.name.ifBlank { "图片" },
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .graphicsLayer {
+                            val p = if (motionEnabled) morphProgress else 1f
+                            val startScale = if (originRect != null && viewportSize.width > 0) {
+                                (originRect.width / viewportSize.width.toFloat()).coerceIn(0.24f, 0.92f)
+                            } else 0.88f
+                            val startTx = if (originRect != null && viewportSize.width > 0) {
+                                originRect.center.x - viewportSize.width * 0.5f
+                            } else 0f
+                            val startTy = if (originRect != null && viewportSize.height > 0) {
+                                originRect.center.y - viewportSize.height * 0.5f
+                            } else 0f
+                            val heroScale = startScale + (1f - startScale) * p
+                            val dragScale = 1f - (abs(animatedDragY) / 1800f).coerceIn(0f, 0.14f)
+                            scaleX = scaleAnim.value * heroScale * dragScale
+                            scaleY = scaleAnim.value * heroScale * dragScale
+                            translationX = offset.x + startTx * (1f - p)
+                            translationY = offset.y + animatedDragY + startTy * (1f - p)
+                            alpha = if (motionEnabled) (entryAlpha * 1.15f).coerceIn(0f, 1f) else 1f
+                        }
+                        .transformable(transform)
+                )
+                AsterPillButton(
+                    text = "关闭",
+                    compact = true,
+                    onClick = ::requestDismiss,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(14.dp)
+                        .graphicsLayer { alpha = if (motionEnabled) entryAlpha.coerceIn(0f, 1f) else 1f }
                 )
             }
         }
@@ -815,9 +1025,9 @@ fun rememberTowardBottomScrollVisible(
     listState: androidx.compose.foundation.lazy.LazyListState,
     hideDelayMillis: Long = 4000L
 ): Boolean {
-    var visible by remember { mutableStateOf(false) }
-    var ticker by remember { mutableIntStateOf(0) }
-    LaunchedEffect(ticker) {
+    var visible by remember(listState) { mutableStateOf(false) }
+    var ticker by remember(listState) { mutableIntStateOf(0) }
+    LaunchedEffect(listState, ticker) {
         if (ticker == 0) return@LaunchedEffect
         kotlinx.coroutines.delay(hideDelayMillis)
         visible = false
@@ -878,7 +1088,7 @@ fun ConversationJumpToBottom(
                 targetScale = 0.74f,
                 animationSpec = AsterSpring.snappy()
             ) + slideOutVertically(animationSpec = AsterSpring.snappy()) { it / 3 } +
-                fadeOut(animationSpec = AsterSpring.snappy())
+                fadeOut(animationSpec = AsterSpring.fadeOutSpec())
         } else ExitTransition.None
     ) {
         Surface(
@@ -929,6 +1139,27 @@ fun ComposerToolToggle(
     }
 }
 
+internal fun copyToClipboardSafely(
+    context: android.content.Context,
+    label: String,
+    text: String
+): Boolean {
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java) ?: return false
+    val clip = android.content.ClipData.newPlainText(label, text)
+    if (clip.itemCount <= 0) return false
+    return runCatching {
+        clipboard.setPrimaryClip(clip)
+        true
+    }.getOrDefault(false)
+}
+
+internal fun readClipboardTextSafely(context: android.content.Context): String? {
+    val clipboard = context.getSystemService(android.content.ClipboardManager::class.java) ?: return null
+    val clip = clipboard.primaryClip ?: return null
+    if (clip.itemCount <= 0) return null
+    return runCatching { clip.getItemAt(0)?.coerceToText(context)?.toString() }.getOrNull()
+}
+
 @Composable
 fun ConversationCopyAction(content: String) {
     val context = LocalContext.current
@@ -944,10 +1175,9 @@ fun ConversationCopyAction(content: String) {
         if (copied) "已复制" else "复制",
         accent = copied,
         onClick = {
-            context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(
-                android.content.ClipData.newPlainText("Aster", content)
-            )
-            copied = true
+            if (copyToClipboardSafely(context, "Aster", content)) {
+                copied = true
+            }
         }
     )
 }

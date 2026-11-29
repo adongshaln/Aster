@@ -185,7 +185,20 @@ import kotlin.math.roundToInt
 fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -> Unit) {
     val composerFocusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
-    val listState = rememberLazyListState()
+    val activeConversationId = vm.activeConversationId
+    val listState = key(activeConversationId) {
+        val initialIndex = remember {
+            androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+                val targetId = vm.pendingScrollToMessageId
+                if (targetId != null) {
+                    vm.messages.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } ?: 0
+                } else {
+                    vm.messages.size
+                }
+            }
+        }
+        rememberLazyListState(initialFirstVisibleItemIndex = initialIndex)
+    }
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val imeInsets = WindowInsets.ime
@@ -194,7 +207,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     // 滚动信号：给 Clawd 的 peek（原版监听滚动）。仅在实际的拖拽/惯性滚动且位置真正变化时计数，
     // 排除首次组合、程序化定位与回弹无位移的干扰。
     val clawdScrollTickState = remember { mutableIntStateOf(0) }
-    LaunchedEffect(listState, vm.activeConversationId) {
+    LaunchedEffect(listState, activeConversationId) {
         var manualScroll = false
         var previousPosition = listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset
         snapshotFlow {
@@ -222,9 +235,10 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var showIllustrationService by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
     var pendingEditResend by remember { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
+    var highlightedMessageId by remember(activeConversationId) { mutableStateOf<Long?>(null) }
     val focusManager = LocalFocusManager.current
     val contextModel = vm.chatProfile.chatModel
-    var autoFollow by remember { mutableStateOf(true) }
+    var autoFollow by remember(activeConversationId) { mutableStateOf(true) }
     val imageFrames = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var composerFocused by remember { mutableStateOf(false) }
     var composerHeightPx by remember { mutableIntStateOf(0) }
@@ -269,10 +283,13 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         if (uris.isNotEmpty()) vm.attachChatImages(uris)
     }
     val jumpToBottomVisible = rememberTowardBottomScrollVisible(listState)
-    val questionIndices by remember {
+    val hasMessages by remember(vm) {
+        derivedStateOf { vm.messages.isNotEmpty() }
+    }
+    val questionIndices by remember(vm) {
         derivedStateOf { vm.messages.mapIndexedNotNull { index, message -> index.takeIf { message.role == "user" } } }
     }
-    val questionTargets by remember {
+    val questionTargets by remember(listState) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val visibleItems = layoutInfo.visibleItemsInfo
@@ -293,7 +310,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             )
         }
     }
-    val regeneratableMessageId by remember {
+    val regeneratableMessageId by remember(vm) {
         derivedStateOf {
             vm.messages.lastOrNull()?.takeIf {
                 it.role == "assistant" && !it.isStreaming && !it.isInterrupted && !it.isStopped && it.content.isNotBlank()
@@ -303,7 +320,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     // 重试与继续生成只对最后一条消息开放：这会把该问答追加到列表末尾，作用在中间消息上
     // 等于把这一轮挪到别的提问后面，对话顺序和发给模型的历史会一起错乱。要重做更早的一轮，
     // 用用户消息下方的「编辑重发」，它按原位截断而不是追加。
-    val retryableMessageId by remember {
+    val retryableMessageId by remember(vm) {
         derivedStateOf {
             vm.messages.lastOrNull()?.takeIf {
                 it.role == "assistant" && !it.isStreaming && (it.isError || it.isInterrupted || it.isStopped)
@@ -313,9 +330,43 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
     val composerClearance = composerHeight + 18.dp
     val htmlPreviewScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
-    LaunchedEffect(vm.activeConversationId) {
-        autoFollow = true
-        if (vm.messages.isNotEmpty()) listState.scrollToItem(vm.messages.size)
+
+    LaunchedEffect(activeConversationId, listState) {
+        val pendingTarget = vm.pendingScrollToMessageId
+        var previousSize = vm.messages.size
+        if (pendingTarget == null) {
+            autoFollow = true
+            if (previousSize > 0) {
+                listState.scrollToItem(previousSize)
+            }
+        }
+        snapshotFlow { vm.messages.size }
+            .collect { currentSize ->
+                val wasEmpty = previousSize == 0
+                val grew = currentSize > previousSize
+                previousSize = currentSize
+                if (grew && vm.pendingScrollToMessageId == null && autoFollow && !userDragging) {
+                    if (wasEmpty) listState.scrollToItem(currentSize)
+                    else listState.animateScrollToItem(currentSize)
+                }
+            }
+    }
+
+    LaunchedEffect(activeConversationId, listState, vm.pendingScrollToMessageId) {
+        val targetId = vm.pendingScrollToMessageId ?: return@LaunchedEffect
+        val targetIndex = vm.messages.indexOfFirst { it.id == targetId }
+        vm.pendingScrollToMessageId = null
+        if (targetIndex >= 0) {
+            autoFollow = false
+            listState.scrollToItem(targetIndex)
+            highlightedMessageId = targetId
+        }
+    }
+
+    LaunchedEffect(highlightedMessageId) {
+        val current = highlightedMessageId ?: return@LaunchedEffect
+        delay(1600L)
+        if (highlightedMessageId == current) highlightedMessageId = null
     }
 
     LaunchedEffect(listState) {
@@ -328,13 +379,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         }
     }
 
-    LaunchedEffect(vm.messages.size) {
-        if (vm.messages.isNotEmpty() && autoFollow && !userDragging) {
-            listState.animateScrollToItem(vm.messages.size)
-        }
-    }
-
-    LaunchedEffect(streamScrollSignals, vm.activeConversationId) {
+    LaunchedEffect(streamScrollSignals, activeConversationId, listState) {
         streamScrollSignals.conflate().collect {
             if (vm.messages.isNotEmpty() && autoFollow && !userDragging && !composerFocused) {
                 try {
@@ -358,7 +403,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         }
     }
 
-    LaunchedEffect(composerFocused, vm.activeConversationId) {
+    LaunchedEffect(composerFocused, activeConversationId, listState) {
         if (!composerFocused) return@LaunchedEffect
         // 只在用户本来就在看底部时才跟随键盘：回看历史时一碰输入框就被拽回末尾，
         // 阅读位置丢了，还得自己滚回来。
@@ -377,11 +422,11 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding()) {
+    Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         ChatHeader(
             vm, onOpenDrawer, onSwitchModel = { showSwitcher = true },
             showNavigation = questionIndices.size > 1,
-            canExportMarkdown = vm.messages.isNotEmpty() && !vm.isChatLoading,
+            canExportMarkdown = hasMessages && !vm.isChatLoading,
             previousEnabled = questionTargets.previous != null,
             nextEnabled = questionTargets.next != null,
             onPrevious = {
@@ -419,7 +464,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             Box(
                 Modifier.fillMaxSize()
             ) {
-                if (vm.messages.isEmpty()) {
+                if (!hasMessages) {
                     EmptyChat(
                         model = vm.chatProfile.chatModel,
                         onConfigure = onOpenSettings,
@@ -432,87 +477,91 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                         com.adong.adchat.data.CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
                     }
                     val billingCurrency = vm.appConfig.billingCurrency
-                    CompositionLocalProvider(
-                        LocalImageFrames provides imageFrames,
-                        com.adong.adchat.ui.components.LocalHtmlPreviewDeferral provides htmlPreviewScrolling
-                    ) {
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .nestedScroll(dismissImeOnScroll)
-                                .testTag("chat-messages"),
-                            contentPadding = PaddingValues(
-                                start = 22.dp,
-                                end = 22.dp,
-                                top = 24.dp,
-                                bottom = composerClearance + clawdExtraClearance + 20.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(30.dp)
+                    LinkConfirm {
+                        CompositionLocalProvider(
+                            LocalImageFrames provides imageFrames,
+                            com.adong.adchat.ui.components.LocalHtmlPreviewDeferral provides htmlPreviewScrolling
                         ) {
-                            items(
-                                items = vm.messages,
-                                key = { it.id },
-                                contentType = { it.role }
-                            ) { message ->
-                                ChatMessageItem(
-                                    message = message,
-                                    canRegenerate = message.id == regeneratableMessageId,
-                                    canRetry = message.id == retryableMessageId,
-                                    billingCurrency = billingCurrency,
-                                    customBillingRows = customBillingRows,
-                                    modifier = Modifier.animateItem(),
-                                    onRetry = { vm.retryMessage(message.id) },
-                                    onRegenerate = { vm.regenerateMessage(message.id) },
-                                    onCancelIllustration = { vm.cancelChatIllustration(message.id) },
-                                    onRetryIllustration = { vm.retryChatIllustration(message.id) },
-                                    onSaveIllustration = { vm.saveChatIllustration(message.id) },
-                                    onEditResend = {
-                                        val index = vm.messages.indexOfFirst { it.id == message.id }
-                                        val removedAfter = (vm.messages.size - index - 1).coerceAtLeast(0)
-                                        if (removedAfter > 0) pendingEditResend = message
-                                        else {
-                                            vm.editUserMessage(message.id)
-                                            composerFocusRequester.requestFocus()
-                                        }
-                                    },
-                                    onConfigureContext = { showContextDialog = true },
-                                    onQuoteReply = {
-                                        val snippet = message.content
-                                            .replace(WHITESPACE_COLLAPSE_REGEX, " ")
-                                            .trim()
-                                            .take(96)
-                                            .let { if (message.content.length > 96) "$it…" else it }
-                                        val prefix = "> $snippet\n\n"
-                                        val nextInput = if (vm.chatInput.isBlank()) prefix else "${vm.chatInput.trimEnd()}\n\n$prefix"
-                                        vm.updateChatInput(nextInput)
-                                        scope.launch {
-                                            withFrameNanos { }
-                                            composerFocusRequester.requestFocus()
-                                        }
-                                    },
-                                    onSaveFile = { file ->
-                                        pendingFileExport = file
-                                        fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                            addCategory(Intent.CATEGORY_OPENABLE)
-                                            type = file.mimeType
-                                            putExtra(Intent.EXTRA_TITLE, file.name)
-                                        })
-                                    },
-                                    onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
-                                    onDetailsExpanded = {
-                                        autoFollow = false
-                                        val index = vm.messages.indexOfFirst { it.id == message.id }
-                                        if (index >= 0) scope.launch {
-                                            listState.revealConversationDetails(
-                                                index,
-                                                with(density) { (composerHeight + clawdExtraClearance + 16.dp).toPx() }
-                                            )
-                                        }
+                            key(activeConversationId) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .nestedScroll(dismissImeOnScroll)
+                                        .testTag("chat-messages"),
+                                    contentPadding = PaddingValues(
+                                        start = 22.dp,
+                                        end = 22.dp,
+                                        top = 24.dp,
+                                        bottom = composerClearance + clawdExtraClearance + 20.dp
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(30.dp)
+                                ) {
+                                    items(
+                                        items = vm.messages,
+                                        key = { it.id },
+                                        contentType = { it.role }
+                                    ) { message ->
+                                        ChatMessageItem(
+                                            message = message,
+                                            canRegenerate = message.id == regeneratableMessageId,
+                                            canRetry = message.id == retryableMessageId,
+                                            highlighted = message.id == highlightedMessageId,
+                                            billingCurrency = billingCurrency,
+                                            customBillingRows = customBillingRows,
+                                            onRetry = { vm.retryMessage(message.id) },
+                                            onRegenerate = { vm.regenerateMessage(message.id) },
+                                            onCancelIllustration = { vm.cancelChatIllustration(message.id) },
+                                            onRetryIllustration = { vm.retryChatIllustration(message.id) },
+                                            onSaveIllustration = { vm.saveChatIllustration(message.id) },
+                                            onEditResend = {
+                                                val index = vm.messages.indexOfFirst { it.id == message.id }
+                                                val removedAfter = (vm.messages.size - index - 1).coerceAtLeast(0)
+                                                if (removedAfter > 0) pendingEditResend = message
+                                                else {
+                                                    vm.editUserMessage(message.id)
+                                                    composerFocusRequester.requestFocus()
+                                                }
+                                            },
+                                            onConfigureContext = { showContextDialog = true },
+                                            onQuoteReply = {
+                                                val snippet = message.content
+                                                    .replace(WHITESPACE_COLLAPSE_REGEX, " ")
+                                                    .trim()
+                                                    .take(96)
+                                                    .let { if (message.content.length > 96) "$it…" else it }
+                                                val prefix = "> $snippet\n\n"
+                                                val nextInput = if (vm.chatInput.isBlank()) prefix else "${vm.chatInput.trimEnd()}\n\n$prefix"
+                                                vm.updateChatInput(nextInput)
+                                                scope.launch {
+                                                    withFrameNanos { }
+                                                    composerFocusRequester.requestFocus()
+                                                }
+                                            },
+                                            onSaveFile = { file ->
+                                                pendingFileExport = file
+                                                fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                                                    addCategory(Intent.CATEGORY_OPENABLE)
+                                                    type = file.mimeType
+                                                    putExtra(Intent.EXTRA_TITLE, file.name)
+                                                })
+                                            },
+                                            onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
+                                            onDetailsExpanded = {
+                                                autoFollow = false
+                                                val index = vm.messages.indexOfFirst { it.id == message.id }
+                                                if (index >= 0) scope.launch {
+                                                    listState.revealConversationDetails(
+                                                        index,
+                                                        with(density) { (composerHeight + clawdExtraClearance + 16.dp).toPx() }
+                                                    )
+                                                }
+                                            }
+                                        )
                                     }
-                                )
+                                    item { Spacer(Modifier.height(4.dp)) }
+                                }
                             }
-                            item { Spacer(Modifier.height(4.dp)) }
                         }
                     }
                 }
@@ -669,8 +718,9 @@ private fun ChatBottomOverlay(
         snapshotFlow { vm.chatInput to vm.chatAttachments.toList() }
             .collectLatest { (draft, attachments) ->
                 delay(120)
+                val input = vm.captureContextUsageInput(draft, attachments)
                 contextUsage = withContext(Dispatchers.Default) {
-                    vm.contextUsage(draft, attachments)
+                    vm.computeContextUsage(input)
                 }
             }
     }
@@ -685,7 +735,7 @@ private fun ChatBottomOverlay(
             AnimatedVisibility(
                 visible = vm.pendingQuestion != null,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 vm.pendingQuestion?.let { prompt ->
                     // Leave room below AskUserCard so Clawd stays perched on the composer without colliding.
@@ -772,10 +822,13 @@ private fun ChatClawdLayer(
         surface.left + insetPx, surface.top, surface.right - insetPx, surface.bottom
     )
     val bandHeightPx = with(density) { ClawdPileBandHeight.toPx() }
-    val lastAssistantText by remember(vm) {
-        derivedStateOf { vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "" }
-    }
-    ClawdHost(
+    val widthDp = with(density) { ground.width.toDp() }
+    ChatClawdContent(
+        vm = vm,
+        composerFocused = composerFocused,
+        ground = ground,
+        viewport = viewport,
+        scrollTickState = scrollTickState,
         modifier = modifier
             .absoluteOffset {
                 androidx.compose.ui.unit.IntOffset(
@@ -783,7 +836,25 @@ private fun ChatClawdLayer(
                     (ground.top - viewport.top - bandHeightPx).roundToInt()
                 )
             }
-            .width(with(density) { ground.width.toDp() }),
+            .width(widthDp)
+    )
+}
+
+/** Leaf scope for fast-changing streaming/typing/scroll reads so ChatClawdLayer & ChatScreen stay skipped. */
+@Composable
+private fun ChatClawdContent(
+    vm: MainViewModel,
+    composerFocused: Boolean,
+    ground: androidx.compose.ui.geometry.Rect,
+    viewport: androidx.compose.ui.geometry.Rect,
+    scrollTickState: State<Int>,
+    modifier: Modifier = Modifier
+) {
+    val lastAssistantText by remember(vm) {
+        derivedStateOf { vm.messages.lastOrNull()?.takeIf { it.role == "assistant" }?.content ?: "" }
+    }
+    ClawdHost(
+        modifier = modifier,
         inputText = vm.chatInput,
         inputFocused = composerFocused,
         generating = vm.isChatLoading,
@@ -808,8 +879,14 @@ private fun ChatHeader(
     onExportMarkdown: () -> Unit
 ) {
     var showActions by remember { mutableStateOf(false) }
+    val headerTitle by remember(vm) {
+        derivedStateOf {
+            if (vm.messages.isEmpty()) "Aster"
+            else vm.conversations.firstOrNull { it.id == vm.activeConversationId }?.title ?: "对话"
+        }
+    }
     ConversationHeader(
-        title = if (vm.messages.isEmpty()) "Aster" else vm.conversations.firstOrNull { it.id == vm.activeConversationId }?.title ?: "对话",
+        title = headerTitle,
         model = vm.chatProfile.chatModel.ifBlank { "选择对话模型" },
         onOpenDrawer = onOpenDrawer, onModelClick = onSwitchModel
     ) {
@@ -817,7 +894,7 @@ private fun ChatHeader(
         AnimatedVisibility(
             visible = showNavigation || canExportMarkdown,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
         ) {
             AsterIconButton(Icons.Rounded.MoreHoriz, "对话操作", { showActions = true })
         }
@@ -927,7 +1004,7 @@ internal fun EmptyChat(model: String, onConfigure: () -> Unit, modifier: Modifie
             AnimatedVisibility(
                 visible = !compact,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column {
                     Spacer(Modifier.height(12.dp))
@@ -963,6 +1040,7 @@ private fun ChatMessageItem(
     message: ChatMessage,
     canRegenerate: Boolean,
     canRetry: Boolean,
+    highlighted: Boolean = false,
     billingCurrency: String = com.adong.adchat.data.BILLING_CURRENCY_CNY,
     customBillingRows: List<com.adong.adchat.data.CustomBillingRow> = emptyList(),
     onRetry: () -> Unit,
@@ -995,10 +1073,29 @@ private fun ChatMessageItem(
         return
     }
     val waitingForFirstToken = !user && message.content.isBlank() && message.isStreaming
-    val context = LocalContext.current
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val highlightAlpha by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = if (motionEnabled) tween(durationMillis = if (highlighted) 180 else 420)
+            else androidx.compose.animation.core.snap(),
+        label = "message-jump-highlight"
+    )
+    val highlightColor = AccentSoft
     var showDetails by remember(message.id) { mutableStateOf(false) }
     Row(
-        modifier.fillMaxWidth(),
+        modifier
+            .fillMaxWidth()
+            .drawBehind {
+                if (highlightAlpha > 0.005f) {
+                    val pad = 8.dp.toPx()
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = 0.65f * highlightAlpha),
+                        topLeft = Offset(-pad, -pad / 2f),
+                        size = androidx.compose.ui.geometry.Size(size.width + pad * 2f, size.height + pad),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(16.dp.toPx(), 16.dp.toPx())
+                    )
+                }
+            },
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
@@ -1045,13 +1142,16 @@ private fun ChatMessageItem(
                 if (waitingForFirstToken && message.reasoning.isBlank() && message.toolActivities.isEmpty()) {
                     ConversationThinkingIndicator()
                 } else {
-                    CompositionLocalProvider(LocalMessageCitations provides message.citations) {
-                        RichMessageText(
-                            content = message.content,
-                            streaming = message.isStreaming,
-                            error = message.isError,
-                            onStreamingTextAdvanced = onStreamingTextAdvanced
-                        )
+                    if (message.content.isNotEmpty() || message.isStreaming) {
+                        CompositionLocalProvider(LocalMessageCitations provides message.citations) {
+                            RichMessageText(
+                                messageId = message.id,
+                                content = message.content,
+                                streaming = message.isStreaming,
+                                error = message.isError,
+                                onStreamingTextAdvanced = onStreamingTextAdvanced
+                            )
+                        }
                     }
                     if (showModelWorkingFoot(
                             message.isStreaming,
@@ -1072,11 +1172,10 @@ private fun ChatMessageItem(
                 if (message.citations.isNotEmpty()) {
                     CitationPanel(message.citations)
                 }
-                val motionEnabled = LocalAsterMotionEnabled.current
                 AnimatedVisibility(
                     visible = message.streamRecoveryCount > 0,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     StreamRecoveryStatus(
                         recovering = message.isRecovering,
@@ -1089,7 +1188,7 @@ private fun ChatMessageItem(
                 AnimatedVisibility(
                     visible = message.isInterrupted || message.isStopped,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     Row(
                         Modifier.padding(top = 6.dp, start = 2.dp),
@@ -1112,7 +1211,7 @@ private fun ChatMessageItem(
                 AnimatedVisibility(
                     visible = message.isError,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     Row(
                         Modifier.padding(top = 6.dp, start = 2.dp),
@@ -1129,15 +1228,23 @@ private fun ChatMessageItem(
                     }
                 }
                 AnimatedVisibility(
-                    visible = !message.isStreaming && message.content.isNotBlank(),
+                    visible = !message.isStreaming && (
+                        message.content.isNotBlank() ||
+                            message.reasoning.isNotBlank() ||
+                            message.isError ||
+                            message.isInterrupted ||
+                            message.isStopped
+                        ),
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            ConversationCopyAction(message.content)
-                            if (!message.isError) {
-                                ConversationMessageAction(Icons.Rounded.FormatQuote, "引用追问", onQuoteReply)
+                            if (message.content.isNotBlank()) {
+                                ConversationCopyAction(message.content)
+                                if (!message.isError) {
+                                    ConversationMessageAction(Icons.Rounded.FormatQuote, "引用追问", onQuoteReply)
+                                }
                             }
                             if (message.isError) {
                                 if (canRetry) {
@@ -1169,7 +1276,7 @@ private fun ChatMessageItem(
                         AnimatedVisibility(
                             visible = showDetails,
                             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                         ) {
                             Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
                                 RequestTransparencyPanel(message)
@@ -1182,7 +1289,7 @@ private fun ChatMessageItem(
                                     AnimatedVisibility(
                                         visible = showPrevious,
                                         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                                        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                                     ) {
                                         Surface(
                                             color = SurfaceInset.copy(alpha = .7f), contentColor = Ink,
@@ -1306,7 +1413,7 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
                 transitionSpec = {
                     if (motionEnabled) {
                         (fadeIn(AsterSpring.editorial()) + androidx.compose.animation.scaleIn(AsterSpring.jelly(), initialScale = 0.72f)) togetherWith
-                            (fadeOut(AsterSpring.snappy()) + androidx.compose.animation.scaleOut(AsterSpring.snappy(), targetScale = 0.72f))
+                            (fadeOut(AsterSpring.fadeOutSpec()) + androidx.compose.animation.scaleOut(AsterSpring.snappy(), targetScale = 0.72f))
                     } else {
                         fadeIn(androidx.compose.animation.core.snap()) togetherWith fadeOut(androidx.compose.animation.core.snap())
                     }
@@ -1349,7 +1456,7 @@ private fun ToolActivitySummary(activities: List<ChatToolActivity>) {
         AnimatedVisibility(
             visible = expanded,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(expandFrom = Alignment.Top, animationSpec = AsterSpring.spatial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = AsterSpring.snappy()) else ExitTransition.None
+            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(shrinkTowards = Alignment.Top, animationSpec = AsterSpring.snappy()) else ExitTransition.None
         ) {
             Column(
                 Modifier
@@ -1449,7 +1556,7 @@ private fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (Ch
 
 @Composable
 private fun CitationPanel(citations: List<ChatCitation>) {
-    val confirmLink = LocalConfirmLink.current
+    val confirmLink = LocalConfirmLink.current ?: NoopConfirmLink
     Column(Modifier.fillMaxWidth().padding(top = 12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.Public, null, Modifier.size(13.dp), tint = MutedInk.copy(alpha = 0.78f))
@@ -1632,7 +1739,7 @@ internal fun TokenUsagePanel(
             AnimatedVisibility(
                 visible = expanded,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column(Modifier.padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     UsageLine(
@@ -1774,29 +1881,31 @@ private data class BufferedStreamingText(
 
 @Composable
 private fun rememberBufferedStreamingText(
+    messageId: Long,
     content: String,
     streaming: Boolean,
     onAdvanced: () -> Unit
 ): BufferedStreamingText {
     val motionEnabled = LocalAsterMotionEnabled.current
     if (!motionEnabled) {
-        LaunchedEffect(content, streaming) { if (streaming) onAdvanced() }
+        LaunchedEffect(messageId, content, streaming) { if (streaming) onAdvanced() }
         return BufferedStreamingText(text = content, animating = streaming)
     }
     val latestContent by rememberUpdatedState(content)
     val latestOnAdvanced by rememberUpdatedState(onAdvanced)
-    var displayed by remember { mutableStateOf(if (streaming) "" else content) }
-    var animating by remember { mutableStateOf(streaming) }
+    var displayed by remember(messageId) { mutableStateOf(if (streaming) "" else content) }
+    var animating by remember(messageId) { mutableStateOf(streaming) }
 
-    LaunchedEffect(streaming) {
+    LaunchedEffect(messageId, streaming) {
         if (streaming) {
             animating = true
             var charBudget = 0f
             while (true) {
                 var target = latestContent
                 if (!target.startsWith(displayed)) {
-                    displayed = ""
+                    displayed = target
                     charBudget = 0f
+                    if (target.isNotEmpty()) latestOnAdvanced()
                 }
                 if (target.length <= displayed.length) {
                     // Suspend with zero frame wakeups while waiting for the next network token.
@@ -1811,8 +1920,10 @@ private fun rememberBufferedStreamingText(
                     lastNanos = now
                     target = latestContent
                     if (!target.startsWith(displayed)) {
-                        displayed = ""
+                        displayed = target
                         charBudget = 0f
+                        if (target.isNotEmpty()) latestOnAdvanced()
+                        break
                     }
                     val backlog = target.length - displayed.length
                     if (backlog <= 0) break
@@ -1829,29 +1940,37 @@ private fun rememberBufferedStreamingText(
                 }
             }
         } else {
-            animating = displayed != latestContent
-            if (animating) {
-                var charBudget = 0f
-                var lastNanos = withFrameNanos { it }
-                while (displayed != latestContent) {
-                    val now = withFrameNanos { it }
-                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                    lastNanos = now
-                    val target = latestContent
-                    if (!target.startsWith(displayed)) {
-                        displayed = ""
-                        charBudget = 0f
-                    }
-                    val backlog = target.length - displayed.length
-                    if (backlog <= 0) break
-                    charBudget += maxOf(revealCharsPerSecond(backlog, null), 260f) * dtSec
-                    val step = charBudget.toInt().coerceAtLeast(1)
-                    charBudget = (charBudget - step).coerceAtLeast(0f)
-                    val end = advanceCodePoints(target, displayed.length, step)
-                    if (end == displayed.length) break
-                    displayed = target.substring(0, end)
-                    latestOnAdvanced()
+            val initialTarget = latestContent
+            if (displayed == initialTarget) {
+                animating = false
+                return@LaunchedEffect
+            }
+            if (!initialTarget.startsWith(displayed)) {
+                displayed = initialTarget
+                animating = false
+                return@LaunchedEffect
+            }
+            animating = true
+            var charBudget = 0f
+            var lastNanos = withFrameNanos { it }
+            while (displayed != latestContent) {
+                val now = withFrameNanos { it }
+                val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = now
+                val target = latestContent
+                if (!target.startsWith(displayed)) {
+                    displayed = target
+                    break
                 }
+                val backlog = target.length - displayed.length
+                if (backlog <= 0) break
+                charBudget += maxOf(revealCharsPerSecond(backlog, null), 260f) * dtSec
+                val step = charBudget.toInt().coerceAtLeast(1)
+                charBudget = (charBudget - step).coerceAtLeast(0f)
+                val end = advanceCodePoints(target, displayed.length, step)
+                if (end == displayed.length) break
+                displayed = target.substring(0, end)
+                latestOnAdvanced()
             }
             displayed = latestContent
             animating = false
@@ -1893,12 +2012,13 @@ private fun advanceCodePoints(text: String, start: Int, count: Int): Int {
 
 @Composable
 private fun RichMessageText(
+    messageId: Long,
     content: String,
     streaming: Boolean,
     error: Boolean,
     onStreamingTextAdvanced: () -> Unit
 ) {
-    val buffered = rememberBufferedStreamingText(content, streaming, onStreamingTextAdvanced)
+    val buffered = rememberBufferedStreamingText(messageId, content, streaming, onStreamingTextAdvanced)
     val visibleContent = buffered.text
     val writing = buffered.animating
 
@@ -1919,9 +2039,7 @@ private fun RichMessageText(
 
 @Composable
 private fun StreamingProseText(content: String, error: Boolean) {
-    LinkConfirm {
     streamingProseText(content, error)
-    }
 }
 
 @Composable
@@ -1951,13 +2069,24 @@ private fun streamingProseText(content: String, error: Boolean) {
                 inlineMarkdown(tail),
                 bodyStyle,
                 if (error) Danger else Ink,
-                selectable = true,
+                selectable = false,
                 showWritingCursor = true
             )
         } else {
             AsterWritingCursorLine(error)
         }
     }
+}
+
+internal fun splitFrozenFencePrefix(frozenPrefix: String): List<String> =
+    if (frozenPrefix.isEmpty()) listOf("") else frozenPrefix.split("```")
+
+internal fun splitStructuredMessageParts(content: String, streaming: Boolean): List<String> {
+    val lastFence = if (streaming) content.lastIndexOf("```") else -1
+    if (!streaming || lastFence < 0) return content.split("```")
+    val frozenPrefix = content.substring(0, lastFence)
+    val liveTail = content.substring(lastFence + 3)
+    return splitFrozenFencePrefix(frozenPrefix) + liveTail
 }
 
 @Composable
@@ -1968,26 +2097,15 @@ internal fun StructuredMessageText(
     htmlScriptsAllowed: Boolean = true
 ) {
     LinkConfirm {
-        val fenceCount = remember(content) {
-            var count = 0
-            var pos = 0
-            while (true) {
-                val found = content.indexOf("```", pos)
-                if (found < 0) break
-                count++
-                pos = found + 3
-            }
-            count
+        val lastFence = remember(content, streaming) {
+            if (streaming) content.lastIndexOf("```") else -1
         }
-        val parts = if (!streaming || fenceCount == 0) {
+        val parts = if (!streaming || lastFence < 0) {
             remember(content) { content.split("```") }
         } else {
-            val lastFence = content.lastIndexOf("```")
-            val frozenPrefix = if (lastFence >= 0) content.substring(0, lastFence) else ""
-            val frozenParts = remember(frozenPrefix) {
-                if (frozenPrefix.isEmpty()) emptyList() else frozenPrefix.split("```")
-            }
-            val liveTail = if (lastFence >= 0) content.substring(lastFence + 3) else content
+            val frozenPrefix = content.substring(0, lastFence)
+            val frozenParts = remember(frozenPrefix) { splitFrozenFencePrefix(frozenPrefix) }
+            val liveTail = content.substring(lastFence + 3)
             remember(frozenParts, liveTail) { frozenParts + liveTail }
         }
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -2052,7 +2170,10 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
         border = BorderStroke(1.dp, Hairline),
         modifier = Modifier
             .fillMaxWidth()
-            .animateContentSize(AsterSpring.motion(motionEnabled) { AsterSpring.spatial() })
+            .then(
+                if (collapsible) Modifier.animateContentSize(AsterSpring.motion(motionEnabled) { AsterSpring.spatial() })
+                else Modifier
+            )
     ) {
         Column {
             Row(
@@ -2094,9 +2215,9 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
                 val copyInteraction = remember { MutableInteractionSource() }
                 Surface(
                     onClick = rememberAsterClick({
-                        context.getSystemService(android.content.ClipboardManager::class.java)
-                            .setPrimaryClip(android.content.ClipData.newPlainText("code", code))
-                        copied = true
+                        if (copyToClipboardSafely(context, "code", code)) {
+                            copied = true
+                        }
                     }),
                     interactionSource = copyInteraction,
                     color = Color.Transparent,
@@ -2291,7 +2412,7 @@ private fun PixivArtworkPreview(id: String, pageUrl: String) {
         val found = withContext(Dispatchers.IO) { runCatching { fetchPixivPreviewUrl(id) }.getOrNull() }
         if (found != null) preview = found else failed = true
     }
-    val confirm = LocalConfirmLink.current
+    val confirm = LocalConfirmLink.current ?: NoopConfirmLink
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Box(Modifier.width(280.dp).height(210.dp).clip(RoundedCornerShape(14.dp)), contentAlignment = Alignment.Center) {
             when {
@@ -2311,6 +2432,8 @@ private fun PixivArtworkPreview(id: String, pageUrl: String) {
 
 private val LocalImageFrames = staticCompositionLocalOf<MutableMap<String, Pair<Int, Int>>> { mutableMapOf() }
 
+private class ChatImageBoundsRef(var rect: Rect? = null)
+
 @Composable
 private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false) {
     val context = LocalContext.current
@@ -2320,7 +2443,8 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
     var directFailed by remember(url) { mutableStateOf(false) }
     var downloadFailed by remember(url) { mutableStateOf(false) }
     var zoomed by remember(url) { mutableStateOf(false) }
-    var originBounds by remember(url) { mutableStateOf<Rect?>(null) }
+    val boundsRef = remember(url) { ChatImageBoundsRef() }
+    var zoomedOriginRect by remember(url) { mutableStateOf<Rect?>(null) }
     LaunchedEffect(url, directFailed) {
         if (!directFailed || bytes != null || downloadFailed) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) { runCatching { downloadChatImage(url) }.getOrNull() }
@@ -2332,17 +2456,17 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
         if (bytes == null) chatImageHeaders(url).forEach { (name, value) -> request.addHeader(name, value) }
         request.build()
     }
-    if (zoomed) ZoomedChatImage(model, alt.ifBlank { "图片" }, originRect = originBounds) { zoomed = false }
+    if (zoomed) ZoomedChatImage(model, alt.ifBlank { "图片" }, originRect = zoomedOriginRect) { zoomed = false }
     val fitted = known?.let { fittedImageDp(it.first, it.second, maxWidth = 440f, maxHeight = 480f) }
     val frame = when {
         lockSlot -> Modifier.fillMaxSize()
         fitted != null -> Modifier.size(fitted.first.dp, fitted.second.dp)
         else -> Modifier.width(280.dp).height(210.dp)
     }
-    Box(frame.clip(RoundedCornerShape(14.dp)).onGloballyPositioned { originBounds = it.boundsInWindow() }) {
+    Box(frame.clip(RoundedCornerShape(14.dp)).onGloballyPositioned { boundsRef.rect = it.boundsInWindow() }) {
         when {
             bytes == null && directFailed && downloadFailed -> {
-                val confirm = LocalConfirmLink.current
+                val confirm = LocalConfirmLink.current ?: NoopConfirmLink
                 Text(
                     url,
                     color = NameInk,
@@ -2360,7 +2484,10 @@ private fun ChatRemoteImage(url: String, alt: String, lockSlot: Boolean = false)
             else -> AsyncImage(
                 model = model,
                 contentDescription = alt.ifBlank { "图片" },
-                modifier = Modifier.fillMaxSize().clickable { zoomed = true },
+                modifier = Modifier.fillMaxSize().clickable {
+                    zoomedOriginRect = boundsRef.rect
+                    zoomed = true
+                },
                 contentScale = ContentScale.Fit,
                 onSuccess = { state ->
                     if (url !in frames) {
@@ -2661,11 +2788,9 @@ private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error:
                         contentDescription = if (tableCopied) "已复制表格" else "复制表格",
                         tint = if (tableCopied) AccentInk else MutedInk,
                         onClick = {
-                            context.getSystemService(android.content.ClipboardManager::class.java)
-                                .setPrimaryClip(
-                                    android.content.ClipData.newPlainText("Aster 表格", markdownTableToTsv(table))
-                                )
-                            tableCopied = true
+                            if (copyToClipboardSafely(context, "Aster 表格", markdownTableToTsv(table))) {
+                                tableCopied = true
+                            }
                         }
                     )
                 }
@@ -2902,15 +3027,21 @@ internal fun ModelWorkingFoot(caption: String) {
     }
 }
 
-private val LocalConfirmLink = staticCompositionLocalOf<(String) -> Unit> { {} }
+private val NoopConfirmLink: (String) -> Unit = {}
+private val LocalConfirmLink = staticCompositionLocalOf<((String) -> Unit)?> { null }
 private val LocalMessageCitations = staticCompositionLocalOf<List<ChatCitation>> { emptyList() }
 private val INLINE_CITATION_REGEX = Regex("^\\[(\\d{1,2})]")
 
 @Composable
 private fun LinkConfirm(content: @Composable () -> Unit) {
+    if (LocalConfirmLink.current != null) {
+        content()
+        return
+    }
     var pending by remember { mutableStateOf<String?>(null) }
     val handler = LocalUriHandler.current
-    CompositionLocalProvider(LocalConfirmLink provides { pending = it }) { content() }
+    val onConfirm = remember { { url: String -> pending = url } }
+    CompositionLocalProvider(LocalConfirmLink provides onConfirm) { content() }
     val url = pending ?: return
     AdConfirmDialog(
         title = "打开外部链接",
@@ -2928,7 +3059,7 @@ private fun LinkConfirm(content: @Composable () -> Unit) {
 
 @Composable
 private fun inlineMarkdown(text: String): AnnotatedString {
-    val confirmLink = LocalConfirmLink.current
+    val confirmLink = LocalConfirmLink.current ?: NoopConfirmLink
     val citations = LocalMessageCitations.current
     val nameInk = NameInk
     val accentInk = AccentInk

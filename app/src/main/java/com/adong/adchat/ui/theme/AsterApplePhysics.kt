@@ -58,6 +58,7 @@ object AsterSpring {
     private val RELEASE_HORIZONTAL = spring<Any>(dampingRatio = 0.54f, stiffness = 440f)
     private val RELEASE_VERTICAL = spring<Any>(dampingRatio = 0.62f, stiffness = 320f)
     private val SETTLE = spring<Any>(dampingRatio = 0.72f, stiffness = 300f)
+    private val FADE_OUT: FiniteAnimationSpec<Float> = tween(durationMillis = 110)
 
     @Suppress("UNCHECKED_CAST")
     fun <T> jelly(): SpringSpec<T> = JELLY as SpringSpec<T>
@@ -84,6 +85,9 @@ object AsterSpring {
     fun <T> settle(): SpringSpec<T> = SETTLE as SpringSpec<T>
 
     fun <T> gentleBounce(): SpringSpec<T> = jelly()
+
+    /** Critically damped non-overshooting exit fade so leaving layers never linger over entering content. */
+    fun fadeOutSpec(): FiniteAnimationSpec<Float> = FADE_OUT
 
     fun <T> motion(enabled: Boolean, spec: () -> SpringSpec<T>): FiniteAnimationSpec<T> =
         if (enabled) spec() else snap()

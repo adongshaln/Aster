@@ -331,6 +331,176 @@ class MainViewModelStateTest {
         assertFalse(ConfigStore(application).load().enterToSend)
     }
 
+    @Test fun deleteActiveConversationClearsAttachmentsRestoresNewDraftAndClearsRecovery() {
+        val old = savedConversationWithDraft()
+        ConversationStore(application).saveStreamRecovery(old.copy(title = "恢复检查点"))
+        val vm = createViewModel()
+        vm.chatAttachments += ChatImageAttachment(uri = "file:///leaked.jpg", name = "leaked.jpg")
+        vm.pendingScrollToMessageId = 101L
+
+        vm.deleteConversation(old.id)
+
+        assertNull(vm.activeConversationId)
+        assertNull(vm.pendingScrollToMessageId)
+        assertTrue(vm.messages.isEmpty())
+        assertTrue(vm.chatAttachments.isEmpty())
+        assertEquals("新会话的未发送草稿", vm.chatInput)
+        val recoveryPrefs = application.getSharedPreferences("adchat_stream_recovery", Context.MODE_PRIVATE)
+        assertNull(recoveryPrefs.getString("active_stream_v1", null))
+    }
+
+    @Test fun transientTitleSummaryFailureAllowsRetryOnNextTurn() {
+        val titleAttempts = AtomicInteger()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return if (request.body.readUtf8().contains("根据对话写一个不超过16个字")) {
+                    if (titleAttempts.incrementAndGet() == 1) MockResponse().setResponseCode(500).setBody("server error")
+                    else completion("重试成功标题")
+                } else completion("收到回复")
+            }
+        }
+        val vm = createViewModel()
+        repeat(2) { turn ->
+            vm.messages += ChatMessage(role = "user", content = "问题$turn")
+            vm.messages += ChatMessage(role = "assistant", content = "回答$turn")
+        }
+
+        vm.sendMessage("第三轮")
+        await { !vm.isChatLoading && idle(vm) }
+        assertEquals(1, titleAttempts.get())
+        assertFalse(vm.conversations.single().titleSummarized)
+
+        vm.sendMessage("第四轮")
+        await { !vm.isChatLoading && idle(vm) }
+        assertEquals(2, titleAttempts.get())
+        assertTrue(vm.conversations.single().titleSummarized)
+        assertEquals("重试成功标题", vm.conversations.single().title)
+    }
+
+    @Test fun openConversationAtMessageSwitchesAndSetsTarget() {
+        val first = Conversation(
+            id = "conv-a", title = "会话 A", profileId = "test", model = "gemini-test", updatedAt = 200L,
+            messages = listOf(
+                ChatMessage(id = 201L, role = "user", content = "A 问"),
+                ChatMessage(id = 202L, role = "assistant", content = "A 答")
+            )
+        )
+        val second = Conversation(
+            id = "conv-b", title = "会话 B", profileId = "test", model = "gemini-test", updatedAt = 100L,
+            messages = listOf(
+                ChatMessage(id = 301L, role = "user", content = "B 问"),
+                ChatMessage(id = 302L, role = "assistant", content = "B 答")
+            )
+        )
+        ConversationStore(application).save(listOf(first, second))
+        val vm = createViewModel()
+        assertEquals("conv-a", vm.activeConversationId)
+
+        vm.openConversationAtMessage("conv-b", 302L)
+        assertEquals("conv-b", vm.activeConversationId)
+        assertEquals(302L, vm.pendingScrollToMessageId)
+
+        vm.pendingScrollToMessageId = null
+        vm.openConversationAtMessage("conv-b", 301L)
+        assertEquals("conv-b", vm.activeConversationId)
+        assertEquals(301L, vm.pendingScrollToMessageId)
+
+        vm.pendingScrollToMessageId = null
+        vm.openConversationAtMessage("non-existent", 999L)
+        assertEquals("conv-b", vm.activeConversationId)
+        assertNull(vm.pendingScrollToMessageId)
+    }
+
+    @Test fun stoppingEmptyContinuationRemovesDanglingPillAndRestoresStoppedState() {
+        val requestStarted = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestStarted.countDown()
+                releaseServer.await(8, TimeUnit.SECONDS)
+                return completion("不会送达")
+            }
+        }
+        val vm = createViewModel()
+        try {
+            vm.messages += ChatMessage(id = 401L, role = "user", content = "写一段故事")
+            vm.messages += ChatMessage(id = 402L, role = "assistant", content = "从前有座山", isStopped = true)
+
+            vm.retryMessage(402L)
+            await { requestStarted.count == 0L }
+            assertTrue(vm.isChatLoading)
+
+            vm.stopGeneration()
+            await { !vm.isChatLoading && idle(vm) }
+
+            assertEquals(2, vm.messages.size)
+            assertFalse(vm.messages.any { it.isContinuation })
+            assertEquals(402L, vm.messages.last().id)
+            assertTrue(vm.messages.last().isStopped)
+            assertFalse(vm.messages.last().isInterrupted)
+        } finally {
+            releaseServer.countDown()
+        }
+    }
+
+    @Test fun deleteProfileNoticeShowsAffectedCountNotRawUuids() {
+        val config = ConfigStore(application).load()
+        val extra = config.chatProfile().copy(id = "extra-profile", name = "备用接口", chatModel = "extra-model")
+        ConfigStore(application).save(config.copy(profiles = config.profiles + extra))
+        val conv = Conversation(
+            id = "conv-uuid-1234", title = "测试对话", profileId = extra.id, model = extra.chatModel,
+            messages = listOf(ChatMessage(id = 501L, role = "user", content = "hi"))
+        )
+        ConversationStore(application).save(listOf(conv))
+        val vm = createViewModel()
+
+        vm.deleteProfile(extra.id)
+
+        val message = vm.notice.orEmpty()
+        assertTrue("Expected count in notice, got: $message", message.contains("1 个使用它的对话"))
+        assertFalse("Notice must not leak raw UUID: $message", message.contains("conv-uuid-1234"))
+    }
+
+    @Test fun expiredHistoricalImageAttachmentDoesNotBlockSubsequentSend() {
+        server.enqueue(completion("继续回答成功"))
+        val vm = createViewModel()
+        val expired = ChatImageAttachment(id = "expired-1", uri = "content://com.example.revoked/missing.jpg", name = "missing.jpg")
+        vm.messages += ChatMessage(id = 601L, role = "user", content = "早前的图", attachments = listOf(expired))
+        vm.messages += ChatMessage(id = 602L, role = "assistant", content = "早前的回复")
+
+        vm.sendMessage("新问题")
+
+        await { !vm.isChatLoading && server.requestCount == 1 }
+        assertEquals("继续回答成功", vm.messages.last().content)
+        assertFalse(vm.messages.last().isError)
+        assertTrue(vm.notice.orEmpty().contains("图片已失效"))
+    }
+
+    @Test fun onClearedFlushesPendingConversationSaveImmediately() {
+        val old = savedConversationWithDraft()
+        val store = ViewModelStore()
+        val vm = MainViewModel(application)
+        store.put("flush-test", vm)
+
+        vm.renameConversation(old.id, "销毁前立刻改名")
+        store.clear()
+
+        val persisted = ConversationStore(application).load().single()
+        assertEquals("销毁前立刻改名", persisted.title)
+    }
+
+    @Test fun capturedContextUsageSnapshotIsIsolatedFromLaterMutations() {
+        val vm = createViewModel()
+        vm.messages += ChatMessage(id = 701L, role = "user", content = "第一句")
+        vm.messages += ChatMessage(id = 702L, role = "assistant", content = "第一句回复")
+
+        val expected = vm.contextUsage("正在写的草稿")
+        val captured = vm.captureContextUsageInput("正在写的草稿")
+        vm.messages += ChatMessage(id = 703L, role = "user", content = "后续追加的一段非常非常长的消息".repeat(20))
+
+        assertEquals(expected, vm.computeContextUsage(captured))
+    }
+
     private fun savedConversationWithDraft(): Conversation {
         val conversation = Conversation(
             id = "historical-route", title = "历史会话", profileId = "test", model = "historical-model",
