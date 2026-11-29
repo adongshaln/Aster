@@ -799,9 +799,12 @@ class ApiRepository internal constructor(
                         noteWebSearch(root)
                         val choices = root.optJSONArray("choices")
                         val choice = choices?.optJSONObject(0)
-                        if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
+                        val finishReason = choice?.takeUnless { it.isNull("finish_reason") }
+                            ?.optString("finish_reason")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                        if (finishReason != null) {
                             completed = true
-                            outputComplete = choice.optString("finish_reason") == "stop"
+                            outputComplete = finishReason == "stop"
                         }
                         if (root.has("usage") && !root.isNull("usage")) {
                             roundUsage = parseUsage(root)

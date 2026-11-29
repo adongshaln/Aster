@@ -13,6 +13,7 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val DEFAULT_SYSTEM_PROMPT = "你是 Aster 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
@@ -456,9 +457,24 @@ data class TokenUsage(
     val cacheEligible: Boolean get() = inputTokens >= 1024
 }
 
+/** Process-wide monotonic chat message ids so LazyColumn keys never collide across tight loops or restarts. */
+object ChatMessageIds {
+    private val last = AtomicLong(0L)
+
+    fun next(): Long {
+        val now = System.currentTimeMillis() * 1000L
+        return last.updateAndGet { previous -> if (now > previous) now else previous + 1L }
+    }
+
+    /** Advances the high-water mark so newly generated ids always exceed ids loaded from disk. */
+    fun observe(id: Long) {
+        last.updateAndGet { previous -> maxOf(previous, id) }
+    }
+}
+
 @Immutable
 data class ChatMessage(
-    val id: Long = System.nanoTime(),
+    val id: Long = ChatMessageIds.next(),
     val role: String,
     val content: String,
     val attachments: List<ChatImageAttachment> = emptyList(),

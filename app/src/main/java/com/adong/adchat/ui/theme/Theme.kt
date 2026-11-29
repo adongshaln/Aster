@@ -351,6 +351,7 @@ fun AsterTheme(
             amberSoft = androidx.compose.ui.graphics.lerp(AsterPaletteLight.amberSoft, AsterPaletteDark.amberSoft, blend)
         )
     }
+    val colorScheme = remember(palette, dark) { palette.toColorScheme(dark) }
     CompositionLocalProvider(
         LocalAsterPalette provides palette,
         LocalThemeMode provides themeMode,
@@ -358,7 +359,7 @@ fun AsterTheme(
         LocalAsterFontFamily provides fontFamily
     ) {
         MaterialTheme(
-            colorScheme = palette.toColorScheme(dark),
+            colorScheme = colorScheme,
             typography = typography,
             shapes = shapes,
             content = content
