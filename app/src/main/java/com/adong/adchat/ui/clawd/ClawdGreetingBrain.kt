@@ -299,7 +299,7 @@ internal class ClawdGreetingBrain(
     ) {
         fun signatureProgressAt(nowMs: Long): Float {
             val dur = signatureEndMs - signatureStartMs
-            if (dur <= 0L || nowMs < signatureStartMs || nowMs > signatureEndMs) return -1f
+            if (dur <= 0L || nowMs < signatureStartMs || nowMs >= signatureEndMs) return -1f
             return ((nowMs - signatureStartMs).toFloat() / dur.toFloat()).coerceIn(0f, 1f)
         }
     }

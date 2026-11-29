@@ -258,4 +258,28 @@ class ClawdGreetingBrainTest {
         assertNull(ClawdGreetingLook.fromId(null))
         assertNull(ClawdGreetingLook.fromId("nonexistent"))
     }
+
+    @Test
+    fun finishingAnActionTransitionsCleanlyToIdleWithHalfOpenSignatureAndPositiveSleep() {
+        val brain = ClawdGreetingBrain(
+            initialBand = 0,
+            initialRoll = 0,
+            hasModel = true,
+            initialPinnedLook = ClawdGreetingLook.SPROUT,
+        )
+        brain.syncStartClock(1_000L)
+        val endMs = maxOf(brain.state.clipEndMs, brain.state.signatureEndMs)
+        // At exact boundary timestamp, signature must already report inactive (< 0f)
+        assertTrue(brain.state.signatureProgressAt(endMs) < 0f)
+
+        val nextWait = brain.tick(endMs, rig = rig, allowAmbient = true)
+        assertNull(brain.state.clipId)
+        assertTrue("Idle transition must return positive sleep budget", nextWait >= 16L)
+        assertTrue(brain.state.signatureProgressAt(endMs) < 0f)
+
+        // Calling tick again at the exact same timestamp must stay idle and still yield a positive sleep wait
+        val repeatWait = brain.tick(endMs, rig = rig, allowAmbient = true)
+        assertNull(brain.state.clipId)
+        assertTrue(repeatWait >= 16L)
+    }
 }

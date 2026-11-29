@@ -42,6 +42,7 @@ import com.adong.adchat.ui.ForegroundEffect
 import com.adong.adchat.ui.theme.AsterPaletteDark
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -189,7 +190,14 @@ fun ClawdBigOverlay(
                 withFrameNanos { }
             }
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs == frameT && motionEnabled && !wokeBySignal) continue
+            if (nowMs == frameT && motionEnabled && !wokeBySignal) {
+                yield()
+                continue
+            }
+            if (nowMs == frameT && wokeBySignal) {
+                // Defensive yield: even if rapid external signals coalesce within 1ms, never starve the main looper.
+                yield()
+            }
             frameT = nowMs
             val v = runtime.visualAt(nowMs)
             var s = session

@@ -8,46 +8,27 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bedtime
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.Checkroom
-import androidx.compose.material.icons.rounded.DarkMode
-import androidx.compose.material.icons.rounded.Eco
-import androidx.compose.material.icons.rounded.Headphones
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material.icons.rounded.WbSunny
-import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -66,13 +47,15 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -85,35 +68,29 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adong.adchat.ui.ForegroundEffect
 import com.adong.adchat.ui.components.AsterMark
 import com.adong.adchat.ui.theme.AccentInk
-import com.adong.adchat.ui.theme.AccentSoft
 import com.adong.adchat.ui.theme.AsterPaletteDark
 import com.adong.adchat.ui.theme.AsterSpring
-import com.adong.adchat.ui.theme.Hairline
-import com.adong.adchat.ui.theme.Ink
 import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.LocalThemeDark
-import com.adong.adchat.ui.theme.MutedInk
-import com.adong.adchat.ui.theme.OnAccentSoft
-import com.adong.adchat.ui.theme.Surface as PaperSurface
-import com.adong.adchat.ui.theme.SurfaceInset
-import com.adong.adchat.ui.theme.appleSpringPressable
-import com.adong.adchat.ui.theme.rememberAsterClick
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 
 /**
  * 问候语专属「迎宾大 Clawd」控制器句柄，供 `EmptyChat` 把按钮点击 / 问候语点击事件传达给大 Clawd。
@@ -137,13 +114,13 @@ internal fun rememberClawdGreetingController(): ClawdGreetingController = rememb
 }
 
 /**
- * 问候语舞台的独立大号 Clawd 吉祥物（含 7 套可换装形象 + 配套招牌动作）。
+ * 问候语舞台的独立大号 Clawd 吉祥物（含 7 套像素换装形象 + 配套招牌动作 + 复古像素气泡）。
  *
- * - 支持「随时间自动换装」（清晨嫩芽 / 午后墨镜·贝雷·耳机 / 夜晚睡帽·星象巫师）或用户手动一键换装；
- * - 轻点（Tap）：触发当前形象专属招牌动作并切换开场问候语；
- * - 左右横滑大 Clawd：瞬间丝滑切换下一套/上一套形象；
- * - 长按或左右揉头轻抚（Pet）：顺毛比心；
- * - 右侧小巧「装扮」胶囊：展开一行紧凑衣橱条，随时预览并锁定心仪形象或切回自动换装。
+ * - 右侧平时完全留白，没有任何常驻文字介绍或标签；仅在大 Clawd 开口说话时，弹出复古像素风格对话框（12px 像素点阵字体）；
+ * - 轻点（Tap）：演绎当前形象专属招牌动作、弹出像素气泡并换一句开场问候；
+ * - 左右横滑大 Clawd：丝滑切换下一套/上一套形象（睡帽 / 墨镜 / 耳机 / 贝雷帽 / 星象巫师帽 / 嫩芽 / 经典星芒）并自动记忆；
+ * - 长按或揉头轻抚（Pet）：触发专属顺毛比心；
+ * - 动画帧循环严格隔离内部同步与外部唤醒，动作结束后彻底挂起休眠，杜绝主线程空转卡死。
  */
 @Composable
 internal fun ClawdGreetingMascotStage(
@@ -175,6 +152,9 @@ internal fun ClawdGreetingMascotStage(
     val bundle by produceState(ClawdBundleCache.cached, context.applicationContext) {
         value = ClawdBundleCache.load(context.applicationContext)
     }
+    val pixelFont by produceState(ClawdPixelFontCache.cached, context.applicationContext) {
+        value = ClawdPixelFontCache.load(context.applicationContext)
+    }
     val rig = bundle?.rig
 
     val lookStore = remember(context.applicationContext) { ClawdGreetingLookStore(context) }
@@ -188,28 +168,28 @@ internal fun ClawdGreetingMascotStage(
         ).also { it.syncStartClock(SystemClock.elapsedRealtime()) }
     }
     var brainSnapshot by remember { mutableStateOf(brain.state) }
-    var wardrobeOpen by remember { mutableStateOf(false) }
     val wakeChannel = remember { Channel<Unit>(Channel.CONFLATED) }
 
-    fun publishBrainState() {
+    /** 纯 UI 快照同步：严禁向 `wakeChannel` 发信号，仅供帧循环内部调用。 */
+    fun syncBrainSnapshot() {
         val next = brain.state
         if (next != brainSnapshot) {
             brainSnapshot = next
             latestOnSubtitleChanged(next.subtitle)
         }
-        wakeChannel.trySend(Unit)
     }
 
-    // 键盘展开进入紧凑态时自动收起衣橱条，保证问候语空间充足
-    LaunchedEffect(compact) {
-        if (compact && wardrobeOpen) wardrobeOpen = false
+    /** 外部事件触发的状态更新：同步快照并唤醒休眠中的渲染协程。 */
+    fun notifyBrainChanged() {
+        syncBrainSnapshot()
+        wakeChannel.trySend(Unit)
     }
 
     LaunchedEffect(Unit) {
         latestOnSubtitleChanged(brain.state.subtitle)
     }
 
-    // 同步时段 / 问候语槽位 / 模型状态 / 昵称（仅跨时段或模型可用状态切换时重播开场，避免覆盖交互反馈）
+    // 同步时段 / 问候语槽位 / 模型状态 / 昵称（仅跨时段或模型可用状态切换时重播开场）
     var trackedBand by remember { mutableStateOf(band) }
     var trackedHasModel by remember { mutableStateOf(hasModel) }
     LaunchedEffect(band, roll, hasModel, userName) {
@@ -224,12 +204,12 @@ internal fun ClawdGreetingMascotStage(
             nowMs = SystemClock.elapsedRealtime(),
             animateSceneChange = majorContextChanged,
         )
-        publishBrainState()
+        notifyBrainChanged()
     }
 
     LaunchedEffect(compact, rig) {
         brain.onComposerFocusChanged(compact, SystemClock.elapsedRealtime(), rig)
-        publishBrainState()
+        notifyBrainChanged()
     }
 
     // 通过 snapshotFlow 监听草稿末尾标点，不让 EmptyChat 或 ChatScreen 随打字重组
@@ -237,19 +217,20 @@ internal fun ClawdGreetingMascotStage(
         snapshotFlow { latestDraftProvider() }
             .distinctUntilChanged()
             .collect { draft ->
+                val prevSeq = brain.state.clipSeq
                 brain.onDraftChanged(draft, SystemClock.elapsedRealtime(), rig)
-                publishBrainState()
+                if (brain.state.clipSeq != prevSeq) notifyBrainChanged()
             }
     }
 
     DisposableEffect(controller, rig) {
         controller.onGreetingTapped = {
             brain.onGreetingTapped(SystemClock.elapsedRealtime(), rig)
-            publishBrainState()
+            notifyBrainChanged()
         }
         controller.onStarterSelected = { title ->
             brain.onStarterSelected(title, SystemClock.elapsedRealtime(), rig)
-            publishBrainState()
+            notifyBrainChanged()
         }
         onDispose {
             controller.onGreetingTapped = null
@@ -274,7 +255,7 @@ internal fun ClawdGreetingMascotStage(
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         triggerBouncePop()
         val reaction = brain.onTap(SystemClock.elapsedRealtime(), rig)
-        publishBrainState()
+        notifyBrainChanged()
         if (reaction.cycleGreeting) {
             latestOnCycleGreeting()
         }
@@ -284,15 +265,7 @@ internal fun ClawdGreetingMascotStage(
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         triggerBouncePop()
         brain.onPet(SystemClock.elapsedRealtime(), rig)
-        publishBrainState()
-    }
-
-    fun triggerSelectLook(target: ClawdGreetingLook?) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        triggerBouncePop()
-        lookStore.savePinnedLook(target)
-        brain.selectLook(target, SystemClock.elapsedRealtime(), rig)
-        publishBrainState()
+        notifyBrainChanged()
     }
 
     fun triggerCycleLook(step: Int) {
@@ -300,339 +273,263 @@ internal fun ClawdGreetingMascotStage(
         triggerBouncePop()
         val chosen = brain.cycleLook(SystemClock.elapsedRealtime(), rig, step)
         lookStore.savePinnedLook(chosen)
-        publishBrainState()
+        notifyBrainChanged()
     }
 
-    // 尺度动画：常规态 5.0dp/格（80dp 宽大号主角，顶部给巫师帽/睡帽留足空间），键盘展开紧凑态 3.5dp/格
+    // 尺度动画：常规态 5.0dp/格，键盘展开紧凑态 3.5dp/格
     val animatedCellDp by animateFloatAsState(
         targetValue = if (compact) GREETING_CELL_DP_COMPACT else GREETING_CELL_DP_REGULAR,
         animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
         label = "clawd-greeting-scale",
     )
 
-    // 舞台高度 17.6 格（y=0..16.5，顶部的巫师尖帽/星夜睡帽完整展示不裁切）
     val stageWidthDp = (17.5f * animatedCellDp).dp
     val stageHeightDp = (17.6f * animatedCellDp).dp
 
-    Column(
+    Row(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // 像素角色坐标系保持 LTR，避免 RTL 下左右错位
-            androidx.compose.runtime.CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                Box(
-                    modifier = Modifier
-                        .width(stageWidthDp)
-                        .height(stageHeightDp)
-                        .semantics(mergeDescendants = true) {
-                            role = Role.Button
-                            contentDescription = "Aster 迎宾吉祥物 Clawd · ${brainSnapshot.look.label}"
-                            onClick(label = "与 Clawd 互动并切换问候语") {
-                                triggerTap()
-                                true
-                            }
+        // 像素角色坐标系保持 LTR，避免 RTL 下左右错位
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+            Box(
+                modifier = Modifier
+                    .width(stageWidthDp)
+                    .height(stageHeightDp)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Aster 迎宾吉祥物 Clawd"
+                        onClick(label = "与 Clawd 互动") {
+                            triggerTap()
+                            true
                         }
-                        .pointerInput(rig) {
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                down.consume()
-                                val downAt = SystemClock.elapsedRealtime()
-                                val downPos = down.position
-                                var lastPos = downPos
-                                var rubTravel = 0f
-                                var petTriggered = false
-                                var swipeTriggered = false
-                                var maxHorizontalDelta = 0f
-                                val swipeThresholdPx = 30f * d
-                                val rubThresholdPx = 22f * d
-                                val holdJob = scope.launch {
-                                    if (latestMotionEnabled) {
-                                        launch { touchSquashX.animateTo(1.07f, AsterSpring.snappy()) }
-                                        launch { touchSquashY.animateTo(0.91f, AsterSpring.snappy()) }
+                    }
+                    .pointerInput(rig) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            down.consume()
+                            val downAt = SystemClock.elapsedRealtime()
+                            val downPos = down.position
+                            var lastPos = downPos
+                            var rubTravel = 0f
+                            var petTriggered = false
+                            var swipeTriggered = false
+                            var maxHorizontalDelta = 0f
+                            val swipeThresholdPx = 24f * d
+                            val rubThresholdPx = 22f * d
+                            val holdJob = scope.launch {
+                                if (latestMotionEnabled) {
+                                    launch { touchSquashX.animateTo(1.07f, AsterSpring.snappy()) }
+                                    launch { touchSquashY.animateTo(0.91f, AsterSpring.snappy()) }
+                                }
+                                delay(PET_HOLD_MS)
+                                if (!petTriggered && !swipeTriggered && abs(maxHorizontalDelta) < swipeThresholdPx * 0.6f) {
+                                    petTriggered = true
+                                    triggerPet()
+                                }
+                            }
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                        ?: break
+                                    val dxFromStart = change.position.x - downPos.x
+                                    val dyFromStart = change.position.y - downPos.y
+                                    if (abs(dxFromStart) > abs(maxHorizontalDelta)) {
+                                        maxHorizontalDelta = dxFromStart
                                     }
-                                    kotlinx.coroutines.delay(PET_HOLD_MS)
-                                    if (!petTriggered && !swipeTriggered && abs(maxHorizontalDelta) < swipeThresholdPx * 0.6f) {
+                                    if (!change.pressed) {
+                                        change.consume()
+                                        val elapsed = SystemClock.elapsedRealtime() - downAt
+                                        val dist = (change.position - downPos).getDistance()
+                                        if (!petTriggered && !swipeTriggered) {
+                                            // 左右横滑直接切换形象装扮
+                                            if (abs(dxFromStart) >= swipeThresholdPx && abs(dxFromStart) > abs(dyFromStart) * 1.3f && elapsed < 650L) {
+                                                swipeTriggered = true
+                                                triggerCycleLook(if (dxFromStart > 0f) 1 else -1)
+                                            } else if (dist <= touchSlopPx * 1.6f && elapsed < PET_HOLD_MS) {
+                                                triggerTap()
+                                            }
+                                        }
+                                        break
+                                    }
+                                    val step = (change.position - lastPos).getDistance()
+                                    lastPos = change.position
+                                    rubTravel += step
+                                    if (step > 0.5f) change.consume()
+                                    val elapsedNow = SystemClock.elapsedRealtime() - downAt
+                                    if (!petTriggered && !swipeTriggered && elapsedNow >= 220L && rubTravel >= rubThresholdPx && abs(dxFromStart) < swipeThresholdPx) {
                                         petTriggered = true
                                         triggerPet()
                                     }
                                 }
-                                try {
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Main)
-                                        val change = event.changes.firstOrNull { it.id == down.id }
-                                            ?: event.changes.firstOrNull()
-                                            ?: break
-                                        val dxFromStart = change.position.x - downPos.x
-                                        val dyFromStart = change.position.y - downPos.y
-                                        if (abs(dxFromStart) > abs(maxHorizontalDelta)) {
-                                            maxHorizontalDelta = dxFromStart
-                                        }
-                                        if (!change.pressed) {
-                                            change.consume()
-                                            val elapsed = SystemClock.elapsedRealtime() - downAt
-                                            val dist = (change.position - downPos).getDistance()
-                                            if (!petTriggered && !swipeTriggered) {
-                                                // 快速水平横滑：切换形象装扮
-                                                if (abs(dxFromStart) >= swipeThresholdPx && abs(dxFromStart) > abs(dyFromStart) * 1.4f && elapsed < 420L) {
-                                                    swipeTriggered = true
-                                                    triggerCycleLook(if (dxFromStart > 0f) 1 else -1)
-                                                } else if (dist <= touchSlopPx * 1.6f && elapsed < PET_HOLD_MS) {
-                                                    triggerTap()
-                                                }
-                                            }
-                                            break
-                                        }
-                                        val step = (change.position - lastPos).getDistance()
-                                        lastPos = change.position
-                                        rubTravel += step
-                                        if (step > 0.5f) change.consume()
-                                        val elapsedNow = SystemClock.elapsedRealtime() - downAt
-                                        // 慢速揉搓（停顿或来回摩擦）触发顺毛，快速单向滑动留给换装
-                                        if (!petTriggered && !swipeTriggered && elapsedNow >= 220L && rubTravel >= rubThresholdPx && abs(dxFromStart) < swipeThresholdPx) {
-                                            petTriggered = true
-                                            triggerPet()
-                                        }
+                            } finally {
+                                holdJob.cancel()
+                                if (latestMotionEnabled) {
+                                    scope.launch {
+                                        launch { touchSquashX.animateTo(1f, AsterSpring.jelly()) }
+                                        launch { touchSquashY.animateTo(1f, AsterSpring.jelly()) }
                                     }
-                                } finally {
-                                    holdJob.cancel()
-                                    if (latestMotionEnabled) {
-                                        scope.launch {
-                                            launch { touchSquashX.animateTo(1f, AsterSpring.jelly()) }
-                                            launch { touchSquashY.animateTo(1f, AsterSpring.jelly()) }
-                                        }
-                                    } else {
-                                        scope.launch {
-                                            touchSquashX.snapTo(1f)
-                                            touchSquashY.snapTo(1f)
-                                        }
+                                } else {
+                                    scope.launch {
+                                        touchSquashX.snapTo(1f)
+                                        touchSquashY.snapTo(1f)
                                     }
                                 }
                             }
-                        },
-                    contentAlignment = Alignment.BottomCenter,
-                ) {
-                    if (rig == null) {
-                        Box(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(bottom = 8.dp),
-                            contentAlignment = Alignment.BottomCenter,
-                        ) {
-                            AsterMark(Modifier.size(if (compact) 38.dp else 52.dp))
                         }
-                    } else {
-                        GreetingClawdCanvas(
-                            rig = rig,
-                            brain = brain,
-                            snapshot = brainSnapshot,
-                            wakeChannel = wakeChannel,
-                            onBrainUpdated = ::publishBrainState,
-                            cellDp = animatedCellDp,
-                            night = night,
-                            motionEnabled = motionEnabled,
-                            allowAmbient = !compact,
-                            touchSquashX = { touchSquashX.value },
-                            touchSquashY = { touchSquashY.value },
-                        )
-                    }
-                }
-            }
-
-            // 右侧区域：上方灵性低语气泡，下方常驻一枚极简换装小胶囊（非紧凑态）
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(bottom = if (compact) 10.dp else 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                horizontalAlignment = Alignment.Start,
-            ) {
-                val whisperText = brainSnapshot.whisper
-                AnimatedVisibility(
-                    visible = !whisperText.isNullOrBlank(),
-                    enter = if (motionEnabled) {
-                        fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = 0.90f)
-                    } else {
-                        EnterTransition.None
                     },
-                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None,
-                ) {
-                    ClawdWhisperBubble(
-                        text = whisperText.orEmpty(),
+                contentAlignment = Alignment.BottomCenter,
+            ) {
+                if (rig == null) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .padding(bottom = 8.dp),
+                        contentAlignment = Alignment.BottomCenter,
+                    ) {
+                        AsterMark(Modifier.size(if (compact) 38.dp else 52.dp))
+                    }
+                } else {
+                    GreetingClawdCanvas(
+                        rig = rig,
+                        brain = brain,
+                        snapshot = brainSnapshot,
+                        wakeChannel = wakeChannel,
+                        onSnapshotSync = ::syncBrainSnapshot,
+                        cellDp = animatedCellDp,
+                        night = night,
                         motionEnabled = motionEnabled,
-                    )
-                }
-
-                if (!compact) {
-                    ClawdLookTriggerChip(
-                        activeLook = brainSnapshot.look,
-                        isAuto = brainSnapshot.pinnedLook == null,
-                        expanded = wardrobeOpen,
-                        onClick = { wardrobeOpen = !wardrobeOpen },
+                        allowAmbient = !compact,
+                        touchSquashX = { touchSquashX.value },
+                        touchSquashY = { touchSquashY.value },
                     )
                 }
             }
         }
 
-        // 可折叠的横向极简衣橱条：一键试穿 7 套形象或切回「随时间自动换装」
-        AnimatedVisibility(
-            visible = wardrobeOpen && !compact,
-            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None,
+        // 右侧平时完全留白；仅在大 Clawd 开口说话时，弹出复古像素风格对话框 + 12px 像素字体
+        val whisperText = brainSnapshot.whisper
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .padding(bottom = if (compact) 14.dp else 26.dp),
+            contentAlignment = Alignment.BottomStart,
         ) {
-            ClawdWardrobeStrip(
-                activeLook = brainSnapshot.look,
-                pinnedLook = brainSnapshot.pinnedLook,
-                onSelect = { target -> triggerSelectLook(target) },
-                modifier = Modifier.fillMaxWidth(),
-            )
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !whisperText.isNullOrBlank(),
+                enter = if (motionEnabled) {
+                    fadeIn(AsterSpring.editorial()) + scaleIn(
+                        animationSpec = AsterSpring.spatial(),
+                        initialScale = 0.86f,
+                        transformOrigin = TransformOrigin(0f, 0.85f),
+                    )
+                } else {
+                    EnterTransition.None
+                },
+                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None,
+            ) {
+                ClawdPixelSpeechBubble(
+                    text = whisperText.orEmpty(),
+                    font = pixelFont,
+                    night = night,
+                    motionEnabled = motionEnabled,
+                )
+            }
         }
     }
 }
 
+/**
+ * 复古 RPG 像素风格气泡（12px 像素点阵字体 + 切角阶梯描边 + 像素投影 + 指向 Clawd 的像素尾巴）。
+ */
 @Composable
-private fun ClawdLookTriggerChip(
-    activeLook: ClawdGreetingLook,
-    isAuto: Boolean,
-    expanded: Boolean,
-    onClick: () -> Unit,
+private fun ClawdPixelSpeechBubble(
+    text: String,
+    font: ClawdPixelFont?,
+    night: Boolean,
+    motionEnabled: Boolean,
 ) {
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        onClick = rememberAsterClick(onClick),
-        interactionSource = interaction,
-        shape = RoundedCornerShape(999.dp),
-        color = if (expanded) AccentSoft else SurfaceInset.copy(alpha = 0.85f),
-        contentColor = if (expanded) OnAccentSoft else MutedInk,
-        border = BorderStroke(1.dp, if (expanded) AccentInk.copy(alpha = 0.30f) else Hairline),
-        modifier = Modifier
-            .appleSpringPressable(pressedScale = 0.95f, enableHaptics = false, interactionSource = interaction)
-            .semantics {
-                role = Role.Button
-                contentDescription = "切换 Clawd 形象，当前${activeLook.label}"
+    val palette = remember(night) {
+        if (night) {
+            PixelBubblePalette(
+                fillArgb = 0xFF252421.toInt(),
+                borderArgb = 0xFF9E9285.toInt(),
+                shadowArgb = 0xB8090908.toInt(),
+                highlightArgb = 0xFF34322E.toInt(),
+                inkArgb = 0xFFF2ECE1.toInt(),
+            )
+        } else {
+            PixelBubblePalette(
+                fillArgb = 0xFFFFFDF8.toInt(),
+                borderArgb = 0xFF5D4A3F.toInt(),
+                shadowArgb = 0x9AD9CFC0.toInt(),
+                highlightArgb = 0xFFFFFFFF.toInt(),
+                inkArgb = 0xFF2D2621.toInt(),
+            )
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = text
+        },
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        val pixelDp = PIXEL_BUBBLE_FONT_SCALE_DP
+        val maxTextPx = ((maxWidth.value / pixelDp) - 22f).roundToInt().coerceIn(72, 168)
+
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                if (motionEnabled) {
+                    fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
+                } else {
+                    fadeIn(snap()) togetherWith fadeOut(snap())
+                }
             },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-        ) {
-            Icon(
-                imageVector = if (expanded) Icons.Rounded.Checkroom else lookIcon(activeLook),
-                contentDescription = null,
-                tint = if (expanded) AccentInk else AccentInk.copy(alpha = 0.86f),
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = if (isAuto) "${activeLook.badge} · 自动" else activeLook.badge,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            label = "clawd-pixel-bubble-text",
+        ) { line ->
+            val rendered = remember(font, line, maxTextPx, palette) {
+                if (font != null && line.isNotBlank()) {
+                    renderPixelSpeechBubble(font, line, maxTextPx, palette)
+                } else null
+            }
+            if (rendered != null) {
+                val widthDp = (rendered.gridWidth * pixelDp).dp
+                val heightDp = (rendered.gridHeight * pixelDp).dp
+                Canvas(modifier = Modifier.size(widthDp, heightDp)) {
+                    drawImage(
+                        image = rendered.bitmap,
+                        dstOffset = IntOffset.Zero,
+                        dstSize = IntSize(
+                            size.width.roundToInt().coerceAtLeast(1),
+                            size.height.roundToInt().coerceAtLeast(1),
+                        ),
+                        filterQuality = FilterQuality.None,
+                    )
+                }
+            } else if (line.isNotBlank()) {
+                // 首次启动前 ~2ms 字体还在后台解压时的像素风矩形占位
+                Box(
+                    modifier = Modifier
+                        .background(Color(palette.fillArgb), RectangleShape)
+                        .border(1.5.dp, Color(palette.borderArgb), RectangleShape)
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = line,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        color = Color(palette.inkArgb),
+                    )
+                }
+            }
         }
     }
-}
-
-@Composable
-private fun ClawdWardrobeStrip(
-    activeLook: ClawdGreetingLook,
-    pinnedLook: ClawdGreetingLook?,
-    onSelect: (ClawdGreetingLook?) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        WardrobeChoiceChip(
-            label = "随时间",
-            icon = Icons.Rounded.Schedule,
-            selected = pinnedLook == null,
-            onClick = { onSelect(null) },
-        )
-        ClawdGreetingLook.ALL.forEach { look ->
-            WardrobeChoiceChip(
-                label = look.badge,
-                icon = lookIcon(look),
-                selected = pinnedLook == look || (pinnedLook == null && activeLook == look),
-                subtleActive = pinnedLook == null && activeLook == look,
-                onClick = { onSelect(look) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun WardrobeChoiceChip(
-    label: String,
-    icon: ImageVector,
-    selected: Boolean,
-    subtleActive: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val interaction = remember { MutableInteractionSource() }
-    val bg = when {
-        selected && !subtleActive -> AccentSoft
-        subtleActive -> PaperSurface
-        else -> SurfaceInset.copy(alpha = 0.72f)
-    }
-    val fg = when {
-        selected && !subtleActive -> OnAccentSoft
-        subtleActive -> Ink
-        else -> MutedInk
-    }
-    val border = when {
-        selected && !subtleActive -> AccentInk.copy(alpha = 0.36f)
-        subtleActive -> AccentInk.copy(alpha = 0.24f)
-        else -> Hairline
-    }
-    Surface(
-        onClick = rememberAsterClick(onClick),
-        interactionSource = interaction,
-        shape = RoundedCornerShape(999.dp),
-        color = bg,
-        contentColor = fg,
-        border = BorderStroke(1.dp, border),
-        modifier = Modifier
-            .appleSpringPressable(pressedScale = 0.94f, enableHaptics = false, interactionSource = interaction)
-            .semantics {
-                this.selected = selected && !subtleActive
-                role = Role.Button
-            },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (selected) AccentInk else MutedInk,
-                modifier = Modifier.size(13.dp),
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall,
-                maxLines = 1,
-            )
-        }
-    }
-}
-
-private fun lookIcon(look: ClawdGreetingLook): ImageVector = when (look) {
-    ClawdGreetingLook.CLASSIC -> Icons.Rounded.AutoAwesome
-    ClawdGreetingLook.NIGHTCAP -> Icons.Rounded.Bedtime
-    ClawdGreetingLook.SHADES -> Icons.Rounded.WbSunny
-    ClawdGreetingLook.HEADPHONES -> Icons.Rounded.Headphones
-    ClawdGreetingLook.BERET -> Icons.Rounded.Brush
-    ClawdGreetingLook.WIZARD -> Icons.Rounded.DarkMode
-    ClawdGreetingLook.SPROUT -> Icons.Rounded.Eco
 }
 
 private data class SampledGreetingFrame(
@@ -646,7 +543,7 @@ private fun GreetingClawdCanvas(
     brain: ClawdGreetingBrain,
     snapshot: ClawdGreetingBrain.Snapshot,
     wakeChannel: Channel<Unit>,
-    onBrainUpdated: () -> Unit,
+    onSnapshotSync: () -> Unit,
     cellDp: Float,
     night: Boolean,
     motionEnabled: Boolean,
@@ -688,11 +585,12 @@ private fun GreetingClawdCanvas(
     var signatureProgress by remember { mutableFloatStateOf(-1f) }
 
     val latestAllowAmbient by rememberUpdatedState(allowAmbient)
-    val latestOnBrainUpdated by rememberUpdatedState(onBrainUpdated)
+    val latestOnSnapshotSync by rememberUpdatedState(onSnapshotSync)
 
     ForegroundEffect(rig, palArgb, motionEnabled) {
         var lastFrameAtMs = 0L
         var idleEnteredAtMs = -1L
+        var lastIdleWakeMs = -1L
 
         fun renderNow(nowMs: Long): SampledGreetingFrame {
             val st = brain.state
@@ -725,16 +623,17 @@ private fun GreetingClawdCanvas(
 
         val initNow = SystemClock.elapsedRealtime()
         brain.tick(initNow, rig, latestAllowAmbient)
-        latestOnBrainUpdated()
+        latestOnSnapshotSync()
         sampled = renderNow(initNow)
         phaseSec = (initNow % 60_000L) / 1_000f
         signatureProgress = brain.state.signatureProgressAt(initNow)
 
         while (true) {
+            // 只在这里清空旧唤醒；绝不在循环体内部向 wakeChannel 投递信号
             wakeChannel.tryReceive()
             val checkNow = SystemClock.elapsedRealtime()
             val brainNextWait = brain.tick(checkNow, rig, latestAllowAmbient)
-            latestOnBrainUpdated()
+            latestOnSnapshotSync()
             val st = brain.state
             val sigP = st.signatureProgressAt(checkNow)
             val isPureIdle = st.clipId == null && sigP < 0f
@@ -745,7 +644,9 @@ private fun GreetingClawdCanvas(
                     CostumeAnchor(0f, 6f, 0f, 8f, false),
                 )
                 signatureProgress = -1f
-                withTimeoutOrNull(brainNextWait) { wakeChannel.receive() }
+                val sleepMs = brainNextWait.coerceAtLeast(16L)
+                val woke = withTimeoutOrNull(sleepMs) { wakeChannel.receive() } != null
+                if (woke && SystemClock.elapsedRealtime() == checkNow) yield()
                 continue
             }
 
@@ -755,20 +656,26 @@ private fun GreetingClawdCanvas(
                 sampled = renderNow(checkNow)
                 phaseSec = (checkNow % 60_000L) / 1_000f
                 signatureProgress = -1f
-                // 耳机/睡帽/嫩芽在进入空闲前 3 秒多保留轻缓微动，之后完全进入 LTPO 眨眼休眠省电
                 val idleBlinkWait = computeIdleWakeDelayMs(checkNow, idleElapsed)
                 val sleepMs = minOf(idleBlinkWait, brainNextWait).coerceAtLeast(16L)
-                withTimeoutOrNull(sleepMs) { wakeChannel.receive() }
+                val woke = withTimeoutOrNull(sleepMs) { wakeChannel.receive() } != null
+                val afterMs = SystemClock.elapsedRealtime()
+                if (woke && afterMs == lastIdleWakeMs) {
+                    // 防御性让出帧权：即使极短时间内连续收到外部信号，也绝不阻塞主线程 Looper
+                    yield()
+                }
+                lastIdleWakeMs = afterMs
                 continue
             }
 
             idleEnteredAtMs = -1L
+            lastIdleWakeMs = -1L
             withFrameNanos { }
             val nowMs = SystemClock.elapsedRealtime()
             if (nowMs - lastFrameAtMs < GREETING_FRAME_INTERVAL_MS) continue
             lastFrameAtMs = nowMs
             brain.tick(nowMs, rig, latestAllowAmbient)
-            latestOnBrainUpdated()
+            latestOnSnapshotSync()
             sampled = renderNow(nowMs)
             phaseSec = (nowMs % 60_000L) / 1_000f
             signatureProgress = brain.state.signatureProgressAt(nowMs)
@@ -798,7 +705,6 @@ private fun GreetingClawdCanvas(
         val extraPose = if (motionEnabled) ClawdCostumeArt.extraPoseFor(sigMotion) else ClawdCostumeArt.ExtraPose()
 
         translate(left = originOffsetX, top = originOffsetY) {
-            // 脚下随形象呼应的柔和光晕
             drawOval(
                 brush = Brush.radialGradient(
                     colors = listOf(glowColor, Color.Transparent),
@@ -840,7 +746,6 @@ private fun GreetingClawdCanvas(
                 }
             }
 
-            // 经典星芒装扮：保留标志性 5×5 Aster 像素星芒
             if (activeLook == ClawdGreetingLook.CLASSIC) {
                 val hasOverheadProp = currentFrame.parts.any { it.part == "sym" || it.part == "propA" || it.part == "propB" }
                 if (!hasOverheadProp) {
@@ -910,41 +815,6 @@ private fun DrawScope.drawPixelAsterStar(
     }
 }
 
-@Composable
-private fun ClawdWhisperBubble(
-    text: String,
-    motionEnabled: Boolean,
-) {
-    Surface(
-        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomEnd = 16.dp, bottomStart = 5.dp),
-        color = PaperSurface,
-        border = BorderStroke(1.dp, Hairline),
-        shadowElevation = 0.dp,
-        modifier = Modifier.widthIn(max = 220.dp),
-    ) {
-        AnimatedContent(
-            targetState = text,
-            transitionSpec = {
-                if (motionEnabled) {
-                    fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
-                } else {
-                    fadeIn(snap()) togetherWith fadeOut(snap())
-                }
-            },
-            label = "clawd-whisper-text",
-        ) { line ->
-            Text(
-                text = line,
-                style = MaterialTheme.typography.labelMedium.copy(lineHeight = 17.sp),
-                color = Ink.copy(alpha = 0.88f),
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-            )
-        }
-    }
-}
-
 private fun sampleGreetingClipFrame(
     rig: RigData,
     cache: BigSpriteCache,
@@ -995,3 +865,4 @@ private const val GREETING_CELL_DP_REGULAR = 5.0f
 private const val GREETING_CELL_DP_COMPACT = 3.5f
 private const val GREETING_FRAME_INTERVAL_MS = 40L
 private const val PET_HOLD_MS = 280L
+private const val PIXEL_BUBBLE_FONT_SCALE_DP = 1.15f
