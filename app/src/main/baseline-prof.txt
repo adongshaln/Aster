@@ -1,0 +1,83 @@
+# ==============================================================================
+# Aster (com.adong.adchat) Application Baseline Profile (HRF)
+# Compiled by AGP 8.8.2 + R8 into assets/dexopt/baseline.prof for sideloaded /
+# direct-install Release APKs (installed on-device via androidx.profileinstaller).
+# ==============================================================================
+
+# Cold-start Application & Activity entry points
+Lcom/adong/adchat/AsterApplication;
+HSPLcom/adong/adchat/AsterApplication;->**(**)**
+Lcom/adong/adchat/MainActivity;
+Lcom/adong/adchat/MainActivity$**;
+HSPLcom/adong/adchat/MainActivity;->**(**)**
+HSPLcom/adong/adchat/MainActivity$**;->**(**)**
+Lcom/adong/adchat/MainActivityKt;
+Lcom/adong/adchat/MainActivityKt$**;
+HSPLcom/adong/adchat/MainActivityKt;->**(**)**
+HSPLcom/adong/adchat/MainActivityKt$**;->**(**)**
+
+# Main ViewModel & primary ChatScreen
+Lcom/adong/adchat/ui/MainViewModel;
+Lcom/adong/adchat/ui/MainViewModel$**;
+HSPLcom/adong/adchat/ui/MainViewModel;->**(**)**
+HSPLcom/adong/adchat/ui/MainViewModel$**;->**(**)**
+Lcom/adong/adchat/ui/screens/ChatScreenKt;
+Lcom/adong/adchat/ui/screens/ChatScreenKt$**;
+HSPLcom/adong/adchat/ui/screens/ChatScreenKt;->**(**)**
+HSPLcom/adong/adchat/ui/screens/ChatScreenKt$**;->**(**)**
+
+# Theme & Apple-tuned spring physics
+Lcom/adong/adchat/ui/theme/ThemeKt;
+Lcom/adong/adchat/ui/theme/ThemeKt$**;
+Lcom/adong/adchat/ui/theme/AsterPalette;
+HSPLcom/adong/adchat/ui/theme/ThemeKt;->**(**)**
+HSPLcom/adong/adchat/ui/theme/ThemeKt$**;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AsterPalette;->**(**)**
+Lcom/adong/adchat/ui/theme/AsterApplePhysicsKt;
+Lcom/adong/adchat/ui/theme/AsterApplePhysicsKt$**;
+Lcom/adong/adchat/ui/theme/AsterSpring;
+HSPLcom/adong/adchat/ui/theme/AsterApplePhysicsKt;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AsterApplePhysicsKt$**;->**(**)**
+HSPLcom/adong/adchat/ui/theme/AsterSpring;->**(**)**
+
+# Core Conversation UI, Design System & Header
+Lcom/adong/adchat/ui/components/ConversationUiKt;
+Lcom/adong/adchat/ui/components/ConversationUiKt$**;
+HSPLcom/adong/adchat/ui/components/ConversationUiKt;->**(**)**
+HSPLcom/adong/adchat/ui/components/ConversationUiKt$**;->**(**)**
+Lcom/adong/adchat/ui/components/AsterDesignKt;
+Lcom/adong/adchat/ui/components/AsterDesignKt$**;
+HSPLcom/adong/adchat/ui/components/AsterDesignKt;->**(**)**
+HSPLcom/adong/adchat/ui/components/AsterDesignKt$**;->**(**)**
+Lcom/adong/adchat/ui/components/ConversationHeaderKt;
+Lcom/adong/adchat/ui/components/ConversationHeaderKt$**;
+HSPLcom/adong/adchat/ui/components/ConversationHeaderKt;->**(**)**
+HSPLcom/adong/adchat/ui/components/ConversationHeaderKt$**;->**(**)**
+
+# Streaming Markdown & Syntax Highlighting hot paths
+Lcom/adong/adchat/ui/markdown/CodeSyntaxHighlighter;
+HSPLcom/adong/adchat/ui/markdown/CodeSyntaxHighlighter;->**(**)**
+Lcom/adong/adchat/ui/markdown/MarkdownTableParserKt;
+HSPLcom/adong/adchat/ui/markdown/MarkdownTableParserKt;->**(**)**
+
+# Persistence, Config, Networking & SSE Streaming hot paths
+Lcom/adong/adchat/data/ConversationStore;
+Lcom/adong/adchat/data/ConversationStoreKt;
+HSPLcom/adong/adchat/data/ConversationStore;->**(**)**
+HSPLcom/adong/adchat/data/ConversationStoreKt;->**(**)**
+Lcom/adong/adchat/data/ConfigStore;
+HSPLcom/adong/adchat/data/ConfigStore;->**(**)**
+Lcom/adong/adchat/data/ApiRepository;
+Lcom/adong/adchat/data/ApiRepository$**;
+HSPLcom/adong/adchat/data/ApiRepository;->**(**)**
+HSPLcom/adong/adchat/data/ApiRepository$**;->**(**)**
+Lcom/adong/adchat/data/NetworkTrust;
+Lcom/adong/adchat/data/NetworkTrustKt;
+HSPLcom/adong/adchat/data/NetworkTrust;->**(**)**
+HSPLcom/adong/adchat/data/NetworkTrustKt;->**(**)**
+Lcom/adong/adchat/data/ServerSentEventsKt;
+Lcom/adong/adchat/data/ServerSentEventsKt$**;
+HSPLcom/adong/adchat/data/ServerSentEventsKt;->**(**)**
+HSPLcom/adong/adchat/data/ServerSentEventsKt$**;->**(**)**
+Lcom/adong/adchat/data/SharedHttp;
+HSPLcom/adong/adchat/data/SharedHttp;->**(**)**
