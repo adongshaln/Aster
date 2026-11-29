@@ -4,21 +4,18 @@ package com.adong.adchat.ui.rp
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -150,6 +147,10 @@ import java.util.Locale
 
 private val OPENING_HTML = Regex("<(?:div|span|style|html|body|details|section|article|table|img|iframe)\\b", RegexOption.IGNORE_CASE)
 
+/** Session-scoped cache key so branched sessions sharing message ids never collide in [HtmlHeightCache]. */
+internal fun rpMessageHeightKey(sessionId: String, messageId: Long, swipeIndex: Int): String =
+    "$sessionId:$messageId:$swipeIndex"
+
 /**
  * Unified RP surface: one session = a config panel (card import or plain-text setup) plus a chat.
  * Reuses the main chat composer and structured renderer; nothing here runs at app startup.
@@ -161,6 +162,7 @@ fun RpScreen(
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    LaunchedEffect(Unit) { vm.ensureLoaded() }
     val session = vm.activeSession
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -192,7 +194,7 @@ fun RpScreen(
     }
     val userName = vm.cachedUserName
     val helper = session?.let { s -> remember(s.id) { vm.helperFor(s) } }
-    val listState = rememberLazyListState()
+    val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     val cardPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -233,98 +235,6 @@ fun RpScreen(
     }
 
     LaunchedEffect(vm.setupRequest) { if (vm.setupRequest > 0) openConfig() }
-    // Scrolling follows the chat page: follow while the reader is at the bottom, pause on drag,
-    // resume at the end; the keyboard only drags the list along when already at the bottom.
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val userDragging by listState.interactionSource.collectIsDraggedAsState()
-    var autoFollow by remember { mutableStateOf(true) }
-    var composerFocused by remember { mutableStateOf(false) }
-    var composerHeightPx by remember { mutableIntStateOf(0) }
-    val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
-    val composerClearance = composerHeight + 18.dp
-    val hasReplyFooter = if (vm.generating) {
-        vm.generationType !in setOf(RpGenerationType.Swipe, RpGenerationType.Continue, RpGenerationType.Impersonate)
-    } else session?.messages?.lastOrNull()?.isUser == true
-    val tailIndex = (session?.messages?.size ?: 0) + if (hasReplyFooter) 1 else 0
-    val latestTailIndex by rememberUpdatedState(tailIndex)
-    val hasMessages by rememberUpdatedState(session?.messages?.isNotEmpty() == true)
-    val listScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
-    LaunchedEffect(session?.id) {
-        autoFollow = true
-        if (hasMessages) listState.scrollToItem(latestTailIndex)
-    }
-    LaunchedEffect(listState) {
-        snapshotFlow { Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward) }
-            .collect { (dragging, scrolling, canScrollForward) ->
-                if (dragging) autoFollow = false
-                else if (!scrolling && !canScrollForward) autoFollow = true
-            }
-    }
-    LaunchedEffect(session?.messages?.size, vm.generating) {
-        if (hasMessages && autoFollow && !userDragging) listState.animateScrollToItem(latestTailIndex)
-    }
-    // Observe tokens in the coroutine, not as an effect key: only the live reply should recompose.
-    // Coalesce bursts at frame boundaries instead of jumping once every 120 characters.
-    val focusManager = LocalFocusManager.current
-    val keyboard = LocalSoftwareKeyboardController.current
-    val dismissThresholdPx = with(density) { 36.dp.toPx() }
-    val currentComposerFocused by rememberUpdatedState(composerFocused)
-    val dismissImeOnScroll = remember(dismissThresholdPx, focusManager, keyboard) {
-        object : NestedScrollConnection {
-            private var downwardDragPx = 0f
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!currentComposerFocused || source != NestedScrollSource.UserInput) {
-                    downwardDragPx = 0f
-                    return Offset.Zero
-                }
-                if (available.y > 0f) {
-                    downwardDragPx += available.y
-                    if (downwardDragPx >= dismissThresholdPx) {
-                        downwardDragPx = 0f
-                        focusManager.clearFocus()
-                        keyboard?.hide()
-                    }
-                } else if (available.y < -4f) {
-                    downwardDragPx = 0f
-                }
-                return Offset.Zero
-            }
-        }
-    }
-    LaunchedEffect(vm, listState, session?.id) {
-        snapshotFlow {
-            vm.streamingContent.length to vm.streamingReasoning.length
-        }.conflate().collect {
-            if (vm.generating && hasMessages && autoFollow && !userDragging && !composerFocused) {
-                try {
-                    withFrameNanos { }
-                    if (autoFollow && !userDragging) {
-                        val layoutInfo = listState.layoutInfo
-                        val total = layoutInfo.totalItemsCount
-                        val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
-                        if (total > 0 && lastVisible != null && lastVisible.index >= total - 2) {
-                            val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
-                            val gap = (lastVisible.offset + lastVisible.size) - viewportBottom
-                            if (gap > 0) listState.scrollBy(gap.toFloat())
-                        } else if (total > 0) {
-                            listState.scrollToItem(latestTailIndex)
-                        }
-                    }
-                } catch (cancelled: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                }
-            }
-        }
-    }
-    val imeInsets = WindowInsets.ime
-    LaunchedEffect(composerFocused, session?.id) {
-        if (!composerFocused) return@LaunchedEffect
-        autoFollow = listState.isCloseToBottom()
-        snapshotFlow { imeInsets.getBottom(density) }.distinctUntilChanged().collect {
-            if (hasMessages && autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
-        }
-    }
     LaunchedEffect(vm.error) {
         vm.error?.let { message ->
             showRpNotice(message)
@@ -335,7 +245,8 @@ fun RpScreen(
         if (vm.draftFocusRequest > 0) runCatching { composerFocusRequester.requestFocus() }
     }
 
-    Surface(color = Canvas, modifier = Modifier.fillMaxSize()) {
+    val screenBackground = MaterialTheme.colorScheme.background
+    Surface(color = screenBackground, modifier = Modifier.fillMaxSize().background(screenBackground)) {
         Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             com.adong.adchat.ui.components.ConversationHeader(
@@ -350,16 +261,115 @@ fun RpScreen(
 
             if (session == null) {
                 RpEmpty(onNew = { newSession() }, modifier = Modifier.weight(1f).fillMaxWidth())
-            } else {
+            } else key(session.id) {
                 val motionEnabled = LocalAsterMotionEnabled.current
+                val isGeneratingSession = vm.generating && vm.generatingSessionId == session.id
                 val scripts = remember(session.config.card, session.cardScriptsAllowed) { vm.helperScripts(session) }
-                if (helper != null && scripts.any { it.enabled }) RpHelperEngine(helper, scripts)
+                if (helper != null && scripts.any { it.enabled }) {
+                    key(session.id) { RpHelperEngine(helper, scripts) }
+                }
                 val regexScripts = remember(session.config.card, session.config.presetId, session.cardRegexAllowed, vm.tavernRegexEnabled, vm.presetConfiguration) {
                     vm.regexScripts(session)
                 }
                 val allowed = vm.scriptsAllowed(session)
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val hasReplyFooter = if (isGeneratingSession) {
+                    vm.generationType !in setOf(RpGenerationType.Swipe, RpGenerationType.Continue, RpGenerationType.Impersonate)
+                } else session.messages.lastOrNull()?.isUser == true
+                val tailIndex = session.messages.size + if (hasReplyFooter) 1 else 0
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = if (session.messages.isNotEmpty()) tailIndex else 0
+                )
+                val userDragging by listState.interactionSource.collectIsDraggedAsState()
+                var autoFollow by remember { mutableStateOf(true) }
+                var initializedScroll by remember { mutableStateOf(false) }
+                var composerFocused by remember { mutableStateOf(false) }
+                var composerHeightPx by remember { mutableIntStateOf(0) }
+                val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
+                val composerClearance = composerHeight + 18.dp
+                val latestTailIndex by rememberUpdatedState(tailIndex)
+                val hasMessages by rememberUpdatedState(session.messages.isNotEmpty())
+                val listScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+
+                LaunchedEffect(listState) {
+                    snapshotFlow { Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward) }
+                        .collect { (dragging, scrolling, canScrollForward) ->
+                            if (dragging) autoFollow = false
+                            else if (!scrolling && !canScrollForward) autoFollow = true
+                        }
+                }
+                // First frame on session switch jumps directly; animate only when floors grow in the same session.
+                LaunchedEffect(session.messages.size, isGeneratingSession) {
+                    if (!initializedScroll) {
+                        initializedScroll = true
+                        if (hasMessages) listState.scrollToItem(latestTailIndex)
+                    } else if (hasMessages && autoFollow && !userDragging) {
+                        listState.animateScrollToItem(latestTailIndex)
+                    }
+                }
+                val focusManager = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                val dismissThresholdPx = with(density) { 36.dp.toPx() }
+                val currentComposerFocused by rememberUpdatedState(composerFocused)
+                val dismissImeOnScroll = remember(dismissThresholdPx, focusManager, keyboard) {
+                    object : NestedScrollConnection {
+                        private var downwardDragPx = 0f
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (!currentComposerFocused || source != NestedScrollSource.UserInput) {
+                                downwardDragPx = 0f
+                                return Offset.Zero
+                            }
+                            if (available.y > 0f) {
+                                downwardDragPx += available.y
+                                if (downwardDragPx >= dismissThresholdPx) {
+                                    downwardDragPx = 0f
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                }
+                            } else if (available.y < -4f) {
+                                downwardDragPx = 0f
+                            }
+                            return Offset.Zero
+                        }
+                    }
+                }
+                // Observe tokens in the coroutine, not as an effect key: only the live reply should recompose.
+                LaunchedEffect(vm, listState) {
+                    snapshotFlow {
+                        vm.streamingContent.length to vm.streamingReasoning.length
+                    }.conflate().collect {
+                        if (vm.generating && vm.generatingSessionId == session.id && hasMessages && autoFollow && !userDragging && !composerFocused) {
+                            try {
+                                withFrameNanos { }
+                                if (autoFollow && !userDragging) {
+                                    val layoutInfo = listState.layoutInfo
+                                    val total = layoutInfo.totalItemsCount
+                                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                                    if (total > 0 && lastVisible != null && lastVisible.index >= total - 2) {
+                                        val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+                                        val gap = (lastVisible.offset + lastVisible.size) - viewportBottom
+                                        if (gap > 0) listState.scrollBy(gap.toFloat())
+                                    } else if (total > 0) {
+                                        listState.scrollToItem(latestTailIndex)
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                            }
+                        }
+                    }
+                }
+                val imeInsets = WindowInsets.ime
+                LaunchedEffect(composerFocused) {
+                    if (!composerFocused) return@LaunchedEffect
+                    autoFollow = listState.isCloseToBottom()
+                    snapshotFlow { imeInsets.getBottom(density) }.distinctUntilChanged().collect {
+                        if (hasMessages && autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
+                    }
+                }
+
                 Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
-                    if (session.messages.isEmpty() && !vm.generating) {
+                    if (session.messages.isEmpty() && !isGeneratingSession) {
                         RpEmpty(
                             title = session.config.card.name.ifBlank { "新剧情" },
                             subtitle = "直接写下你的第一句行动或对话，${session.config.card.macroName.ifBlank { "角色" }}会回应你。",
@@ -391,7 +401,7 @@ fun RpScreen(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 24.dp)
                     )
                     RpJumpToBottom(
-                        listState = listState, loading = vm.generating,
+                        listState = listState, loading = isGeneratingSession,
                         onClick = { autoFollow = true; scope.launch { listState.animateScrollToItem(latestTailIndex) } },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 8.dp)
                     )
@@ -403,7 +413,7 @@ fun RpScreen(
                         AnimatedVisibility(
                             visible = helper != null && allowed && helper.buttons.isNotEmpty(),
                             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                            exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                         ) {
                             if (helper != null && allowed && helper.buttons.isNotEmpty()) {
                                 Row(
@@ -710,10 +720,11 @@ private fun RpComposerBar(
     onFocusChange: (Boolean) -> Unit
 ) {
     val needsModel = session.model.isBlank()
+    val generatingSession = vm.generating && vm.generatingSessionId == session.id
     ConversationComposer(
         value = vm.draft,
         attachments = emptyList(),
-        loading = vm.generating,
+        loading = generatingSession,
         attachmentLoading = false,
         onValueChange = { vm.draft = it },
         onOptionsClick = onOpenTools,
@@ -768,10 +779,13 @@ private fun RpConversation(
     modifier: Modifier = Modifier
 ) {
     val characterName = session.config.card.macroName.ifBlank { "角色" }
-    val macros = remember(session.id, session.config.card, userName, session.messages, session.model) { vm.macroContext(session) }
-    val generating = vm.generating
-    val swipingLast = generating && vm.generationType == RpGenerationType.Swipe
-    val continuing = generating && vm.generationType == RpGenerationType.Continue
+    val macros = remember(session.id, session.config.card, userName, session.personaId, vm.personas, session.model) {
+        vm.macroContext(session)
+    }
+    val worldKey = vm.worldBookKey(session)
+    val generatingSession = vm.generating && vm.generatingSessionId == session.id
+    val swipingLast = generatingSession && vm.generationType == RpGenerationType.Swipe
+    val continuing = generatingSession && vm.generationType == RpGenerationType.Continue
     LazyColumn(
         state = listState,
         modifier = modifier,
@@ -794,6 +808,7 @@ private fun RpConversation(
                 return@itemsIndexed
             }
             RpMessageItem(
+                sessionId = session.id,
                 message = message,
                 index = index,
                 characterName = characterName,
@@ -801,7 +816,7 @@ private fun RpConversation(
                 macros = macros,
                 depth = session.messages.lastIndex - index,
                 isLast = isLast,
-                generating = generating,
+                generating = vm.generating,
                 swipeable = isLast && !message.isUser && !message.isError && (message.swipeCount > 1 || index > 0),
                 onSwipe = vm::swipe,
                 onPanelAction = onPanelAction,
@@ -814,20 +829,20 @@ private fun RpConversation(
                 scriptsAllowed = scriptsAllowed,
                 revision = helper?.revision(message.id) ?: 0,
                 templates = vm.templatesEnabled,
-                modifier = Modifier.animateItem(),
+                worldKey = worldKey,
                 buildPresentation = { content, role ->
                     vm.presentation(session, index, content, role, session.messages.lastIndex - index, regexScripts, macros, helper?.revision(message.id) ?: 0)
                 }
             )
         }
-        if (generating && !swipingLast && !continuing && vm.generationType != RpGenerationType.Impersonate) {
+        if (generatingSession && !swipingLast && !continuing && vm.generationType != RpGenerationType.Impersonate) {
             item(key = "rp-streaming") {
                 RpStreamingItem(vm.streamingContent, vm.streamingReasoning, characterName, regexScripts, macros)
             }
         }
-        if (!generating && session.messages.lastOrNull()?.isUser == true) {
+        if (!generatingSession && session.messages.lastOrNull()?.isUser == true) {
             item(key = "rp-resume") {
-                Box(Modifier.fillMaxWidth().animateItem(), contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                     AsterPillButton(
                         text = "轮到 $characterName 了 · 点按让 TA 回应",
                         compact = true,
@@ -844,11 +859,26 @@ private fun RpConversation(
 private fun RpHelperEngine(helper: RpTavernHelper, scripts: List<RpHelperScript>) {
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val document = remember(scripts) { HtmlPreviewDocument.engine(scripts, TavernHelperAssets.bundle(context)) }
+    val bundle by produceState(initialValue = TavernHelperAssets.cachedBundle(), context) {
+        if (value == null) value = TavernHelperAssets.bundleAsync(context)
+    }
+    val resolvedBundle = bundle ?: return
+    val document = remember(scripts, resolvedBundle) { HtmlPreviewDocument.engine(scripts, resolvedBundle) }
     AndroidView(
         factory = { OfflineArtifactView(it) },
         modifier = Modifier.size(0.dp),
-        update = { it.render(document, true, HtmlPreviewDocument.ORIGIN + "/", null, null, helper, lifecycle) {} },
+        update = {
+            it.render(
+                html = document,
+                allowScripts = true,
+                baseUrl = HtmlPreviewDocument.ORIGIN + "/",
+                panelActions = null,
+                onHeight = null,
+                helper = helper,
+                lifecycle = lifecycle,
+                helperIdentity = helper.sessionId
+            ) {}
+        },
         onRelease = OfflineArtifactView::release
     )
 }
@@ -869,6 +899,7 @@ private fun RpSwiper(index: Int, count: Int, canGenerate: Boolean, onSwipe: (Int
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RpMessageItem(
+    sessionId: String,
     message: RpMessage,
     index: Int,
     characterName: String,
@@ -889,6 +920,7 @@ private fun RpMessageItem(
     scriptsAllowed: Boolean,
     revision: Int,
     templates: Boolean,
+    worldKey: String,
     modifier: Modifier = Modifier,
     buildPresentation: (String, String) -> com.adong.adchat.data.story.StoryProsePresentation
 ) {
@@ -924,7 +956,7 @@ private fun RpMessageItem(
                     }
                 }
                 user -> {
-                    val displayText = remember(message.content, regexScripts, macros, depth, templates) {
+                    val displayText = remember(message.content, regexScripts, macros, depth, templates, worldKey) {
                         buildPresentation(message.content, "user").blocks.joinToString("\n\n") { it.text.ifBlank { it.html.orEmpty() } }
                     }
                     // Same bubble language as the chat page: accent tint, 18dp radius, no border.
@@ -963,21 +995,10 @@ private fun RpMessageItem(
                         reasoning = message.current.reasoning, streaming = false, bodyStarted = true
                     )
                     val assistantLongPressInteraction = remember(message.id) { MutableInteractionSource() }
-                    AnimatedContent(
-                        targetState = message.currentIndex,
-                        transitionSpec = {
-                            if (!motionEnabled) {
-                                fadeIn(snap()) togetherWith fadeOut(snap())
-                            } else {
-                                val dir = if (targetState >= initialState) 1 else -1
-                                (fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { it / 16 * dir }) togetherWith
-                                    (fadeOut(AsterSpring.snappy()) + slideOutHorizontally(AsterSpring.snappy()) { -it / 24 * dir })
-                            }
-                        },
-                        label = "rp-swipe-transition"
-                    ) { swipeIdx ->
+                    val swipeIdx = message.currentIndex
+                    key(swipeIdx) {
                         val swipeContent = message.swipes.getOrNull(swipeIdx)?.content ?: message.content
-                        val presentation = remember(swipeContent, regexScripts, macros, depth, revision, templates) {
+                        val presentation = remember(swipeContent, regexScripts, macros, depth, revision, templates, worldKey) {
                             buildPresentation(swipeContent, "assistant")
                         }
                         Box(
@@ -990,7 +1011,7 @@ private fun RpMessageItem(
                         ) {
                             StoryProseContent(
                                 presentation, streaming = false, onPanelAction = onPanelAction, helper = helper,
-                                messageId = index, revision = revision, heightKey = "${message.id}:$swipeIdx",
+                                messageId = index, revision = revision, heightKey = rpMessageHeightKey(sessionId, message.id, swipeIdx),
                                 allowScripts = scriptsAllowed, remoteMedia = true
                             )
                         }
@@ -1022,7 +1043,7 @@ private fun RpMessageItem(
                     AnimatedVisibility(
                         visible = showDetails,
                         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                     ) {
                         Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
                             com.adong.adchat.ui.screens.RequestTransparencyPanel(message.toChatMessage())
@@ -1043,6 +1064,25 @@ private fun RpStreamingItem(
     regexScripts: List<TavernRegexScript>,
     macros: RpMacroContext
 ) {
+    val latestContent by rememberUpdatedState(content)
+    val latestScripts by rememberUpdatedState(regexScripts)
+    val latestMacros by rememberUpdatedState(macros)
+    var presentation by remember { mutableStateOf<com.adong.adchat.data.story.StoryProsePresentation?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { Triple(latestContent, latestScripts, latestMacros) }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { (text, scripts, macroCtx) ->
+                if (text.isBlank()) {
+                    presentation = null
+                } else {
+                    val built = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        RpPresentation.build(text, "assistant", 0, scripts, macroCtx)
+                    }
+                    presentation = built
+                }
+            }
+    }
     Column(Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
         if (content.isNotBlank() || reasoning.isNotBlank()) com.adong.adchat.ui.components.ConversationAuthor(name = characterName)
         com.adong.adchat.ui.components.ConversationReasoningPanel(
@@ -1051,10 +1091,9 @@ private fun RpStreamingItem(
         if (content.isBlank()) {
             if (reasoning.isBlank()) com.adong.adchat.ui.components.ConversationThinkingIndicator()
         } else {
-            val presentation = remember(content, regexScripts, macros) {
-                RpPresentation.build(content, "assistant", 0, regexScripts, macros)
+            presentation?.let { current ->
+                StoryProseContent(current, streaming = true, allowScripts = false, remoteMedia = true)
             }
-            StoryProseContent(presentation, streaming = true, allowScripts = false, remoteMedia = true)
             com.adong.adchat.ui.screens.ModelWorkingFoot("正在书写…")
         }
     }
@@ -1191,7 +1230,7 @@ private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () ->
             AnimatedVisibility(
                 visible = position == RpPersonaPosition.AtDepth,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 RpField("深度", depth, { depth = it.filter(Char::isDigit) }, "2", singleLine = true, numeric = true)
             }
@@ -1218,7 +1257,7 @@ private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () ->
                 AnimatedVisibility(
                     visible = active,
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1394,7 +1433,7 @@ private fun RpCardAdvanced(config: RpConfig, onConfigChange: (RpConfig) -> Unit)
     AnimatedVisibility(
         visible = open,
         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             RpField("示例对话", card.mesExample, { onConfigChange(config.copy(card = card.copy(mesExample = it))) }, "<START>\n{{user}}: …\n{{char}}: …", minLines = 3, maxHeight = 220.dp)
@@ -1594,7 +1633,7 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (Str
                     AnimatedVisibility(
                         visible = bookExpanded,
                         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             book.book.entries.forEachIndexed { index, entry ->
@@ -1748,7 +1787,7 @@ private fun RpMemoryPanel(vm: RpViewModel, session: RpSession) {
     AnimatedVisibility(
         visible = showSummary,
         enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-        exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
     ) {
         Surface(
             color = SurfaceInset.copy(alpha = 0.6f), shape = AsterShape.control,

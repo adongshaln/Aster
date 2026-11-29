@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,6 +57,7 @@ internal fun StoryProseContent(
             StoryProseSection(
                 title = if (presentation.thinkingIncomplete) "思考 · ${if (streaming) "接收中" else "未完整结束"}" else "思考",
                 text = presentation.thinking,
+                stateKey = "section:thinking",
                 note = "动笔前的推敲，最终稿可能和这里不一样",
                 initiallyExpanded = thoughtsInitiallyExpanded,
                 collapseWhen = bodyStarted,
@@ -66,6 +68,7 @@ internal fun StoryProseContent(
             StoryProseSection(
                 title = if (presentation.planningIncomplete) "规划 · ${if (streaming) "接收中" else "未完整结束"}" else "规划",
                 text = presentation.planning,
+                stateKey = "section:planning",
                 note = "按当前预设的要求，模型先给出的写作安排",
                 initiallyExpanded = thoughtsInitiallyExpanded,
                 collapseWhen = bodyStarted,
@@ -112,7 +115,11 @@ internal fun StoryProseContent(
                         heightKey = heightKey?.let { "$it:$index" },
                         remoteMedia = remoteMedia
                     )
-                    block.title != null -> StoryProseSection(block.title, block.text)
+                    block.title != null -> StoryProseSection(
+                        title = block.title,
+                        text = block.text,
+                        stateKey = "block:$index:${block.title}"
+                    )
                     else -> StructuredMessageText(block.text, streamingLast, false, false)
                 }
             }
@@ -128,12 +135,13 @@ internal fun StoryProseContent(
 private fun StoryProseSection(
     title: String,
     text: String,
+    stateKey: Any = title,
     note: String? = null,
     initiallyExpanded: Boolean = false,
     collapseWhen: Boolean = false,
     featherlight: Boolean = false
 ) {
-    var expanded by rememberSaveable(title, text.hashCode()) { mutableStateOf(initiallyExpanded) }
+    var expanded by rememberSaveable(stateKey) { mutableStateOf(initiallyExpanded) }
     val motionEnabled = LocalAsterMotionEnabled.current
     val interaction = remember { MutableInteractionSource() }
     LaunchedEffect(collapseWhen) {
@@ -179,7 +187,7 @@ private fun StoryProseSection(
             AnimatedVisibility(
                 visible = expanded,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
             ) {
                 Column(
                     Modifier
@@ -244,7 +252,7 @@ private fun StoryProseSection(
             AnimatedVisibility(
                 visible = expanded,
                 enter = if (motionEnabled) expandVertically(AsterSpring.spatial()) + fadeIn(AsterSpring.editorial()) else EnterTransition.None,
-                exit = if (motionEnabled) shrinkVertically(AsterSpring.snappy()) + fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                exit = if (motionEnabled) shrinkVertically(AsterSpring.snappy()) + fadeOut(tween(110)) else ExitTransition.None
             ) {
                 Column(
                     Modifier.padding(start = 14.dp, end = 14.dp, bottom = 14.dp),

@@ -243,13 +243,14 @@ object RpMemory {
         plan: RpMemoryPlan,
         current: () -> List<RpMessage>? = { null }
     ): String {
+        val rpProfile = profile.copy(webSearchEnabled = false, fileCreationEnabled = false)
         val raw = StorySummaryPipeline.run(
             parts = plan.parts,
             load = { node, fingerprint -> store.loadNode(sessionId, node, fingerprint) },
             save = { node, fingerprint, output -> store.saveNode(sessionId, node, fingerprint, output) },
             generate = { input ->
                 api.streamChat(
-                    profile = profile,
+                    profile = rpProfile,
                     model = model,
                     systemPrompt = StorySummaries.prompt,
                     history = listOf(ChatMessage(role = "user", content = input)),

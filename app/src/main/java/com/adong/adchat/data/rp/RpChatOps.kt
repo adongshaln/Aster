@@ -34,7 +34,7 @@ object RpChatOps {
         val index = when {
             target < 0 -> last.swipeCount - 1
             target < last.swipeCount -> target
-            greeting && !session.tainted -> 0
+            greeting -> 0
             else -> return RpSwipeResult.NeedsGeneration
         }
         if (index == last.currentIndex) return RpSwipeResult.None

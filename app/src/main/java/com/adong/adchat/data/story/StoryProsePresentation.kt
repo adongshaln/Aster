@@ -1,5 +1,6 @@
 package com.adong.adchat.data.story
 
+import androidx.compose.runtime.Immutable
 import com.adong.adchat.data.TavernPreset
 import com.adong.adchat.data.TavernPresetRuntime
 import com.adong.adchat.data.TavernRegexOutput
@@ -8,8 +9,10 @@ import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
 
+@Immutable
 data class StoryProseBlock(val text: String, val title: String? = null, val html: String? = null)
 
+@Immutable
 data class StoryProsePresentation(
     val planning: String = "",
     val planningIncomplete: Boolean = false,

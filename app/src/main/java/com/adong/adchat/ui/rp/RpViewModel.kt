@@ -3,6 +3,7 @@ package com.adong.adchat.ui.rp
 import android.app.Application
 import android.widget.Toast
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -56,46 +57,54 @@ import com.adong.adchat.data.rp.prompt.RpRegex
 import com.adong.adchat.data.story.CharacterCardFile
 import com.adong.adchat.data.summary
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * RP session lifecycle + generation with SillyTavern semantics: swipes, continue, impersonate,
  * edit/hide/branch, personas, Author's Note, preset/world-info prompt assembly (RpPromptEngine),
  * ingest regex, native MVU before a reply is shown, and the tavern_helper host for card frontends.
- * Nothing runs at app startup beyond loading persisted sessions.
+ * Nothing runs at app startup; call [ensureLoaded] when entering the RP surface.
  */
 class RpViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = RpStore(application)
-    private val memoryStore = RpMemoryStore(application)
-    private val configStore = ConfigStore(application)
-    private val api = ApiRepository(skillLoader = SkillRuntime.persistent(application))
-    private val tavernPresetStore = TavernPresetStore(application)
-    private val injectionStore = PromptInjectionStore(application)
-    val personaStore = RpPersonaStore(application)
-    val lorebookStore = com.adong.adchat.data.rp.RpLorebookStore(application)
+    private val storeLazy = lazy { RpStore(application) }
+    private val store: RpStore by storeLazy
+    private val memoryStore by lazy { RpMemoryStore(application) }
+    private val configStore by lazy { ConfigStore(application) }
+    private val api by lazy { ApiRepository(skillLoader = SkillRuntime.persistent(application)) }
+    private val tavernPresetStore by lazy { TavernPresetStore(application) }
+    private val injectionStore by lazy { PromptInjectionStore(application) }
+    val personaStore by lazy { RpPersonaStore(application) }
+    val lorebookStore by lazy { com.adong.adchat.data.rp.RpLorebookStore(application) }
     var lorebooks by mutableStateOf<List<com.adong.adchat.data.rp.RpLorebook>>(emptyList())
         private set
     var globalLorebookIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+    var lorebookRevision by mutableIntStateOf(0)
         private set
 
     val sessions = mutableStateListOf<RpSession>()
     var activeSessionId by mutableStateOf<String?>(null)
         private set
     val tavernPresets = mutableStateListOf<TavernPresetSummary>()
-    var tavernRegexEnabled by mutableStateOf(application.getSharedPreferences(PREFS, 0).getBoolean(KEY_REGEX, true))
+    var tavernRegexEnabled by mutableStateOf(true)
         private set
     /** Built-in Prompt Template (EJS) processing for prompts and rendering. */
-    var templatesEnabled by mutableStateOf(application.getSharedPreferences(PREFS, 0).getBoolean(KEY_TEMPLATES, true))
+    var templatesEnabled by mutableStateOf(true)
         private set
     var personas by mutableStateOf<List<RpPersona>>(emptyList())
         private set
 
     var generating by mutableStateOf(false)
+        private set
+    var generatingSessionId by mutableStateOf<String?>(null)
         private set
     var generationType by mutableStateOf(RpGenerationType.Normal)
         private set
@@ -108,7 +117,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     /** Composer draft owned here so /setinput and impersonate can fill it. */
     var draft by mutableStateOf("")
     /** Bumped to move focus into the composer (edit & resend, impersonate). */
-    var draftFocusRequest by mutableStateOf(0)
+    var draftFocusRequest by mutableIntStateOf(0)
         private set
 
     fun loadDraftForEdit(text: String) {
@@ -122,9 +131,16 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     private var generationJob: Job? = null
     private val memoryJobs = mutableMapOf<String, Job>()
     private val helpers = mutableMapOf<String, RpTavernHelper>()
+    /** Thread-safe mirror of [sessions] for Chromium JavaBridge & background threads (never read SnapshotStateList off-main). */
+    private val sessionsMirror = ConcurrentHashMap<String, RpSession>()
     /** Read from the main thread, Chromium's bridge thread and Default; one store per session+card. */
-    private val variableStores = java.util.concurrent.ConcurrentHashMap<String, RpSessionVariables>()
+    private val variableStores = ConcurrentHashMap<String, RpSessionVariables>()
     private var presetCache: Pair<String?, TavernPreset?>? = null
+    private val loadStarted = AtomicBoolean(false)
+    @Volatile private var regexMutated = false
+    @Volatile private var templatesMutated = false
+    @Volatile private var fallbackUserNameSnapshot = ""
+    @Volatile private var activeSessionIdSnapshot: String? = null
     var memoryBusy by mutableStateOf(false)
         private set
     var memoryStatus by mutableStateOf("")
@@ -132,6 +148,40 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     val activeSession: RpSession?
         get() = sessions.firstOrNull { it.id == activeSessionId }
+
+    internal val isStoreInitialized: Boolean get() = storeLazy.isInitialized()
+
+    /** Idempotently loads persisted RP sessions, presets, personas and lorebooks off the main thread. */
+    fun ensureLoaded() {
+        if (!loadStarted.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            val (savedRegex, savedTemplates) = withContext(Dispatchers.IO) {
+                val prefs = getApplication<Application>().getSharedPreferences(PREFS, 0)
+                prefs.getBoolean(KEY_REGEX, true) to prefs.getBoolean(KEY_TEMPLATES, true)
+            }
+            if (!regexMutated) tavernRegexEnabled = savedRegex
+            if (!templatesMutated) templatesEnabled = savedTemplates
+            val fallback = withContext(Dispatchers.IO) { configStore.load().userName }
+            fallbackUserName = fallback
+            fallbackUserNameSnapshot = fallback
+            val loaded = store.load().map { session ->
+                withContext(Dispatchers.IO) { personaStore.migrateLegacy(session, fallback) }.also { migrated ->
+                    if (migrated !== session) store.save(migrated)
+                }
+            }
+            val missing = loaded.filter { stored -> sessions.none { it.id == stored.id } }
+            sessions.addAll(missing)
+            missing.forEach { sessionsMirror.putIfAbsent(it.id, it) }
+            if (activeSessionId == null) {
+                val firstId = sessions.firstOrNull()?.id
+                activeSessionId = firstId
+                activeSessionIdSnapshot = firstId
+            }
+            refreshPresets()
+            personas = withContext(Dispatchers.IO) { personaStore.list() }
+            refreshLorebooksAsync()
+        }
+    }
 
     private suspend fun refreshPresets() {
         val list = withContext(Dispatchers.IO) { runCatching { tavernPresetStore.list() }.getOrDefault(emptyList()) }
@@ -150,30 +200,59 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Set when a new session should open its setup sheet (drawer "新建剧情"). */
-    var setupRequest by mutableStateOf(0)
+    var setupRequest by mutableIntStateOf(0)
         private set
+
+    /** Centralized cleanup whenever [activeSessionId] changes (select, create, branch, delete). */
+    private fun switchActiveSession(nextId: String?) {
+        val previousId = activeSessionId
+        if (previousId != null && previousId != nextId) {
+            memoryJobs.remove(previousId)?.cancel()
+        }
+        activeSessionId = nextId
+        activeSessionIdSnapshot = nextId
+        error = null
+        memoryBusy = nextId != null && memoryJobs[nextId]?.isActive == true
+        memoryStatus = ""
+        lastWorldEntries = emptyList()
+    }
 
     fun requestNewSession() {
         if (generating) return
+        ensureLoaded()
         startNewSession()
         setupRequest++
     }
 
     fun startNewSession(config: RpConfig = RpConfig()) {
+        if (generating) return
+        ensureLoaded()
         val (profile, model) = defaultRoute()
         createSession(config, profile?.id.orEmpty(), model)
     }
 
-    fun selectSession(id: String) {
-        if (generating) return
-        if (activeSessionId != id) activeSessionId?.let { memoryJobs.remove(it)?.cancel() }
-        activeSessionId = id
-        error = null
-        memoryStatus = ""
-        viewModelScope.launch { fallbackUserName = withContext(Dispatchers.IO) { configStore.load().userName } }
+    fun selectSession(id: String): Boolean {
+        ensureLoaded()
+        if (generating) {
+            error = "正在生成回复，请等待完成或先停止后再切换剧情"
+            return false
+        }
+        if (activeSessionId != id) {
+            switchActiveSession(id)
+        } else {
+            error = null
+        }
+        viewModelScope.launch {
+            val fallback = withContext(Dispatchers.IO) { configStore.load().userName }
+            fallbackUserName = fallback
+            fallbackUserNameSnapshot = fallback
+        }
+        return true
     }
 
     fun createSession(config: RpConfig, profileId: String, model: String) {
+        if (generating) return
+        ensureLoaded()
         val now = System.currentTimeMillis()
         val session = RpSession(
             title = config.card.name.ifBlank { "新剧情" },
@@ -185,21 +264,24 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             model = model
         )
         sessions.add(0, session)
-        activeSessionId = session.id
+        sessionsMirror[session.id] = session
+        switchActiveSession(session.id)
         store.save(session)
         saveCardBook(session)
         seedInitialVariables(session)
     }
 
     fun deleteSession(id: String) {
-        if (generating && activeSessionId == id) return
+        if (generating && (activeSessionId == id || generatingSessionId == id)) return
+        ensureLoaded()
         memoryJobs.remove(id)?.cancel()
         memoryStore.clear(id)
-        helpers.remove(id)
+        helpers.remove(id)?.close()
         variableStores.keys.filter { it.startsWith(id + "\u0000") }.forEach { variableStores.remove(it)?.deleteSession() }
         sessions.removeAll { it.id == id }
+        sessionsMirror.remove(id)
         store.delete(id)
-        if (activeSessionId == id) activeSessionId = sessions.firstOrNull()?.id
+        if (activeSessionId == id) switchActiveSession(sessions.firstOrNull()?.id)
     }
 
     fun updateActiveConfig(draft: RpConfig) {
@@ -225,35 +307,46 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     /* ---------------- world books ---------------- */
 
-    private fun refreshLorebooks() {
-        lorebooks = lorebookStore.list()
-        globalLorebookIds = lorebookStore.globalIds()
+    private suspend fun refreshLorebooksAsync() {
+        val (books, globals) = withContext(Dispatchers.IO) {
+            lorebookStore.list() to lorebookStore.globalIds()
+        }
+        lorebooks = books
+        globalLorebookIds = globals
+        lorebookRevision++
     }
 
     /** The card's embedded book is kept in the library as an optional book (ST "import card lorebook"). */
     private fun saveCardBook(session: RpSession) {
         val card = session.config.card
         if (card.worldBook.entries.isEmpty()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            lorebookStore.saveCardBook(session.cardKey, card.name, card.worldBook)
-            withContext(Dispatchers.Main) { refreshLorebooks() }
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                lorebookStore.saveCardBook(session.cardKey, card.name, card.worldBook)
+            }
+            refreshLorebooksAsync()
         }
     }
 
     /** Imports a SillyTavern world book (native lorebook JSON, character_book, or a whole card). */
-    suspend fun importLorebook(bytes: ByteArray, fileName: String, bindToChat: Boolean): String = withContext(Dispatchers.IO) {
-        val parsed = com.adong.adchat.data.rp.RpLorebookStore.parseFile(bytes.toString(Charsets.UTF_8), fileName)
-        val saved = lorebookStore.save(parsed)
+    suspend fun importLorebook(bytes: ByteArray, fileName: String, bindToChat: Boolean): String {
+        ensureLoaded()
+        val saved = withContext(Dispatchers.IO) {
+            val parsed = com.adong.adchat.data.rp.RpLorebookStore.parseFile(bytes.toString(Charsets.UTF_8), fileName)
+            lorebookStore.save(parsed)
+        }
         withContext(Dispatchers.Main) {
-            refreshLorebooks()
+            refreshLorebooksAsync()
             if (bindToChat) setChatLorebook(saved.id, true)
         }
-        saved.name
+        return saved.name
     }
 
     fun setGlobalLorebook(id: String, enabled: Boolean) {
-        lorebookStore.setGlobal(id, enabled)
-        refreshLorebooks()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { lorebookStore.setGlobal(id, enabled) }
+            refreshLorebooksAsync()
+        }
     }
 
     fun setChatLorebook(id: String, bound: Boolean) {
@@ -268,29 +361,45 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteLorebook(id: String) {
-        lorebookStore.delete(id)
         sessions.filter { id in it.chatLorebookIds }.forEach { updateSession(it.copy(chatLorebookIds = it.chatLorebookIds - id)) }
-        refreshLorebooks()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { lorebookStore.delete(id) }
+            refreshLorebooksAsync()
+        }
     }
 
     fun renameLorebook(id: String, name: String) {
-        val book = lorebookStore.get(id) ?: return
-        lorebookStore.save(book.copy(name = name.trim().ifBlank { book.name }))
-        refreshLorebooks()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val book = lorebookStore.get(id) ?: return@withContext
+                lorebookStore.save(book.copy(name = name.trim().ifBlank { book.name }))
+            }
+            refreshLorebooksAsync()
+        }
     }
 
     /** Toggles one entry of a library book (ST entry "disable"). */
     fun setLorebookEntryEnabled(id: String, index: Int, enabled: Boolean) {
-        val book = lorebookStore.get(id) ?: return
-        val entries = book.book.entries.toMutableList()
-        if (index !in entries.indices) return
-        entries[index] = entries[index].copy(enabled = enabled)
-        lorebookStore.save(book.copy(book = book.book.copy(entries = entries)))
-        refreshLorebooks()
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val book = lorebookStore.get(id) ?: return@withContext
+                val entries = book.book.entries.toMutableList()
+                if (index !in entries.indices) return@withContext
+                entries[index] = entries[index].copy(enabled = enabled)
+                lorebookStore.save(book.copy(book = book.book.copy(entries = entries)))
+            }
+            refreshLorebooksAsync()
+        }
     }
 
-    private fun activeWorldBook(session: RpSession): com.adong.adchat.data.story.StoryWorldBook {
-        val persona = resolvedPersona(session)?.persona?.lorebook
+    fun worldBookKey(session: RpSession): String =
+        "$lorebookRevision:${session.cardBookEnabled}:${session.chatLorebookIds.joinToString(",")}:${session.personaId.orEmpty()}:${resolvedPersona(session)?.persona?.lorebook.orEmpty()}"
+
+    private fun activeWorldBook(session: RpSession): com.adong.adchat.data.story.StoryWorldBook =
+        activeWorldBookForBridge(session)
+
+    private fun activeWorldBookForBridge(session: RpSession): com.adong.adchat.data.story.StoryWorldBook {
+        val persona = resolvedPersonaForBridge(session).persona.lorebook
         return com.adong.adchat.data.rp.RpLorebookStore.merge(lorebookStore.activeBooks(session, persona))
     }
 
@@ -369,11 +478,14 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Imports a SillyTavern chat-completion preset and selects it for the active chat. */
     suspend fun importPreset(bytes: ByteArray, fileName: String): TavernPreset {
+        ensureLoaded()
         val preset = withContext(Dispatchers.IO) {
             tavernPresetStore.importPreset(bytes.inputStream(), fileName)
         }
         refreshPresets()
-        val imported = tavernPresetStore.list().firstOrNull { it.id == preset.id } ?: preset
+        val imported = withContext(Dispatchers.IO) {
+            tavernPresetStore.list().firstOrNull { it.id == preset.id } ?: preset
+        }
         activeSession?.let { updateSession(it.copy(config = it.config.copy(presetId = imported.id))) }
         return imported
     }
@@ -402,7 +514,10 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         updateSession(session.copy(memoryEnabled = enabled))
         if (enabled) maybeScheduleMemory(session.id) else {
             memoryJobs.remove(session.id)?.cancel()
-            memoryBusy = false
+            if (session.id == activeSessionId) {
+                memoryBusy = false
+                memoryStatus = ""
+            }
         }
     }
 
@@ -423,16 +538,20 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun clearMemory(sessionId: String) {
         memoryJobs.remove(sessionId)?.cancel()
         memoryStore.clear(sessionId)
-        memoryBusy = false
-        memoryStatus = "剧情摘要已清空"
+        if (sessionId == activeSessionId) {
+            memoryBusy = false
+            memoryStatus = "剧情摘要已清空"
+        }
     }
 
     fun updateTemplatesEnabled(enabled: Boolean) {
+        templatesMutated = true
         templatesEnabled = enabled
         getApplication<Application>().getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_TEMPLATES, enabled).apply()
     }
 
     fun setRegexEnabled(enabled: Boolean) {
+        regexMutated = true
         tavernRegexEnabled = enabled
         getApplication<Application>().getSharedPreferences(PREFS, 0).edit().putBoolean(KEY_REGEX, enabled).apply()
     }
@@ -440,10 +559,14 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     /** Parses a Tavern character card (JSON/PNG/charx) into a config with the raw card, keeping the preset. */
     fun parseCard(bytes: ByteArray): RpConfig {
         val imported = CharacterCardFile.parse(bytes)
-        return RpConfig.fromImported(imported.copy(card = imported.rawCard), presetId = activeSession?.config?.presetId)
+        val currentPresetId = activeSessionIdSnapshot?.let { sessionSnapshotById(it)?.config?.presetId }
+        return RpConfig.fromImported(imported.copy(card = imported.rawCard), presetId = currentPresetId)
     }
 
-    suspend fun parseCardAsync(bytes: ByteArray): RpConfig = withContext(Dispatchers.Default) { parseCard(bytes) }
+    suspend fun parseCardAsync(bytes: ByteArray): RpConfig {
+        ensureLoaded()
+        return withContext(Dispatchers.Default) { parseCard(bytes) }
+    }
 
     fun clearError() {
         error = null
@@ -457,6 +580,12 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Settings user name; read once (and on session switch) instead of decoding the config per call. */
     private var fallbackUserName by mutableStateOf("")
+
+    private fun resolvedPersonaForBridge(session: RpSession): RpResolvedPersona =
+        personaStore.resolve(session, fallbackUserNameSnapshot)
+
+    private fun userNameForBridge(session: RpSession?): String =
+        session?.let { resolvedPersonaForBridge(it).persona.name } ?: fallbackUserNameSnapshot.ifBlank { RpPersona.DEFAULT_NAME }
 
     fun resolvedPersona(session: RpSession? = activeSession): RpResolvedPersona? =
         session?.let { personaStore.resolve(it, fallbackUserName) }
@@ -636,8 +765,9 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         val branch = RpChatOps.branch(session, id) ?: return
         variables(session).copyTo(variables(branch), branch.messages.map { it.id })
         sessions.add(0, branch)
+        sessionsMirror[branch.id] = branch
         store.save(branch)
-        activeSessionId = branch.id
+        switchActiveSession(branch.id)
     }
 
     fun stopGeneration() {
@@ -662,24 +792,25 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun helperFor(session: RpSession): RpTavernHelper = helpers.getOrPut(session.id) {
+        sessionsMirror.putIfAbsent(session.id, session)
         RpTavernHelper(
             sessionId = session.id,
             variables = object : com.adong.adchat.data.rp.RpVariableStore {
                 override fun table(scope: RpVarScope, messageId: Long?, swipeId: Int, scriptId: String?) =
-                    variables(session).table(scope, messageId, swipeId, scriptId)
+                    variables(sessionSnapshotById(session.id) ?: session).table(scope, messageId, swipeId, scriptId)
                 override fun replace(scope: RpVarScope, table: JSONObject, messageId: Long?, swipeId: Int, scriptId: String?) =
-                    variables(session).replace(scope, table, messageId, swipeId, scriptId)
+                    variables(sessionSnapshotById(session.id) ?: session).replace(scope, table, messageId, swipeId, scriptId)
             },
             actions = HelperActions(session.id),
             scope = viewModelScope,
-            macros = { text -> sessionById(session.id)?.let { RpMacros.expand(text, macroContext(it)) } ?: text },
-            card = { JSONObject(sessionById(session.id)?.config?.card?.toJson() ?: "{}") },
+            macros = { text -> sessionSnapshotById(session.id)?.let { RpMacros.expand(text, macroContextForBridge(it)) } ?: text },
+            card = { JSONObject(sessionSnapshotById(session.id)?.config?.card?.toJson() ?: "{}") },
             worldEntries = {
-                JSONArray(sessionById(session.id)?.let(::activeWorldBook)?.entries.orEmpty().map { it.toJson() })
+                JSONArray(sessionSnapshotById(session.id)?.let(::activeWorldBookForBridge)?.entries.orEmpty().map { it.toJson() })
             },
             storage = object : RpTavernHelper.Storage {
-                override fun read() = variables(session).storage()
-                override fun write(values: JSONObject) = variables(session).replaceStorage(values)
+                override fun read() = variables(sessionSnapshotById(session.id) ?: session).storage()
+                override fun write(values: JSONObject) = variables(sessionSnapshotById(session.id) ?: session).replaceStorage(values)
             }
         ).also { it.setScripts(helperScripts(session)) }
     }
@@ -692,9 +823,19 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun macroContext(session: RpSession, persona: RpPersonaContext? = null): RpMacroContext {
         val card = session.config.card
         val p = persona ?: resolvedPersona(session)?.toContext() ?: RpPersonaContext(name = RpPersona.DEFAULT_NAME)
+        return buildMacroContext(session, p)
+    }
+
+    private fun macroContextForBridge(session: RpSession, persona: RpPersonaContext? = null): RpMacroContext {
+        val p = persona ?: resolvedPersonaForBridge(session).toContext()
+        return buildMacroContext(session, p)
+    }
+
+    private fun buildMacroContext(session: RpSession, persona: RpPersonaContext): RpMacroContext {
+        val card = session.config.card
         val store = variables(session)
         return RpMacroContext(
-            user = p.name, char = card.macroName, persona = p.description,
+            user = persona.name, char = card.macroName, persona = persona.description,
             description = card.description, personality = card.personality, scenario = card.scenario,
             mesExamples = card.mesExample, charPrompt = card.systemPrompt, charJailbreak = card.postHistory,
             charDepthPrompt = card.depthPrompt?.prompt.orEmpty(), creatorNotes = card.creatorNotes,
@@ -706,12 +847,12 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun latestFloorVariables(session: RpSession): JSONObject? {
         val store = variables(session)
-        val (id, swipe) = store.latestFloor(sessionById(session.id)?.messages ?: session.messages) { it.length() > 0 } ?: return null
+        val (id, swipe) = store.latestFloor(sessionSnapshotById(session.id)?.messages ?: session.messages) { it.length() > 0 } ?: return null
         return store.table(RpVarScope.Message, id, swipe)
     }
 
     private fun variables(session: RpSession): RpSessionVariables {
-        val current = sessionById(session.id) ?: session
+        val current = sessionSnapshotById(session.id) ?: session
         val key = current.id + "\u0000" + current.cardKey
         return variableStores.computeIfAbsent(key) {
             // A card change re-keys the Character scope; drop the previous store of this session.
@@ -724,10 +865,13 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun sessionById(id: String): RpSession? = sessions.firstOrNull { it.id == id }
 
+    private fun sessionSnapshotById(id: String): RpSession? = sessionsMirror[id]
+
     private inner class HelperActions(private val sessionId: String) : RpHelperActions {
         private fun session() = sessionById(sessionId)
+        private fun snapshot() = sessionSnapshotById(sessionId)
 
-        override fun messages(): List<RpHelperMessage> = session()?.messages.orEmpty().mapIndexed { index, m ->
+        override fun messages(): List<RpHelperMessage> = snapshot()?.messages.orEmpty().mapIndexed { index, m ->
             RpHelperMessage(index, m.id, m.role, m.name, m.content, m.safeSwipes.map { it.content }, m.currentIndex, m.hidden)
         }
 
@@ -782,7 +926,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun trigger() {
-            if (generating) return
+            if (generating || sessionId != activeSessionId) return
             val current = session() ?: return
             val route = route(current) ?: return
             launchGeneration(withRoute(current, route), RpGenerationType.Normal)
@@ -797,9 +941,9 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         override fun context(): JSONObject {
-            val current = session()
+            val current = snapshot()
             return JSONObject()
-                .put("name1", userName())
+                .put("name1", userNameForBridge(current))
                 .put("name2", current?.config?.card?.macroName.orEmpty())
                 .put("characterId", current?.cardKey.orEmpty())
                 .put("chatId", sessionId)
@@ -839,6 +983,15 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         return com.adong.adchat.data.rp.prompt.RpPromptPostProcess.apply(prepared.systemPrompt, prepared.messages, mode, prefill)
     }
 
+    internal fun sanitizeRpProfile(profile: ApiProfile, reasoningEffort: String = ""): ApiProfile =
+        profile.copy(
+            reasoningEffort = reasoningEffort.ifBlank { profile.reasoningEffort },
+            webSearchEnabled = false,
+            fileCreationEnabled = false
+        )
+
+    internal fun resolveRouteProfile(session: RpSession): ApiProfile? = route(session)?.profile
+
     private fun route(session: RpSession): Route? {
         val config = configStore.load()
         val profile = config.profiles.firstOrNull { it.id == session.profileId } ?: runCatching { config.chatProfile() }.getOrNull()
@@ -847,51 +1000,54 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             error = "请先点击顶部或工具栏选择剧情模型"
             return null
         }
-        val effort = session.reasoningEffort
-        return Route(if (effort.isNotBlank()) profile.copy(reasoningEffort = effort) else profile, model)
+        return Route(sanitizeRpProfile(profile, session.reasoningEffort), model)
     }
 
     private fun withRoute(session: RpSession, route: Route) =
         session.copy(profileId = route.profile.id, model = route.model, updatedAt = System.currentTimeMillis())
 
-    private suspend fun buildPrompt(session: RpSession, type: RpGenerationType, route: Route, quietPrompt: String = ""): com.adong.adchat.data.rp.RpPromptResult =
-        withContext(Dispatchers.Default) {
+    private suspend fun buildPrompt(session: RpSession, type: RpGenerationType, route: Route, quietPrompt: String = ""): com.adong.adchat.data.rp.RpPromptResult {
+        val regexOn = tavernRegexEnabled
+        val tplOn = templatesEnabled
+        return withContext(Dispatchers.Default) {
             val preset = presetFor(session.config)
-            val persona = resolvedPersona(session)?.toContext() ?: RpPersonaContext(name = RpPersona.DEFAULT_NAME)
+            val persona = resolvedPersonaForBridge(session).toContext()
             val memory = if (session.memoryEnabled) memoryStore.validState(session.id, session.messages) else null
             val history = when (type) {
                 RpGenerationType.Swipe -> RpChatOps.swipeBase(session)
                 else -> session.promptMessages()
             }
+            val activeBook = activeWorldBookForBridge(session)
             val request = RpPromptRequest(
                 card = session.config.card,
                 messages = history,
                 persona = persona,
                 authorsNote = session.authorsNote,
                 preset = preset,
-                regexEnabled = tavernRegexEnabled,
+                regexEnabled = regexOn,
                 type = type,
                 variables = variables(session),
                 timedState = session.timedWorldInfo,
-                worldBook = activeWorldBook(session).let { if (templatesEnabled) com.adong.adchat.data.rp.template.RpPromptTemplate.scanBook(it) else it },
+                worldBook = activeBook.let { if (tplOn) com.adong.adchat.data.rp.template.RpPromptTemplate.scanBook(it) else it },
                 memorySummary = memory?.summary.orEmpty(),
                 coveredUntilId = memory?.coveredUntilId,
                 inputBudgetTokens = route.profile.contextLimits(route.model)?.inputTokens,
                 modelName = route.model,
                 quietPrompt = quietPrompt
             )
+            val displayScripts = if (!regexOn) emptyList() else RpRegex.scripts(preset, session.config.card, session.cardRegexAllowed == true)
             val result = RpPromptEngine.build(
                 request,
-                RpPromptOptions(chatId = session.id, regexScripts = regexScripts(session), messageVariables = { latestFloorVariables(session) })
+                RpPromptOptions(chatId = session.id, regexScripts = displayScripts, messageVariables = { latestFloorVariables(session) })
             )
-            if (!templatesEnabled) return@withContext result
-            val book = activeWorldBook(session)
-            if (!com.adong.adchat.data.rp.template.RpPromptTemplate.active(book, result.messages, result.systemPrompt)) return@withContext result
+            if (!tplOn) return@withContext result
+            if (!com.adong.adchat.data.rp.template.RpPromptTemplate.active(activeBook, result.messages, result.systemPrompt)) return@withContext result
             val (system, messages) = com.adong.adchat.data.rp.template.RpPromptTemplate.generate(
                 result.systemPrompt, result.messages, templateContext(session, com.adong.adchat.data.rp.template.RpTplStage.Generate, type.wire, route.model)
             )
             result.copy(systemPrompt = system, messages = messages)
         }
+    }
 
     /** Context for Prompt Template evaluation; message floor = [messageIndex]'s floor, else the latest. */
     fun templateContext(
@@ -901,14 +1057,14 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         model: String = session.model,
         messageIndex: Int? = null
     ): com.adong.adchat.data.rp.template.RpTplContext {
-        val current = sessionById(session.id) ?: session
-        val macroCtx = macroContext(current)
+        val current = sessionSnapshotById(session.id) ?: session
+        val macroCtx = macroContextForBridge(current)
         val target = messageIndex?.let { current.messages.getOrNull(it) } ?: current.messages.lastOrNull()
         return com.adong.adchat.data.rp.template.RpTplContext(
             stage = stage,
             variables = variables(current),
             messages = current.promptMessages(),
-            worldBook = activeWorldBook(current),
+            worldBook = activeWorldBookForBridge(current),
             userName = macroCtx.user,
             charName = macroCtx.char,
             chatId = current.id,
@@ -941,11 +1097,14 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         macros: RpMacroContext,
         revision: Int
     ): com.adong.adchat.data.story.StoryProsePresentation {
-        val key = listOf(session.id, index, role, depth, revision, templatesEnabled, System.identityHashCode(regexScripts),
-            System.identityHashCode(macros), content.hashCode(), content.length).joinToString("|")
-        presentationCache[key]?.let { return it }
+        val key = listOf(
+            session.id, index, role, depth, revision, templatesEnabled, worldBookKey(session),
+            System.identityHashCode(regexScripts), System.identityHashCode(macros),
+            content.hashCode(), content.length
+        ).joinToString("|")
+        synchronized(presentationCache) { presentationCache[key] }?.let { return it }
         val built = com.adong.adchat.data.rp.RpPresentation.build(renderTemplate(session, index, content), role, depth, regexScripts, macros)
-        presentationCache[key] = built
+        synchronized(presentationCache) { presentationCache[key] = built }
         return built
     }
 
@@ -960,7 +1119,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun quietGenerate(session: RpSession, route: Route, prompt: String, raw: Boolean): String {
-        val prepared = if (raw) null else buildPrompt(session, RpGenerationType.Quiet, route, quietPrompt = RpMacros.expand(prompt, macroContext(session)))
+        val prepared = if (raw) null else buildPrompt(session, RpGenerationType.Quiet, route, quietPrompt = RpMacros.expand(prompt, macroContextForBridge(session)))
         val wire = prepared?.let { sendable(route, it, RpGenerationType.Quiet) }
         val result = api.streamChat(
             profile = route.profile,
@@ -982,23 +1141,34 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         streamingContent = ""
         streamingReasoning = ""
         generating = true
+        generatingSessionId = base.id
         generationType = type
         updateSession(base)
         val helper = helpers[base.id]
         helper?.emitEvent("generation_started", type.wire, JSONObject(), false)
         generationJob = viewModelScope.launch {
-            var content = ""
-            var reasoning = ""
+            val contentBuffer = StringBuilder()
+            val reasoningBuffer = StringBuilder()
             val startedAt = System.currentTimeMillis()
-            val separator = presetFor(base.config)?.continuePostfix ?: ""
-            fun pending() = RpPendingReply(type, content, reasoning, route.model, startedAt, separator)
+            val separator = withContext(Dispatchers.IO) { presetFor(base.config)?.continuePostfix ?: "" }
+            var checkpointBase = base
             try {
                 val prepared = buildPrompt(base, type, route)
                 lastWorldEntries = prepared.activatedWorldEntries
-                sessionById(base.id)?.let { updateSession(it.copy(timedWorldInfo = prepared.timedState)) }
-                val injection = if (base.injectionEnabled) injectionStore.loadPreset().takeIf { it.enabledCount > 0 } else null
+                sessionById(base.id)?.let { current ->
+                    val updated = current.copy(timedWorldInfo = prepared.timedState)
+                    updateSession(updated)
+                    checkpointBase = updated
+                }
+                val injection = if (base.injectionEnabled) {
+                    withContext(Dispatchers.IO) { injectionStore.loadPreset().takeIf { it.enabledCount > 0 } }
+                } else null
                 val wire = sendable(route, prepared, type)
-                var lastUiPushMs = 0L
+                var lastUiPushMs = Long.MIN_VALUE
+                var lastHelperPushMs = Long.MIN_VALUE
+                var lastCheckpointMs = Long.MIN_VALUE
+                var pushedReasoning = false
+                var pushedContent = false
                 val result = api.streamChat(
                     profile = route.profile,
                     model = route.model,
@@ -1010,30 +1180,61 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                     generationOptions = prepared.generationOptions,
                     injectionPreset = injection,
                     onReasoning = { delta ->
-                        reasoning += delta
-                        val now = android.os.SystemClock.uptimeMillis()
-                        if (now - lastUiPushMs >= 55L || streamingReasoning.isEmpty()) {
+                        reasoningBuffer.append(delta)
+                        val now = System.nanoTime() / 1_000_000L
+                        if (!pushedReasoning || lastUiPushMs == Long.MIN_VALUE || now - lastUiPushMs >= 55L) {
                             lastUiPushMs = now
-                            streamingReasoning = reasoning
+                            pushedReasoning = true
+                            val reasoningSnap = reasoningBuffer.toString()
+                            withContext(Dispatchers.Main.immediate) {
+                                streamingReasoning = reasoningSnap
+                            }
                         }
                     },
                     onDelta = { delta ->
-                        content += delta
-                        val now = android.os.SystemClock.uptimeMillis()
-                        if (now - lastUiPushMs >= 55L || streamingContent.isEmpty()) {
-                            lastUiPushMs = now
-                            streamingContent = content
-                            streamingReasoning = reasoning
+                        contentBuffer.append(delta)
+                        val now = System.nanoTime() / 1_000_000L
+                        val needUi = !pushedContent || lastUiPushMs == Long.MIN_VALUE || now - lastUiPushMs >= 55L
+                        val needHelper = helper != null && (lastHelperPushMs == Long.MIN_VALUE || now - lastHelperPushMs >= 100L)
+                        val needCheckpoint = type != RpGenerationType.Impersonate &&
+                            (lastCheckpointMs == Long.MIN_VALUE || now - lastCheckpointMs >= 1_500L)
+                        if (needUi || needHelper || needCheckpoint) {
+                            val contentSnap = contentBuffer.toString()
+                            val reasoningSnap = if (needUi || needCheckpoint) reasoningBuffer.toString() else ""
+                            if (needUi) {
+                                lastUiPushMs = now
+                                pushedContent = true
+                                withContext(Dispatchers.Main.immediate) {
+                                    streamingContent = contentSnap
+                                    streamingReasoning = reasoningSnap
+                                }
+                            }
+                            if (needHelper) {
+                                lastHelperPushMs = now
+                                helper?.emitEvent("stream_token_received", contentSnap)
+                            }
+                            if (needCheckpoint && contentSnap.isNotBlank()) {
+                                lastCheckpointMs = now
+                                val sessionSnap = withContext(Dispatchers.Main.immediate) {
+                                    sessionById(base.id)
+                                } ?: checkpointBase
+                                store.checkpoint(
+                                    sessionSnap,
+                                    RpPendingReply(type, contentSnap, reasoningSnap, route.model, startedAt, separator)
+                                )
+                            }
                         }
-                        helper?.emitEvent("stream_token_received", content)
-                        if (type != RpGenerationType.Impersonate) store.checkpoint(sessionById(base.id) ?: base, pending())
                     }
                 )
-                streamingContent = content
-                streamingReasoning = reasoning
+                val finalContent = contentBuffer.toString()
+                val finalReasoning = reasoningBuffer.toString()
+                withContext(Dispatchers.Main.immediate) {
+                    streamingContent = finalContent
+                    streamingReasoning = finalReasoning
+                }
                 val swipe = RpSwipe(
-                    content = result.text.ifBlank { content },
-                    reasoning = result.reasoning.ifBlank { reasoning },
+                    content = result.text.ifBlank { finalContent },
+                    reasoning = result.reasoning.ifBlank { finalReasoning },
                     model = route.model,
                     usage = result.usage,
                     startedAt = startedAt,
@@ -1043,18 +1244,56 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                 commitReply(base.id, type, swipe, separator)
                 maybeScheduleMemory(base.id)
             } catch (cancelled: CancellationException) {
-                if (content.isNotBlank()) {
-                    commitReply(base.id, type, RpSwipe(content, reasoning, route.model, startedAt = startedAt,
-                        finishedAt = System.currentTimeMillis(), interrupted = true), separator)
+                val partial = contentBuffer.toString()
+                val partialReasoning = reasoningBuffer.toString()
+                if (partial.isNotBlank()) {
+                    commitReply(
+                        base.id,
+                        type,
+                        RpSwipe(
+                            partial,
+                            partialReasoning,
+                            route.model,
+                            startedAt = startedAt,
+                            finishedAt = System.currentTimeMillis(),
+                            interrupted = true
+                        ),
+                        separator
+                    )
+                } else {
+                    sessionById(base.id)?.let(store::save)
                 }
                 helper?.emitEvent("generation_stopped")
             } catch (failure: Exception) {
                 val message = failure.message ?: "生成失败"
                 error = message
-                // ST shows swipe/continue failures as a toast and keeps the reply; only a fresh turn leaves an error floor.
-                if (type == RpGenerationType.Normal) sessionById(base.id)?.let { updateSession(RpChatOps.appendError(it, message)) }
+                val partial = contentBuffer.toString()
+                val partialReasoning = reasoningBuffer.toString()
+                if (partial.isNotBlank()) {
+                    commitReply(
+                        base.id,
+                        type,
+                        RpSwipe(
+                            partial,
+                            partialReasoning,
+                            route.model,
+                            startedAt = startedAt,
+                            finishedAt = System.currentTimeMillis(),
+                            interrupted = true
+                        ),
+                        separator
+                    )
+                } else {
+                    // ST shows swipe/continue failures as a toast and keeps the reply; only a fresh turn leaves an error floor.
+                    if (type == RpGenerationType.Normal) {
+                        sessionById(base.id)?.let { updateSession(RpChatOps.appendError(it, message)) }
+                    } else {
+                        sessionById(base.id)?.let(store::save)
+                    }
+                }
             } finally {
                 generating = false
+                generatingSessionId = null
                 streamingContent = ""
                 streamingReasoning = ""
                 generationJob = null
@@ -1071,8 +1310,11 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     private fun commitReply(sessionId: String, type: RpGenerationType, swipe: RpSwipe, separator: String) {
         val current = sessionById(sessionId) ?: return
         if (type == RpGenerationType.Impersonate) {
-            loadDraftForEdit(swipe.content.trim())
-            helpers[sessionId]?.emitEvent("impersonate_ready", draft)
+            val text = swipe.content.trim()
+            if (sessionId == activeSessionId) {
+                loadDraftForEdit(text)
+            }
+            helpers[sessionId]?.emitEvent("impersonate_ready", text)
             return
         }
         val scripts = regexScripts(current)
@@ -1130,12 +1372,14 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     /** initvar seeding: world-book [initvar] entries + greeting blocks become floor 0's MVU data. */
     private fun seedInitialVariables(session: RpSession) {
         val first = session.messages.firstOrNull()?.takeIf { it.role == "assistant" } ?: return
-        val entries = activeWorldBook(session).entries.filter { it.comment.contains("[initvar]", ignoreCase = true) }.map { it.content }
+        val tplOn = templatesEnabled
         viewModelScope.launch(Dispatchers.Default) {
-            val ctx = macroContext(session)
+            val activeBook = activeWorldBookForBridge(session)
+            val entries = activeBook.entries.filter { it.comment.contains("[initvar]", ignoreCase = true) }.map { it.content }
+            val ctx = macroContextForBridge(session)
             val initial = RpMvu.initial(entries, first.content) { RpMacros.expand(it, ctx) }
             // Prompt Template [InitialVariables]: a variable tree merged at the top of floor 0.
-            if (templatesEnabled) com.adong.adchat.data.rp.template.RpPromptTemplate.initialVariables(activeWorldBook(session)) { RpMacros.expand(it, ctx) }
+            if (tplOn) com.adong.adchat.data.rp.template.RpPromptTemplate.initialVariables(activeBook) { RpMacros.expand(it, ctx) }
                 ?.let { tree -> tree.keys().forEach { k -> if (!initial.has(k)) initial.put(k, tree.opt(k)) } }
             if (initial.length() == 0) return@launch
             val store = variables(session)
@@ -1153,53 +1397,69 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         if (memoryJobs[sessionId]?.isActive == true) return
         val route = route(session) ?: return
         val plan = RpMemory.plan(session.messages, memoryStore.validState(sessionId, session.messages)) ?: return
-        memoryBusy = true
-        memoryStatus = "正在整理剧情摘要…"
-        memoryJobs[sessionId] = viewModelScope.launch {
-            try {
-                val summary = RpMemory.summarize(api, route.profile, route.model, memoryStore, sessionId, plan) {
-                    sessionById(sessionId)?.messages
-                }
-                memoryStatus = "剧情摘要已更新 · ${summary.length} 字"
-            } catch (cancelled: CancellationException) {
-                memoryStatus = ""
-            } catch (failure: Exception) {
-                memoryStatus = "摘要整理失败：${failure.message ?: "未知错误"}"
-            } finally {
-                memoryBusy = false
-                memoryJobs.remove(sessionId)
+        scheduleMemoryTask(sessionId) {
+            RpMemory.summarize(api, route.profile, route.model, memoryStore, sessionId, plan) {
+                sessionSnapshotById(sessionId)?.messages
             }
         }
+    }
+
+    internal fun scheduleMemoryTask(sessionId: String, runner: suspend () -> String): Job? {
+        val session = sessionById(sessionId) ?: return null
+        if (!session.memoryEnabled || sessionId != activeSessionId) return null
+        if (memoryJobs[sessionId]?.isActive == true) return null
+        memoryBusy = true
+        memoryStatus = "正在整理剧情摘要…"
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val myJob = coroutineContext[Job]
+            try {
+                val summary = runner()
+                if (memoryJobs[sessionId] === myJob && sessionId == activeSessionId) {
+                    memoryStatus = "剧情摘要已更新 · ${summary.length} 字"
+                }
+            } catch (cancelled: CancellationException) {
+                if (memoryJobs[sessionId] === myJob && sessionId == activeSessionId) {
+                    memoryStatus = ""
+                }
+            } catch (failure: Exception) {
+                if (memoryJobs[sessionId] === myJob && sessionId == activeSessionId) {
+                    memoryStatus = "摘要整理失败：${failure.message ?: "未知错误"}"
+                }
+            } finally {
+                if (memoryJobs[sessionId] === myJob) {
+                    memoryJobs.remove(sessionId)
+                    if (sessionId == activeSessionId) {
+                        memoryBusy = false
+                    }
+                }
+            }
+        }
+        memoryJobs[sessionId] = job
+        job.start()
+        return job
+    }
+
+    internal fun hasActiveMemoryJob(sessionId: String): Boolean = memoryJobs[sessionId]?.isActive == true
+
+    internal fun setGeneratingForTest(active: Boolean, sessionId: String? = activeSessionId) {
+        generating = active
+        generatingSessionId = if (active) sessionId else null
     }
 
     private fun updateSession(updated: RpSession) {
         val index = sessions.indexOfFirst { it.id == updated.id }
         if (index >= 0) sessions[index] = updated else sessions.add(updated)
+        sessionsMirror[updated.id] = updated
         store.save(updated)
     }
 
-    // Keep this block below every property. withContext(IO) returns without suspending when the IO
-    // work finishes first, so the coroutine can run on inside the constructor; a state declared
-    // further down (fallbackUserName was) is still null at that point and the app dies on launch.
-    init {
-        viewModelScope.launch {
-            val fallback = withContext(Dispatchers.IO) { configStore.load().userName }
-            fallbackUserName = fallback
-            val loaded = store.load().map { session ->
-                withContext(Dispatchers.IO) { personaStore.migrateLegacy(session, fallback) }.also { migrated ->
-                    if (migrated !== session) store.save(migrated)
-                }
-            }
-            sessions.addAll(0, loaded.filter { stored -> sessions.none { it.id == stored.id } })
-            if (activeSessionId == null) activeSessionId = sessions.firstOrNull()?.id
-            refreshPresets()
-            personas = withContext(Dispatchers.IO) { personaStore.list() }
-            refreshLorebooks()
-        }
-    }
-
     override fun onCleared() {
-        runCatching { store.flush() }
+        generationJob?.cancel()
+        memoryJobs.values.forEach { it.cancel() }
+        memoryJobs.clear()
+        helpers.values.forEach { it.close() }
+        helpers.clear()
+        if (storeLazy.isInitialized()) runCatching { store.close() }
         super.onCleared()
     }
 
