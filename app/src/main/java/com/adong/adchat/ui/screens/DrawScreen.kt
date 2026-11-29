@@ -1,12 +1,18 @@
 package com.adong.adchat.ui.screens
 
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Base64
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.FileProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -44,13 +50,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -60,12 +69,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import coil.size.Size
@@ -84,13 +95,44 @@ import com.adong.adchat.ui.components.RouteKind
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.theme.*
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
+private class DrawBoundsRef(var rect: Rect? = null)
+
+private val StringSetSaver = listSaver<Set<String>, String>(
+    save = { it.toList() },
+    restore = { it.toSet() }
+)
+
+private sealed interface DrawGalleryEntry {
+    val key: String
+    val contentType: String
+
+    data class SeriesHeader(
+        val collection: ArtworkCollection,
+        val expanded: Boolean
+    ) : DrawGalleryEntry {
+        override val key: String = collection.key
+        override val contentType: String = "artwork-series"
+    }
+
+    data class SingleArtwork(
+        val image: GeneratedImage,
+        val fromSeries: Boolean = false
+    ) : DrawGalleryEntry {
+        override val key: String = "artwork:${image.id}"
+        override val contentType: String = "artwork"
+    }
+}
+
 @Composable
 fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -> Unit) {
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -101,7 +143,31 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var replacingReferenceId by remember { mutableStateOf<String?>(null) }
     var deleteCandidate by remember { mutableStateOf<GeneratedImage?>(null) }
     var observedImageCount by remember { mutableIntStateOf(vm.images.size) }
+    var promptFocused by remember { mutableStateOf(false) }
+    var expandedSeriesIds by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
+    var seriesSaveProgress by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val galleryCollections by remember { derivedStateOf { groupArtworkCollections(vm.images.toList()) } }
+    val galleryEntries by remember {
+        derivedStateOf {
+            buildList {
+                galleryCollections.forEach { collection ->
+                    if (collection.isSeries) {
+                        val expanded = collection.seriesId in expandedSeriesIds
+                        add(DrawGalleryEntry.SeriesHeader(collection, expanded))
+                        if (expanded) {
+                            collection.images.forEach { image ->
+                                add(DrawGalleryEntry.SingleArtwork(image, fromSeries = true))
+                            }
+                        }
+                    } else {
+                        collection.images.firstOrNull()?.let { image ->
+                            add(DrawGalleryEntry.SingleArtwork(image, fromSeries = false))
+                        }
+                    }
+                }
+            }
+        }
+    }
     val referencePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris ->
         if (uris.isNotEmpty()) vm.attachReferenceImages(uris)
     }
@@ -122,13 +188,38 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     LaunchedEffect(vm.images.size) {
         val newArtworkAdded = vm.images.size > observedImageCount
         observedImageCount = vm.images.size
-        if (newArtworkAdded) {
+        if (newArtworkAdded && !promptFocused && listState.firstVisibleItemIndex <= 3 && !listState.isScrollInProgress) {
             withFrameNanos { }
             listState.scrollToItem(3)
         }
     }
 
-    Column(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
+    fun saveSeries(collection: ArtworkCollection) {
+        val seriesId = collection.seriesId
+        if (seriesSaveProgress[seriesId]?.startsWith("保存中") == true) return
+        val images = collection.images
+        if (images.isEmpty()) return
+        scope.launch {
+            images.forEachIndexed { index, image ->
+                seriesSaveProgress = seriesSaveProgress + (seriesId to "保存中 ${index + 1}/${images.size}")
+                vm.saveImageToGallery(image)
+                if (index < images.lastIndex) delay(30L)
+            }
+            seriesSaveProgress = seriesSaveProgress + (seriesId to "已保存 ${images.size} 张")
+            delay(2400L)
+            if (seriesSaveProgress[seriesId]?.startsWith("已保存") == true) {
+                seriesSaveProgress = seriesSaveProgress - seriesId
+            }
+        }
+    }
+
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding()
+            .imePadding()
+    ) {
         AsterPageHeader("创作", onOpenDrawer, Modifier.padding(horizontal = 8.dp))
     LazyColumn(
         state = listState,
@@ -164,6 +255,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             PromptStudio(
                 prompt = vm.drawPrompt,
                 onPrompt = { vm.drawPrompt = it },
+                onPromptFocusChanged = { promptFocused = it },
                 size = vm.imageSize,
                 onSize = { vm.imageSize = it },
                 style = vm.imageStyle,
@@ -217,35 +309,49 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 }
             }
             items(
-                items = galleryCollections,
+                items = galleryEntries,
                 key = { it.key },
-                contentType = { if (it.isSeries) "artwork-series" else "artwork" }
-            ) { collection ->
-                if (collection.isSeries) {
-                    MangaArtworkSeriesCard(
-                        collection = collection,
-                        modifier = Modifier.animateItem(),
-                        onPreview = { img, rect -> selectedArtwork = img to rect },
-                        onSave = vm::saveImageToGallery,
-                        onReuse = { image ->
-                            vm.reuseImagePrompt(image)
-                            scope.launch { listState.animateScrollToItem(2) }
-                        },
-                        onDelete = { deleteCandidate = it }
-                    )
-                } else {
-                    val image = collection.images.first()
-                    ArtworkCard(
-                        image = image,
-                        modifier = Modifier.animateItem(),
-                        onPreview = { rect -> selectedArtwork = image to rect },
-                        onSave = { vm.saveImageToGallery(image) },
-                        onReuse = {
-                            vm.reuseImagePrompt(image)
-                            scope.launch { listState.animateScrollToItem(2) }
-                        },
-                        onDelete = { deleteCandidate = image }
-                    )
+                contentType = { it.contentType }
+            ) { entry ->
+                when (entry) {
+                    is DrawGalleryEntry.SeriesHeader -> {
+                        val collection = entry.collection
+                        MangaArtworkSeriesCard(
+                            collection = collection,
+                            expanded = entry.expanded,
+                            saveStatus = seriesSaveProgress[collection.seriesId],
+                            modifier = Modifier.animateItem(),
+                            onToggleExpand = {
+                                expandedSeriesIds = if (entry.expanded) {
+                                    expandedSeriesIds - collection.seriesId
+                                } else {
+                                    expandedSeriesIds + collection.seriesId
+                                }
+                            },
+                            onSaveSeries = { saveSeries(collection) }
+                        )
+                    }
+                    is DrawGalleryEntry.SingleArtwork -> {
+                        val image = entry.image
+                        ArtworkCard(
+                            image = image,
+                            modifier = Modifier.animateItem(),
+                            onPreview = { rect -> selectedArtwork = image to rect },
+                            onSave = { vm.saveImageToGallery(image) },
+                            onShare = {
+                                scope.launch {
+                                    shareArtworkImage(context, image.source, image.prompt).onFailure {
+                                        Toast.makeText(context, it.message ?: "分享失败", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            },
+                            onReuse = {
+                                vm.reuseImagePrompt(image)
+                                scope.launch { listState.animateScrollToItem(2) }
+                            },
+                            onDelete = { deleteCandidate = image }
+                        )
+                    }
                 }
             }
         }
@@ -274,6 +380,13 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 vm.reuseImagePrompt(image)
                 selectedArtwork = null
                 scope.launch { listState.animateScrollToItem(2) }
+            },
+            onShare = {
+                scope.launch {
+                    shareArtworkImage(context, image.source, image.prompt).onFailure {
+                        Toast.makeText(context, it.message ?: "分享失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
             }
         )
     }
@@ -284,7 +397,14 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             subtitle = listOf(reference.name, formatFileSize(reference.size)).joinToString(" · "),
             prompt = null,
             originRect = originRect,
-            onDismiss = { previewReference = null }
+            onDismiss = { previewReference = null },
+            onShare = {
+                scope.launch {
+                    shareArtworkImage(context, reference.uri, reference.name).onFailure {
+                        Toast.makeText(context, it.message ?: "分享失败", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
         )
     }
     if (showAnalysisSwitcher) {
@@ -372,6 +492,7 @@ private fun MangaTranslationToggle(
 private fun PromptStudio(
     prompt: String,
     onPrompt: (String) -> Unit,
+    onPromptFocusChanged: (Boolean) -> Unit,
     size: String,
     onSize: (String) -> Unit,
     style: String,
@@ -441,7 +562,10 @@ private fun PromptStudio(
                     AsterTextField(
                         value = prompt,
                         onValueChange = onPrompt,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 144.dp, max = 230.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 144.dp, max = 230.dp)
+                            .onFocusChanged { onPromptFocusChanged(it.isFocused) },
                         placeholder = "一座海边小屋，午后的风吹起白色窗帘…",
                         singleLine = false,
                         minLines = 4,
@@ -709,7 +833,7 @@ private fun ReferenceImageRow(
     onRemove: () -> Unit
 ) {
     val model = rememberThumbImageRequest(reference.uri, maxPx = 256)
-    var thumbBounds by remember(reference.id) { mutableStateOf<Rect?>(null) }
+    val thumbBounds = remember(reference.id) { DrawBoundsRef() }
     Surface(color = Canvas, shape = AsterShape.control, modifier = Modifier.fillMaxWidth()) {
         Row(Modifier.padding(start = 9.dp, top = 9.dp, bottom = 9.dp, end = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
@@ -717,8 +841,8 @@ private fun ReferenceImageRow(
                     model = model,
                     contentDescription = "参考图 ${index + 1}",
                     modifier = Modifier.size(64.dp).clip(RoundedCornerShape(13.dp)).background(Hairline)
-                        .onGloballyPositioned { thumbBounds = it.boundsInWindow() }
-                        .clickable { onPreview(thumbBounds) },
+                        .onGloballyPositioned { thumbBounds.rect = it.boundsInWindow() }
+                        .clickable { onPreview(thumbBounds.rect) },
                     contentScale = ContentScale.Crop
                 )
                 Surface(
@@ -851,23 +975,107 @@ private fun GenerationStatus(
     }
 }
 
-private fun imageModel(source: String): Any = when {
+internal fun decodeImageModel(source: String): Any? = when {
     source.startsWith("file://") -> File(source.removePrefix("file://"))
-    source.startsWith("content://") -> Uri.parse(source)
-    source.startsWith("data:") -> Base64.decode(source.substringAfter("base64,"), Base64.DEFAULT)
+    source.startsWith("content://") -> runCatching { Uri.parse(source) }.getOrNull()
+    source.startsWith("data:") -> runCatching {
+        Base64.decode(source.substringAfter("base64,", ""), Base64.DEFAULT)
+            .takeIf { it.isNotEmpty() }
+    }.getOrNull()
     else -> source
+}
+
+@Composable
+private fun rememberImageModel(source: String): Any? {
+    val isDataUri = source.startsWith("data:")
+    val syncModel = remember(source) { if (isDataUri) null else decodeImageModel(source) }
+    val asyncModel by produceState<Any?>(initialValue = null, key1 = source) {
+        if (!isDataUri) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.Default) { decodeImageModel(source) }
+    }
+    return if (isDataUri) asyncModel else syncModel
 }
 
 @Composable
 private fun rememberThumbImageRequest(source: String, maxPx: Int): ImageRequest {
     val context = LocalContext.current
-    return remember(context, source, maxPx) {
+    val data = rememberImageModel(source)
+    return remember(context, data, maxPx) {
         ImageRequest.Builder(context)
-            .data(imageModel(source))
+            .data(data)
             .size(Size(maxPx, maxPx))
             .crossfade(false)
             .build()
     }
+}
+
+private suspend fun shareArtworkImage(context: Context, source: String, title: String): Result<Unit> = runCatching {
+    val appContext = context.applicationContext
+    if (source.startsWith("http://", ignoreCase = true) || source.startsWith("https://", ignoreCase = true)) {
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, source)
+            putExtra(Intent.EXTRA_SUBJECT, title.ifBlank { "Aster 作品" })
+        }
+        val chooser = Intent.createChooser(send, "分享作品").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+        return@runCatching
+    }
+    val (shareUri, mimeType) = withContext(Dispatchers.IO) {
+        when {
+            source.startsWith("content://") -> Uri.parse(source) to (appContext.contentResolver.getType(Uri.parse(source)) ?: "image/*")
+            source.startsWith("file://") -> {
+                val srcFile = File(source.removePrefix("file://"))
+                require(srcFile.isFile && srcFile.length() > 0L) { "本地图片不存在" }
+                val ext = srcFile.extension.lowercase(Locale.ROOT).ifBlank { "png" }
+                val mime = when (ext) {
+                    "jpg", "jpeg" -> "image/jpeg"
+                    "webp" -> "image/webp"
+                    "gif" -> "image/gif"
+                    else -> "image/png"
+                }
+                val shareDir = File(appContext.filesDir, "media_downloads/.share_tmp").apply { mkdirs() }
+                val cutoff = System.currentTimeMillis() - 3_600_000L
+                shareDir.listFiles()?.filter { it.isFile && it.lastModified() < cutoff }?.forEach { runCatching { it.delete() } }
+                val target = File(shareDir, "artwork_${System.currentTimeMillis()}_${srcFile.name.hashCode().toUInt()}.$ext")
+                srcFile.copyTo(target, overwrite = true)
+                FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", target) to mime
+            }
+            source.startsWith("data:") -> {
+                val bytes = runCatching {
+                    Base64.decode(source.substringAfter("base64,", ""), Base64.DEFAULT)
+                }.getOrNull()?.takeIf { it.isNotEmpty() } ?: error("图片数据已损坏")
+                val (ext, mime) = when {
+                    source.startsWith("data:image/jpeg", ignoreCase = true) -> "jpg" to "image/jpeg"
+                    source.startsWith("data:image/webp", ignoreCase = true) -> "webp" to "image/webp"
+                    else -> "png" to "image/png"
+                }
+                val shareDir = File(appContext.filesDir, "media_downloads/.share_tmp").apply { mkdirs() }
+                val target = File(shareDir, "artwork_${System.currentTimeMillis()}.$ext")
+                target.writeBytes(bytes)
+                FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", target) to mime
+            }
+            else -> error("暂不支持分享该图片格式")
+        }
+    }
+    val label = title.ifBlank { "Aster 作品" }
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, shareUri)
+        putExtra(Intent.EXTRA_TITLE, label)
+        clipData = ClipData.newUri(appContext.contentResolver, label, shareUri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+    val chooser = Intent.createChooser(send, "分享作品").apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        clipData = send.clipData
+    }
+    context.startActivity(chooser)
 }
 
 private fun formatFileSize(bytes: Long): String = when {
@@ -974,82 +1182,106 @@ private fun EmptyGallery() {
 @Composable
 private fun MangaArtworkSeriesCard(
     collection: ArtworkCollection,
+    expanded: Boolean,
+    saveStatus: String?,
     modifier: Modifier = Modifier,
-    onPreview: (GeneratedImage, Rect?) -> Unit,
-    onSave: (GeneratedImage) -> Unit,
-    onReuse: (GeneratedImage) -> Unit,
-    onDelete: (GeneratedImage) -> Unit
+    onToggleExpand: () -> Unit,
+    onSaveSeries: () -> Unit
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
-    var expanded by rememberSaveable(collection.seriesId) { mutableStateOf(false) }
-    var visibleLimit by rememberSaveable(collection.seriesId) { mutableIntStateOf(6) }
     val arrowRotation by animateFloatAsState(
         targetValue = if (expanded) 180f else 0f,
         animationSpec = if (motionEnabled) AsterSpring.jelly() else snap(),
         label = "series-arrow"
     )
     val first = collection.images.first()
-    val headerInteraction = remember { MutableInteractionSource() }
-    val toggleExpand = rememberAsterClick({
-        expanded = !expanded
-        if (!expanded) visibleLimit = 6
-    })
-    Column(modifier) {
-        Surface(color = Surface, shape = RoundedCornerShape(24.dp), border = BorderStroke(1.dp, Hairline)) {
-            Column {
-                Row(
-                    Modifier.fillMaxWidth()
-                        .appleSpringPressable(pressedScale = 0.985f, enableHaptics = false, interactionSource = headerInteraction)
-                        .clickable(interactionSource = headerInteraction, indication = null, onClick = toggleExpand)
-                        .padding(horizontal = 15.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
-                        Icon(Icons.Rounded.Translate, null, Modifier.size(21.dp), tint = AccentInk)
-                    }
-                    Spacer(Modifier.width(11.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(collection.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(
-                            "同批次系列 · 已完成 ${collection.images.size}/${collection.expectedTotal} 页",
-                            color = MutedInk,
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    Box(Modifier.size(36.dp).clip(CircleShape).background(Canvas), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.ExpandMore,
-                            if (expanded) "折叠系列" else "展开系列",
-                            Modifier.size(20.dp).graphicsLayer { rotationZ = arrowRotation },
-                            tint = MutedInk
-                        )
-                    }
+    val cardInteraction = remember { MutableInteractionSource() }
+    val toggleExpand = rememberAsterClick(onToggleExpand)
+    val saving = saveStatus?.startsWith("保存中") == true
+    val saved = saveStatus?.startsWith("已保存") == true
+    Surface(
+        color = Surface,
+        shape = RoundedCornerShape(24.dp),
+        border = BorderStroke(1.dp, Hairline),
+        modifier = modifier
+            .fillMaxWidth()
+            .appleSpringPressable(pressedScale = 0.988f, enableHaptics = false, interactionSource = cardInteraction)
+            .clickable(interactionSource = cardInteraction, indication = null, onClick = toggleExpand)
+    ) {
+        Column {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(Modifier.size(42.dp).clip(RoundedCornerShape(14.dp)).background(AccentSoft), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Translate, null, Modifier.size(21.dp), tint = AccentInk)
                 }
-                AnimatedVisibility(
-                    visible = !expanded,
-                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                    exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-                ) {
-                    Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 13.dp)) {
-                        Row(
-                            Modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(18.dp)),
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            collection.images.take(4).forEach { image ->
-                                val thumbModel = rememberThumbImageRequest(image.source, maxPx = 480)
-                                var thumbBounds by remember(image.id) { mutableStateOf<Rect?>(null) }
-                                Box(
-                                    Modifier.weight(1f).fillMaxHeight().background(SurfaceInset)
-                                        .onGloballyPositioned { thumbBounds = it.boundsInWindow() }
-                                        .clickable { onPreview(image, thumbBounds) },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    AsyncImage(
-                                        model = thumbModel,
-                                        contentDescription = "系列第 ${image.seriesIndex + 1} 页",
-                                        modifier = Modifier.fillMaxSize(),
-                                        contentScale = ContentScale.Crop
-                                    )
+                Spacer(Modifier.width(11.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(collection.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "同批次系列 · 已完成 ${collection.images.size}/${collection.expectedTotal} 页",
+                        color = MutedInk,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
+                ArtworkActionPill(
+                    label = saveStatus ?: "保存整组",
+                    icon = if (saved) Icons.Rounded.Check else Icons.Rounded.Download,
+                    color = if (saved) SageSoft else AccentSoft,
+                    contentColor = if (saved) Sage else AccentInk,
+                    enabled = !saving,
+                    onClick = onSaveSeries
+                )
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.size(36.dp).clip(CircleShape).background(Canvas), contentAlignment = Alignment.Center) {
+                    Icon(
+                        Icons.Rounded.ExpandMore,
+                        if (expanded) "折叠系列" else "展开系列",
+                        Modifier.size(20.dp).graphicsLayer { rotationZ = arrowRotation },
+                        tint = MutedInk
+                    )
+                }
+            }
+            AnimatedVisibility(
+                visible = !expanded,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                val previewImages = remember(collection.images) { collection.images.take(4) }
+                val overflowCount = (collection.images.size - 4).coerceAtLeast(0)
+                Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 13.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(18.dp)),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        previewImages.forEachIndexed { index, image ->
+                            val thumbModel = rememberThumbImageRequest(image.source, maxPx = 480)
+                            val showOverflow = index == 3 && overflowCount > 0
+                            Box(
+                                Modifier.weight(1f).fillMaxHeight().background(SurfaceInset),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AsyncImage(
+                                    model = thumbModel,
+                                    contentDescription = "系列第 ${image.seriesIndex + 1} 页",
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentScale = ContentScale.Crop
+                                )
+                                if (showOverflow) {
+                                    Box(
+                                        Modifier.fillMaxSize().background(Night.copy(alpha = 0.56f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            "+$overflowCount",
+                                            color = Color.White,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                } else {
                                     Surface(
                                         color = Night.copy(alpha = 0.76f),
                                         contentColor = Color.White,
@@ -1066,47 +1298,15 @@ private fun MangaArtworkSeriesCard(
                                 }
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            MetadataPill(first.profileName)
-                            Spacer(Modifier.width(7.dp))
-                            MetadataPill(first.model)
-                            Spacer(Modifier.weight(1f))
-                            Text("点击展开", color = AccentInk, style = MaterialTheme.typography.labelLarge)
-                        }
                     }
-                }
-            }
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-        ) {
-            Column {
-                val visibleImages = collection.images.take(visibleLimit)
-                visibleImages.forEach { image ->
-                    key(image.id) {
-                        Spacer(Modifier.height(12.dp))
-                        ArtworkCard(
-                            image = image,
-                            onPreview = { rect -> onPreview(image, rect) },
-                            onSave = { onSave(image) },
-                            onReuse = { onReuse(image) },
-                            onDelete = { onDelete(image) }
-                        )
+                    Spacer(Modifier.height(10.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MetadataPill(first.profileName)
+                        Spacer(Modifier.width(7.dp))
+                        MetadataPill(first.model)
+                        Spacer(Modifier.weight(1f))
+                        Text("点击展开", color = AccentInk, style = MaterialTheme.typography.labelLarge)
                     }
-                }
-                val remaining = collection.images.size - visibleImages.size
-                if (remaining > 0) {
-                    Spacer(Modifier.height(12.dp))
-                    AsterPillButton(
-                        text = "展开其余 $remaining 页",
-                        icon = Icons.Rounded.ExpandMore,
-                        compact = true,
-                        onClick = { visibleLimit = collection.images.size },
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
         }
@@ -1119,12 +1319,13 @@ private fun ArtworkCard(
     modifier: Modifier = Modifier,
     onPreview: (Rect?) -> Unit,
     onSave: () -> Unit,
+    onShare: () -> Unit,
     onReuse: () -> Unit,
     onDelete: () -> Unit
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
     val model = rememberThumbImageRequest(image.source, maxPx = 1080)
-    var cardBounds by remember(image.id) { mutableStateOf<Rect?>(null) }
+    val cardBounds = remember(image.id) { DrawBoundsRef() }
     val ratio = when (image.size) { "1536x1024" -> 1.5f; "1024x1536" -> 0.667f; else -> 1f }
     var imageLoaded by remember(image.source) { mutableStateOf(false) }
     var imageFailed by remember(image.source) { mutableStateOf(false) }
@@ -1143,8 +1344,8 @@ private fun ArtworkCard(
             Box(
                 Modifier.fillMaxWidth().aspectRatio(ratio).clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))
                     .background(SurfaceInset)
-                    .onGloballyPositioned { cardBounds = it.boundsInWindow() }
-                    .clickable { onPreview(cardBounds) },
+                    .onGloballyPositioned { cardBounds.rect = it.boundsInWindow() }
+                    .clickable { onPreview(cardBounds.rect) },
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
@@ -1206,13 +1407,21 @@ private fun ArtworkCard(
                         contentColor = Ink,
                         onClick = onReuse
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(7.dp))
                     ArtworkActionPill(
                         label = "保存",
                         icon = Icons.Rounded.Download,
                         color = AccentSoft,
                         contentColor = AccentInk,
                         onClick = onSave
+                    )
+                    Spacer(Modifier.width(7.dp))
+                    ArtworkActionPill(
+                        label = "分享",
+                        icon = Icons.Rounded.Share,
+                        color = Canvas,
+                        contentColor = Ink,
+                        onClick = onShare
                     )
                     Spacer(Modifier.weight(1f))
                     AsterIconButton(
@@ -1233,12 +1442,14 @@ private fun ArtworkActionPill(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     color: Color,
     contentColor: Color,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
-    val handleClick = rememberAsterClick(onClick)
+    val handleClick = rememberAsterClick(onClick, enabled)
     Surface(
         onClick = handleClick,
+        enabled = enabled,
         interactionSource = interactionSource,
         color = color,
         contentColor = contentColor,
@@ -1246,20 +1457,21 @@ private fun ArtworkActionPill(
         border = BorderStroke(1.dp, if (color == AccentSoft) Accent.copy(alpha = 0.32f) else Hairline),
         modifier = Modifier.appleSpringPressable(
             pressedScale = 0.94f,
+            enabled = enabled,
             enableHaptics = false,
             interactionSource = interactionSource
         )
     ) {
-        Row(Modifier.padding(horizontal = 13.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(16.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(label, style = MaterialTheme.typography.labelLarge)
+        Row(Modifier.padding(horizontal = 11.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(15.dp))
+            Spacer(Modifier.width(5.dp))
+            Text(label, style = MaterialTheme.typography.labelLarge, maxLines = 1)
         }
     }
 }
 
 @Composable
-private fun ImageLightbox(
+internal fun ImageLightbox(
     source: String,
     title: String,
     subtitle: String,
@@ -1267,10 +1479,19 @@ private fun ImageLightbox(
     originRect: Rect? = null,
     onDismiss: () -> Unit,
     onSave: (() -> Unit)? = null,
-    onReuse: (() -> Unit)? = null
+    onReuse: (() -> Unit)? = null,
+    onShare: (() -> Unit)? = null
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val model = remember(source) { imageModel(source) }
+    val imageData = rememberImageModel(source)
+    val model = remember(context, imageData) {
+        ImageRequest.Builder(context)
+            .data(imageData)
+            .size(Size(2048, 2048))
+            .crossfade(false)
+            .build()
+    }
     val scaleAnim = remember(source) { Animatable(1f) }
     val offsetAnim = remember(source) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var dismissDragY by remember(source) { mutableFloatStateOf(0f) }
@@ -1278,9 +1499,18 @@ private fun ImageLightbox(
     var controlsVisible by remember { mutableStateOf(true) }
     var imageLoaded by remember(source) { mutableStateOf(false) }
     var imageFailed by remember(source) { mutableStateOf(false) }
+    var savedInline by remember(source) { mutableStateOf(false) }
+    var savedToken by remember(source) { mutableIntStateOf(0) }
     val motionEnabled = LocalAsterMotionEnabled.current
     var entered by remember { mutableStateOf(!motionEnabled) }
     var dismissing by remember { mutableStateOf(false) }
+
+    LaunchedEffect(savedToken) {
+        if (savedToken > 0) {
+            delay(2400L)
+            savedInline = false
+        }
+    }
 
     val animatedDragY by animateFloatAsState(
         targetValue = dismissDragY,
@@ -1334,6 +1564,16 @@ private fun ImageLightbox(
         onDismissRequest = ::requestDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
+        val dialogView = LocalView.current
+        DisposableEffect(dialogView) {
+            val dialogWindow = (dialogView.parent as? DialogWindowProvider)?.window
+            if (dialogWindow != null) {
+                val controller = WindowCompat.getInsetsController(dialogWindow, dialogView)
+                controller.isAppearanceLightStatusBars = false
+                controller.isAppearanceLightNavigationBars = false
+            }
+            onDispose {}
+        }
         // Lightbox always paints on dark `Night`; bind dark palette so primary/secondary pills stay legible in light theme.
         CompositionLocalProvider(
             LocalAsterPalette provides AsterPaletteDark,
@@ -1377,18 +1617,19 @@ private fun ImageLightbox(
                                 originRect.center.y - viewportSize.height * 0.5f
                             } else 0f
                             val heroScale = startScale + (1f - startScale) * p
-                            val dragScale = 1f - (abs(animatedDragY) / 1800f).coerceIn(0f, 0.14f)
-                            scaleX = scaleAnim.value * heroScale * dragScale
-                            scaleY = scaleAnim.value * heroScale * dragScale
-                            translationX = offsetAnim.value.x + startTx * (1f - p)
-                            translationY = offsetAnim.value.y + animatedDragY + startTy * (1f - p)
+                            val effectiveZoom = 1f + (scaleAnim.value - 1f) * p
+                            val dragScale = 1f - ((abs(animatedDragY) / 1800f).coerceIn(0f, 0.14f)) * p
+                            scaleX = effectiveZoom * heroScale * dragScale
+                            scaleY = effectiveZoom * heroScale * dragScale
+                            translationX = offsetAnim.value.x * p + startTx * (1f - p)
+                            translationY = offsetAnim.value.y * p + animatedDragY * p + startTy * (1f - p)
                             alpha = if (motionEnabled) (entryAlpha * 1.15f).coerceIn(0f, 1f) else 1f
                         }
-                        .transformable(transformState)
+                        .transformable(state = transformState, canPan = { scaleAnim.value > 1.02f })
                         .pointerInput(source) {
                             detectTapGestures(
                                 onTap = { controlsVisible = !controlsVisible },
-                                onDoubleTap = {
+                                onDoubleTap = { tapOffset ->
                                     val zoomOut = scaleAnim.value > 1.05f
                                     scope.launch {
                                         val scaleSpec = AsterSpring.motion<Float>(motionEnabled) { AsterSpring.spatial() }
@@ -1397,7 +1638,14 @@ private fun ImageLightbox(
                                             launch { scaleAnim.animateTo(1f, scaleSpec) }
                                             launch { offsetAnim.animateTo(Offset.Zero, offsetSpec) }
                                         } else {
-                                            scaleAnim.animateTo(2.5f, scaleSpec)
+                                            val targetScale = 2.5f
+                                            val targetOffset = if (viewportSize.width > 0 && viewportSize.height > 0) {
+                                                val center = Offset(viewportSize.width * 0.5f, viewportSize.height * 0.5f)
+                                                val delta = tapOffset - center
+                                                clampOffset(Offset(-delta.x * (targetScale - 1f), -delta.y * (targetScale - 1f)), targetScale)
+                                            } else Offset.Zero
+                                            launch { scaleAnim.animateTo(targetScale, scaleSpec) }
+                                            launch { offsetAnim.animateTo(targetOffset, offsetSpec) }
                                         }
                                     }
                                 }
@@ -1431,10 +1679,22 @@ private fun ImageLightbox(
                     modifier = Modifier.align(Alignment.TopCenter)
                 ) {
                     Row(
-                        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
+                        Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(
+                                        Color.Black.copy(alpha = 0.72f),
+                                        Color.Black.copy(alpha = 0.36f),
+                                        Color.Transparent
+                                    )
+                                )
+                            )
+                            .statusBarsPadding()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(color = Color.Black.copy(alpha = 0.45f), shape = CircleShape) {
+                        Surface(color = Color.Black.copy(alpha = 0.52f), shape = CircleShape) {
                             AsterIconButton(
                                 icon = Icons.Rounded.Close,
                                 contentDescription = "关闭预览",
@@ -1445,9 +1705,32 @@ private fun ImageLightbox(
                         Spacer(Modifier.width(10.dp))
                         Column(Modifier.weight(1f)) {
                             Text(title, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1)
-                            Text(subtitle, color = MutedInk, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                subtitle,
+                                color = Color.White.copy(alpha = 0.78f),
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                        Surface(color = Color.Black.copy(alpha = 0.45f), contentColor = Color.White, shape = CircleShape) {
+                        AnimatedVisibility(
+                            visible = savedInline,
+                            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + scaleIn(AsterSpring.spatial(), initialScale = 0.9f) else EnterTransition.None,
+                            exit = if (motionEnabled) fadeOut(AsterSpring.snappy()) else ExitTransition.None
+                        ) {
+                            Row {
+                                Surface(color = Sage.copy(alpha = 0.92f), contentColor = Color.White, shape = CircleShape) {
+                                    Text(
+                                        "已保存 ✓",
+                                        Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                                Spacer(Modifier.width(8.dp))
+                            }
+                        }
+                        Surface(color = Color.Black.copy(alpha = 0.52f), contentColor = Color.White, shape = CircleShape) {
                             Text("${String.format(Locale.ROOT, "%.1f", scaleAnim.value)}×", Modifier.padding(horizontal = 11.dp, vertical = 8.dp), style = MaterialTheme.typography.labelMedium)
                         }
                     }
@@ -1470,23 +1753,36 @@ private fun ImageLightbox(
                                 Spacer(Modifier.height(7.dp))
                             }
                             Text("双击缩放 · 双指移动 · 下滑关闭 · 单击隐藏控件", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-                            if (onSave != null || onReuse != null) {
+                            val actionCount = listOfNotNull(onReuse, onShare, onSave).size
+                            if (actionCount > 0) {
                                 Spacer(Modifier.height(14.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                     if (onReuse != null) {
                                         AsterPillButton(
-                                            text = "复用参数",
+                                            text = if (actionCount >= 3) "复用" else "复用参数",
                                             icon = Icons.Rounded.Refresh,
                                             onClick = onReuse,
                                             modifier = Modifier.weight(1f).height(48.dp)
                                         )
                                     }
+                                    if (onShare != null) {
+                                        AsterPillButton(
+                                            text = "分享",
+                                            icon = Icons.Rounded.Share,
+                                            onClick = onShare,
+                                            modifier = Modifier.weight(1f).height(48.dp)
+                                        )
+                                    }
                                     if (onSave != null) {
                                         AsterPillButton(
-                                            text = "保存到相册",
-                                            icon = Icons.Rounded.Download,
+                                            text = if (savedInline) "已保存 ✓" else if (actionCount >= 3) "保存" else "保存到相册",
+                                            icon = if (savedInline) Icons.Rounded.Check else Icons.Rounded.Download,
                                             primary = true,
-                                            onClick = onSave,
+                                            onClick = {
+                                                onSave()
+                                                savedInline = true
+                                                savedToken += 1
+                                            },
                                             modifier = Modifier.weight(1f).height(48.dp)
                                         )
                                     }

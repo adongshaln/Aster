@@ -24,7 +24,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -42,6 +44,8 @@ import com.adong.adchat.data.illustrationErrorMessage
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+private val IllustrationPreviewDarkColors = AsterPaletteDark.toColorScheme(dark = true)
 
 @Composable
 fun ChatIllustrationCard(
@@ -168,12 +172,12 @@ fun ChatIllustrationCard(
             visible = false
             scope.launch { delay(145); preview = false }
         }
-        val dialogAlpha by animateFloatAsState(
+        val dialogAlphaState = animateFloatAsState(
             targetValue = if (visible) 1f else 0f,
             animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.editorial() else tween(140, easing = AsterEase),
             label = "illus-preview-alpha"
         )
-        val dialogScale by animateFloatAsState(
+        val dialogScaleState = animateFloatAsState(
             targetValue = if (visible) 1f else 0.92f,
             animationSpec = if (!motionEnabled) snap() else if (visible) AsterSpring.spatial() else tween(140, easing = AsterEase),
             label = "illus-preview-scale"
@@ -193,12 +197,17 @@ fun ChatIllustrationCard(
                 scale = next
                 offset = clampOffset(offset + pan, next)
             }
-            val darkColors = AsterPaletteDark.toColorScheme(dark = true)
+            val backdropBase = Night
             CompositionLocalProvider(LocalAsterPalette provides AsterPaletteDark, LocalThemeDark provides true) {
-                MaterialTheme(colorScheme = darkColors) {
+                MaterialTheme(colorScheme = IllustrationPreviewDarkColors) {
                     Surface(
-                        color = Night.copy(alpha = 0.96f * dialogAlpha.coerceIn(0f, 1f)),
-                        modifier = Modifier.fillMaxSize()
+                        color = Color.Transparent,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawBehind {
+                                val a = if (motionEnabled) dialogAlphaState.value.coerceIn(0f, 1f) else 1f
+                                drawRect(backdropBase.copy(alpha = 0.96f * a))
+                            }
                     ) {
                         Box(
                             Modifier
@@ -226,10 +235,10 @@ fun ChatIllustrationCard(
                                     contentDescription = image.title,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                                        val s = scale * (if (motionEnabled) dialogScale else 1f)
+                                        val s = scale * (if (motionEnabled) dialogScaleState.value else 1f)
                                         scaleX = s
                                         scaleY = s
-                                        alpha = if (motionEnabled) dialogAlpha.coerceIn(0f, 1f) else 1f
+                                        alpha = if (motionEnabled) dialogAlphaState.value.coerceIn(0f, 1f) else 1f
                                         translationX = offset.x
                                         translationY = offset.y
                                     }

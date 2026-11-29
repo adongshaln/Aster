@@ -10,8 +10,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -44,6 +42,8 @@ import com.adong.adchat.ui.components.AdConfirmDialog
 import com.adong.adchat.ui.components.AdModalDialog
 import com.adong.adchat.ui.components.AsterLoadingIndicator
 import com.adong.adchat.ui.components.AsterPillButton
+import com.adong.adchat.ui.components.rememberAdDialogDismissAction
+import com.adong.adchat.ui.components.safeCopyText
 import com.adong.adchat.ui.theme.*
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -107,12 +107,16 @@ fun BilibiliAuthDialog(
     LaunchedEffect(showingQr, qrSession?.authCode, resumeTrigger) {
         if (!showingQr) return@LaunchedEffect
         val code = qrSession?.authCode ?: return@LaunchedEffect
-        if (expired) return@LaunchedEffect
-        while (!expired) {
+        if (expired || errorText != null) return@LaunchedEffect
+        var consecutiveFailures = 0
+        while (!expired && errorText == null) {
             try {
                 when (val result = authClient.pollQrCode(code)) {
-                    BilibiliTvPollResult.WaitingScan -> Unit
+                    BilibiliTvPollResult.WaitingScan -> {
+                        consecutiveFailures = 0
+                    }
                     BilibiliTvPollResult.ScannedWaitingConfirm -> {
+                        consecutiveFailures = 0
                         statusText = "已识别，请在哔哩哔哩点击「确认登录」"
                     }
                     BilibiliTvPollResult.Expired -> {
@@ -124,12 +128,26 @@ fun BilibiliAuthDialog(
                         onDismiss()
                         return@LaunchedEffect
                     }
-                    is BilibiliTvPollResult.Failed -> Unit
+                    is BilibiliTvPollResult.Failed -> {
+                        consecutiveFailures += 1
+                        if (consecutiveFailures >= 3) {
+                            val msg = result.message.ifBlank { "轮询授权状态失败，请重试" }
+                            errorText = msg
+                            statusText = msg
+                            return@LaunchedEffect
+                        }
+                    }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                // Keep polling across transient network hiccups while switching apps
+            } catch (error: Exception) {
+                consecutiveFailures += 1
+                if (consecutiveFailures >= 4) {
+                    val msg = error.message?.takeIf(String::isNotBlank) ?: "网络连接异常，请刷新重试"
+                    errorText = msg
+                    statusText = msg
+                    return@LaunchedEffect
+                }
             }
             delay(1800L)
         }
@@ -152,10 +170,7 @@ fun BilibiliAuthDialog(
             ) { session ->
                 if (session != null) {
                     Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
+                        Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Surface(
@@ -194,10 +209,7 @@ fun BilibiliAuthDialog(
                     }
                 } else {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 420.dp)
-                            .verticalScroll(rememberScrollState()),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
@@ -241,6 +253,7 @@ fun BilibiliAuthDialog(
             }
         },
         actions = {
+            val animatedDismiss = rememberAdDialogDismissAction(onDismiss)
             if (activeSession != null) {
                 AsterPillButton(
                     text = "退出绑定",
@@ -256,7 +269,7 @@ fun BilibiliAuthDialog(
             } else if (expired || errorText != null) {
                 AsterPillButton(
                     text = "取消",
-                    onClick = onDismiss,
+                    onClick = animatedDismiss,
                     modifier = Modifier.weight(1f).height(48.dp)
                 )
                 AsterPillButton(
@@ -269,7 +282,7 @@ fun BilibiliAuthDialog(
             } else {
                 AsterPillButton(
                     text = "取消",
-                    onClick = onDismiss,
+                    onClick = animatedDismiss,
                     modifier = Modifier.weight(0.36f).height(48.dp)
                 )
                 AsterPillButton(
@@ -279,7 +292,14 @@ fun BilibiliAuthDialog(
                     enabled = qrSession != null && !loadingQr,
                     onClick = {
                         val url = qrSession?.authUrl ?: return@AsterPillButton
-                        openBilibiliConfirmation(context, url)
+                        if (!openBilibiliConfirmation(context, url)) {
+                            val copied = safeCopyText(context, "B站授权链接", url)
+                            statusText = if (copied) {
+                                "未检测到可用应用，已自动复制授权链接，请粘贴到哔哩哔哩或浏览器打开"
+                            } else {
+                                "未检测到可打开链接的应用，请使用其他设备扫码授权"
+                            }
+                        }
                     },
                     modifier = Modifier.weight(0.64f).height(48.dp)
                 )
@@ -305,7 +325,7 @@ fun BilibiliAuthDialog(
     }
 }
 
-private fun openBilibiliConfirmation(context: android.content.Context, authUrl: String) {
+private fun openBilibiliConfirmation(context: android.content.Context, authUrl: String): Boolean {
     val encoded = Uri.encode(authUrl)
     val candidates = listOf(
         Uri.parse("bilibili://browser/?url=$encoded"),
@@ -319,8 +339,9 @@ private fun openBilibiliConfirmation(context: android.content.Context, authUrl: 
             )
             true
         }.getOrDefault(false)
-        if (launched) return
+        if (launched) return true
     }
+    return false
 }
 
 @Composable

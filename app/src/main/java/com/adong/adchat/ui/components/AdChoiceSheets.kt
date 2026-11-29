@@ -7,7 +7,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
@@ -65,8 +67,16 @@ fun AdSelectionSheet(
     }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val dismissAnimated: () -> Unit = {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+    var dismissing by remember { mutableStateOf(false) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    fun dismissAnimated(after: () -> Unit = { latestOnDismiss() }) {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            runCatching { sheetState.hide() }
+            after()
+        }
     }
     val listState = rememberLazyListState()
     // Reopening starts at the current choice; searching always starts at the first result.
@@ -76,7 +86,12 @@ fun AdSelectionSheet(
     }
     val maximumHeight = LocalConfiguration.current.screenHeightDp.dp * .85f
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!dismissing) {
+                dismissing = true
+                latestOnDismiss()
+            }
+        },
         sheetState = sheetState,
         containerColor = Canvas,
         shape = AsterShape.sheet,
@@ -90,7 +105,7 @@ fun AdSelectionSheet(
                 .imePadding()
                 .padding(horizontal = 20.dp)
         ) {
-            AsterSheetHeader(title, subtitle, headerIcon, dismissAnimated)
+            AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
             if (searchEnabled) {
                 Spacer(Modifier.height(14.dp))
                 AsterTextField(
@@ -123,7 +138,7 @@ fun AdSelectionSheet(
                             option = option,
                             selected = selected,
                             modifier = Modifier.animateItem(),
-                            onClick = { onSelect(option) }
+                            onClick = { dismissAnimated { latestOnSelect(option) } }
                         )
                     }
                 }
@@ -143,46 +158,82 @@ fun AdActionSheet(
     onDismiss: () -> Unit,
     headerIcon: ImageVector? = null
 ) {
-    AsterOptionsSheet(title = title, subtitle = subtitle, onDismiss = onDismiss, headerIcon = headerIcon) {
-        actions.forEach { action ->
-            val actionInteraction = remember(action.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
-            val actionColor = when {
-                !action.enabled -> Ink.copy(alpha = .38f)
-                action.destructive -> OnDangerSoft
-                else -> Ink
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var dismissing by remember { mutableStateOf(false) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnAction by rememberUpdatedState(onAction)
+    fun dismissAnimated(after: () -> Unit = { latestOnDismiss() }) {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            runCatching { sheetState.hide() }
+            after()
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = {
+            if (!dismissing) {
+                dismissing = true
+                latestOnDismiss()
             }
-            val subtitleColor = when {
-                !action.enabled -> Ink.copy(alpha = .38f)
-                action.destructive -> OnDangerSoft
-                else -> MutedInk
-            }
-            Surface(
-                onClick = rememberAsterClick({ onAction(action) }, action.enabled),
-                enabled = action.enabled,
-                interactionSource = actionInteraction,
-                color = if (action.destructive) DangerSoft else Surface,
-                contentColor = actionColor,
-                border = BorderStroke(1.dp, if (action.destructive) Danger.copy(alpha = 0.28f) else Hairline.copy(alpha = 0.7f)),
-                shape = AsterShape.card,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .appleSpringPressable(
-                        pressedScale = 0.975f,
-                        enabled = action.enabled,
-                        enableHaptics = false,
-                        interactionSource = actionInteraction
-                    )
-            ) {
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier.size(40.dp).clip(AsterShape.control)
-                            .background(if (action.destructive) Danger.copy(alpha = .08f).compositeOver(DangerSoft) else Canvas),
-                        contentAlignment = Alignment.Center
-                    ) { Icon(action.icon, null, Modifier.size(20.dp), tint = actionColor) }
-                    Spacer(Modifier.width(12.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(action.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-                        action.subtitle?.let { Text(it, color = subtitleColor, style = MaterialTheme.typography.labelMedium) }
+        },
+        sheetState = sheetState,
+        containerColor = Canvas,
+        shape = AsterShape.sheet,
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
+            actions.forEach { action ->
+                val actionInteraction = remember(action.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                val actionColor = when {
+                    !action.enabled -> Ink.copy(alpha = .38f)
+                    action.destructive -> OnDangerSoft
+                    else -> Ink
+                }
+                val subtitleColor = when {
+                    !action.enabled -> Ink.copy(alpha = .38f)
+                    action.destructive -> OnDangerSoft
+                    else -> MutedInk
+                }
+                Surface(
+                    onClick = rememberAsterClick({ dismissAnimated { latestOnAction(action) } }, action.enabled),
+                    enabled = action.enabled,
+                    interactionSource = actionInteraction,
+                    color = if (action.destructive) DangerSoft else Surface,
+                    contentColor = actionColor,
+                    border = BorderStroke(1.dp, if (action.destructive) Danger.copy(alpha = 0.28f) else Hairline.copy(alpha = 0.7f)),
+                    shape = AsterShape.card,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .appleSpringPressable(
+                            pressedScale = 0.975f,
+                            enabled = action.enabled,
+                            enableHaptics = false,
+                            interactionSource = actionInteraction
+                        )
+                ) {
+                    Row(Modifier.padding(horizontal = 14.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            Modifier.size(40.dp).clip(AsterShape.control)
+                                .background(if (action.destructive) Danger.copy(alpha = .08f).compositeOver(DangerSoft) else Canvas),
+                            contentAlignment = Alignment.Center
+                        ) { Icon(action.icon, null, Modifier.size(20.dp), tint = actionColor) }
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(action.title, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            action.subtitle?.let { Text(it, color = subtitleColor, style = MaterialTheme.typography.labelMedium) }
+                        }
                     }
                 }
             }
