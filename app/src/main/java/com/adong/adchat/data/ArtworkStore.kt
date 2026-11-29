@@ -16,14 +16,15 @@ import java.util.concurrent.TimeUnit
 
 class ArtworkStore(private val context: Context, collection: String = "artworks") {
     private val prefs = context.getSharedPreferences("adchat_$collection", Context.MODE_PRIVATE)
-    private val imageDir = File(context.filesDir, collection).apply { mkdirs() }
-    private val downloadClient = OkHttpClient.Builder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .applyNetworkTrust()
-        .build()
+    private val imageDir by lazy { File(context.filesDir, collection).apply { mkdirs() } }
+    private val downloadClient: OkHttpClient by lazy {
+        SharedHttp.baseClient.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
     fun load(): List<GeneratedImage> = runCatching {
         val array = JSONArray(prefs.getString(KEY, "[]"))

@@ -1,7 +1,7 @@
 package com.adong.adchat.ui.media
 
 import android.graphics.Color as AndroidColor
-import com.adong.adchat.data.applyNetworkTrust
+import com.adong.adchat.data.SharedHttp
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -77,15 +77,15 @@ import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-// Player instances are short lived; share their network pool across previews and retries.
-private val previewHttpClient by lazy {
-    OkHttpClient.Builder()
+// Player instances are short lived; share their network pool across previews and retries
+// while continuing to honor the user's allowInsecureCertificates setting via SharedHttp.baseClient.
+private val previewHttpClient: OkHttpClient by lazy {
+    SharedHttp.baseClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
-        .applyNetworkTrust()
         .build()
 }
 

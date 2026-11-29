@@ -33,32 +33,39 @@ class ApiRepository internal constructor(
     private val skillBundleLoader: SkillBundleLoader = GitHubSkillBundleRuntime,
     private val nativeSkillUploader: NativeSkillUploader = NativeSkillsApi,
     private val preferNativeSkills: Boolean = false,
-    private val client: OkHttpClient = defaultApiClient()
+    client: OkHttpClient? = null
 ) {
+    private val client: OkHttpClient by lazy { client ?: defaultApiClient() }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     // Some OpenAI-compatible gateways terminate long HTTP/2 SSE streams with RST_STREAM CANCEL.
     // A dedicated HTTP/1.1 client avoids that transport failure and tolerates long reasoning pauses.
-    private val streamingClient = client.newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.MINUTES)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val streamingClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.MINUTES)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
-    private val paidImageDispatcher = longTaskDispatcher()
+    private val paidImageDispatcher by lazy { longTaskDispatcher() }
 
-    private val imageClient = client.newBuilder()
-        .dispatcher(paidImageDispatcher)
-        .applyImageRequestPolicy()
-        .build()
+    private val imageClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .dispatcher(paidImageDispatcher)
+            .applyImageRequestPolicy()
+            .build()
+    }
 
-    private val mangaAnalysisClient = client.newBuilder()
-        .dispatcher(paidImageDispatcher)
-        .applyMangaAnalysisRequestPolicy()
-        .build()
+    private val mangaAnalysisClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .dispatcher(paidImageDispatcher)
+            .applyMangaAnalysisRequestPolicy()
+            .build()
+    }
 
     suspend fun fetchModels(profile: ApiProfile): ConnectionResult = withContext(Dispatchers.IO) {
         validateProfile(profile)
@@ -2808,11 +2815,14 @@ private fun String.isGpt56Family(): Boolean {
     return value.contains("gpt-5.6") || value.contains("gpt-5_6")
 }
 
+private val sharedDefaultApiClient: OkHttpClient by lazy {
+    SharedHttp.baseClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
 /** Retain safe connect-route fallback; each model POST supplies a one-shot request body. */
-internal fun defaultApiClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(180, TimeUnit.SECONDS)
-    .writeTimeout(60, TimeUnit.SECONDS)
-    .retryOnConnectionFailure(true)
-    .applyNetworkTrust()
-    .build()
+internal fun defaultApiClient(): OkHttpClient = sharedDefaultApiClient
