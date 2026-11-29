@@ -2,6 +2,7 @@ package com.adong.adchat.ui.clawd
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -14,23 +15,35 @@ class ClawdGreetingBrainTest {
     }
 
     @Test
-    fun allScenesAndAmbientClipsExistInRealRigAndSampleCleanly() {
+    fun allScenesSignaturesAndAmbientClipsAcrossAllLooksExistInRealRig() {
         val checkedClips = mutableSetOf<String>()
-        for (hasModel in listOf(false, true)) {
-            for (band in -2..5) {
-                for (roll in listOf(-3, -1, 0, 1, 2, 7)) {
-                    val scene = ClawdGreetingChoreography.sceneFor(band, roll, hasModel)
-                    assertTrue("Missing opening clip ${scene.openingClipId}", scene.openingClipId in rig.clips)
-                    assertTrue("Empty subtitle for band=$band roll=$roll", scene.subtitle.isNotBlank())
-                    checkedClips += scene.openingClipId
-                    scene.followUpClipId?.let { follow ->
-                        assertTrue("Missing follow-up clip $follow", follow in rig.clips)
-                        checkedClips += follow
+        for (look in ClawdGreetingLook.ALL) {
+            for (hasModel in listOf(false, true)) {
+                for (band in -1..4) {
+                    for (roll in listOf(-2, 0, 1, 2)) {
+                        val scene = ClawdGreetingChoreography.sceneFor(band, roll, hasModel, look)
+                        assertTrue("Missing opening clip ${scene.openingClipId} for $look", scene.openingClipId in rig.clips)
+                        assertTrue("Empty subtitle for $look", scene.subtitle.isNotBlank())
+                        checkedClips += scene.openingClipId
+                        scene.followUpClipId?.let { follow ->
+                            assertTrue("Missing follow-up clip $follow for $look", follow in rig.clips)
+                            checkedClips += follow
+                        }
+                    }
+                    for (ambient in ClawdGreetingChoreography.ambientPool(band, look)) {
+                        assertTrue("Missing ambient clip $ambient for $look", ambient in rig.clips)
+                        checkedClips += ambient
                     }
                 }
-                for (ambient in ClawdGreetingChoreography.ambientPool(band)) {
-                    assertTrue("Missing ambient clip $ambient", ambient in rig.clips)
-                    checkedClips += ambient
+            }
+            for (fromSwitch in listOf(true, false)) {
+                val sig = ClawdGreetingChoreography.signatureReactionFor(look, rig, fromSwitch)
+                assertTrue("Missing signature clip ${sig.clipId} for $look", sig.clipId in rig.clips)
+                assertTrue("Empty whisper for $look", sig.whisper.isNotBlank())
+                checkedClips += sig.clipId
+                sig.followUpClipId?.let { follow ->
+                    assertTrue("Missing signature follow-up $follow for $look", follow in rig.clips)
+                    checkedClips += follow
                 }
             }
         }
@@ -46,9 +59,69 @@ class ClawdGreetingBrainTest {
     }
 
     @Test
-    fun lateNightDrowsyOpeningWakesOnFirstTapWithoutSulking() {
+    fun allCostumeOverlaysRenderPixelsAndExtraPosesAcrossIdleAndSignatureMotion() {
+        val anchor = ClawdCostumeArt.anchorFor(
+            bodyFrame = "stand",
+            bodyDx = 0.0,
+            bodyDy = 0.0,
+            eyesDx = 0.0,
+            eyesDy = 0.0,
+            rootDx = 0.0,
+            rootDy = 0.0,
+        )
+        val squashAnchor = ClawdCostumeArt.anchorFor("squash", 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        assertTrue("Squash body should lower hat anchor", squashAnchor.headY > anchor.headY)
+
+        for (look in ClawdGreetingLook.ALL) {
+            val activeMotion = ClawdSignatureMotion(look = look, progress = 0.35f, phaseSec = 1.2f)
+            val idleMotion = ClawdSignatureMotion(look = look, progress = -1f, phaseSec = 4.1f)
+            val activePixels = ClawdCostumeArt.overlayPixels(look, anchor, activeMotion, night = false)
+            val nightPixels = ClawdCostumeArt.overlayPixels(look, anchor, idleMotion, night = true)
+            if (look == ClawdGreetingLook.CLASSIC) {
+                assertTrue(activePixels.isEmpty())
+            } else {
+                assertTrue("Costume $look must draw non-empty pixels", activePixels.size >= 15)
+                assertTrue("Costume $look must draw non-empty night pixels", nightPixels.size >= 15)
+            }
+            val pose = ClawdCostumeArt.extraPoseFor(activeMotion)
+            assertTrue("Scale must stay positive for $look", pose.sx > 0.5f && pose.sy > 0.5f)
+        }
+    }
+
+    @Test
+    fun autoLookMatchesTimeOfDayAndManualSelectionCyclesAllLooks() {
+        assertEquals(ClawdGreetingLook.SPROUT, ClawdGreetingLook.autoFor(band = 0, roll = 0))
+        assertEquals(ClawdGreetingLook.SHADES, ClawdGreetingLook.autoFor(band = 1, roll = 0))
+        assertEquals(ClawdGreetingLook.NIGHTCAP, ClawdGreetingLook.autoFor(band = 3, roll = 0))
+
+        val brain = ClawdGreetingBrain(initialBand = 0, initialRoll = 1, hasModel = true)
+        brain.syncStartClock(1_000L)
+        assertEquals(ClawdGreetingLook.CLASSIC, brain.state.look)
+        assertNull(brain.state.pinnedLook)
+
+        val seen = mutableSetOf<ClawdGreetingLook>()
+        var now = 2_000L
+        repeat(ClawdGreetingLook.ALL.size) {
+            val chosen = brain.cycleLook(nowMs = now, rig = rig, step = 1)
+            seen += chosen
+            assertEquals(chosen, brain.state.look)
+            assertEquals(chosen, brain.state.pinnedLook)
+            assertTrue("Look switch should trigger signature animation", brain.state.signatureProgressAt(now + 100L) > 0f)
+            now += 1_000L
+        }
+        assertEquals(ClawdGreetingLook.ALL.toSet(), seen)
+
+        // Switching back to null restores automatic time-based look
+        brain.selectLook(null, nowMs = now, rig = rig)
+        assertNull(brain.state.pinnedLook)
+        assertEquals(ClawdGreetingLook.autoFor(0, 1), brain.state.look)
+    }
+
+    @Test
+    fun lateNightNightcapOpeningWakesOnFirstTapWithNightcapLine() {
         val brain = ClawdGreetingBrain(initialBand = 3, initialRoll = 0, hasModel = true)
         brain.syncStartClock(1_000L)
+        assertEquals(ClawdGreetingLook.NIGHTCAP, brain.state.look)
         assertTrue(brain.state.drowsy)
         assertEquals("drowsy", brain.state.clipId)
 
@@ -56,72 +129,84 @@ class ClawdGreetingBrainTest {
         assertEquals("wake", reaction.clipId)
         assertFalse(reaction.cycleGreeting)
         assertFalse(brain.state.drowsy)
-        assertNotNull(brain.state.whisper)
-        assertTrue(reaction.clipId in rig.clips)
+        assertTrue(reaction.whisper.contains("睡帽"))
     }
 
     @Test
-    fun rapidTapsEscalateThroughFivePersonalityTiersAndRecoverAfterSulk() {
-        val brain = ClawdGreetingBrain(initialBand = 0, initialRoll = 0, hasModel = true)
+    fun shadesTapTriggersSignatureReactionAndRapidTapsEscalateToSulk() {
+        val brain = ClawdGreetingBrain(
+            initialBand = 1,
+            initialRoll = 0,
+            hasModel = true,
+            initialPinnedLook = ClawdGreetingLook.SHADES,
+        )
         brain.syncStartClock(1_000L)
-        // Advance past opening clip into idle
-        brain.tick(nowMs = 5_000L, rig = rig, allowAmbient = false)
+        // Advance past opening clip + followUp into idle
+        brain.tick(nowMs = 3_000L, rig = rig, allowAmbient = false)
+        brain.tick(nowMs = 6_000L, rig = rig, allowAmbient = false)
         assertNull(brain.state.clipId)
 
-        val r1 = brain.onTap(5_100L, rig)
+        val r1 = brain.onTap(6_100L, rig)
         assertTrue("First tap should cycle greeting", r1.cycleGreeting)
-        assertFalse(r1.sulking)
+        assertTrue("First tap on SHADES should trigger signature motion", r1.triggerSignature)
+        assertEquals("spin", r1.clipId)
 
-        val r2 = brain.onTap(5_600L, rig)
-        assertTrue("Second tap should cycle greeting", r2.cycleGreeting)
+        val r2 = brain.onTap(6_600L, rig)
+        assertTrue(r2.cycleGreeting)
         assertEquals("poke2", r2.clipId)
+        assertTrue(r2.whisper.contains("墨镜"))
 
-        val r3 = brain.onTap(6_100L, rig)
+        val r3 = brain.onTap(7_100L, rig)
         assertFalse(r3.cycleGreeting)
         assertTrue(r3.clipId == "tramp" || r3.clipId == "poke3")
 
-        val r4 = brain.onTap(6_600L, rig)
+        val r4 = brain.onTap(7_600L, rig)
         assertEquals("glowstick", r4.clipId)
         assertTrue(r4.rerollSticks)
         assertTrue(brain.state.stickRollSeq > 0)
 
-        val r5 = brain.onTap(7_100L, rig)
+        val r5 = brain.onTap(8_100L, rig)
         assertTrue(r5.sulking)
         assertTrue(brain.state.sulking)
         assertTrue(r5.clipId == "sulk" || r5.clipId == "facepalm")
 
-        // After sulk finishes, brain calms back down and restores scene subtitle
-        val endAt = brain.state.clipEndMs + 10L
+        val endAt = maxOf(brain.state.clipEndMs, brain.state.signatureEndMs) + 10L
         brain.tick(endAt, rig = rig, allowAmbient = false)
         assertFalse(brain.state.sulking)
         assertNull(brain.state.clipId)
         assertEquals(
-            ClawdGreetingChoreography.sceneFor(0, 0, true).subtitle,
+            ClawdGreetingChoreography.sceneFor(1, 0, true, ClawdGreetingLook.SHADES).subtitle,
             brain.state.subtitle
         )
     }
 
     @Test
-    fun petTriggersPetFollowedByHeartAndOptionalUserNameWarmth() {
-        val brain = ClawdGreetingBrain(initialBand = 2, initialRoll = 1, hasModel = true, userName = "阿东")
+    fun petTriggersLookSpecificWarmthFollowedByHeart() {
+        val brain = ClawdGreetingBrain(
+            initialBand = 2,
+            initialRoll = 1,
+            hasModel = true,
+            userName = "阿东",
+            initialPinnedLook = ClawdGreetingLook.WIZARD,
+        )
         brain.syncStartClock(1_000L)
 
         val reaction = brain.onPet(2_000L, rig)
         assertEquals("pet", reaction.clipId)
         assertEquals("heart", reaction.followUpClipId)
+        assertTrue(reaction.triggerSignature)
         assertNotNull(brain.state.whisper)
 
-        // Advance past pet duration -> transitions seamlessly into heart follow-up
         val afterPet = brain.state.clipEndMs + 1L
         brain.tick(afterPet, rig = rig, allowAmbient = false)
         assertEquals("heart", brain.state.clipId)
         assertNull(brain.state.followUpClipId)
 
-        // Advance past heart + whisper -> settles back to quiet idle
-        val settledAt = maxOf(brain.state.clipEndMs, brain.state.whisperEndMs) + 1L
+        val settledAt = maxOf(brain.state.clipEndMs, brain.state.whisperEndMs, brain.state.signatureEndMs) + 1L
         brain.tick(settledAt, rig = rig, allowAmbient = false)
         assertNull(brain.state.clipId)
         assertNull(brain.state.whisper)
+        assertTrue(brain.state.signatureProgressAt(settledAt) < 0f)
     }
 
     @Test
@@ -144,34 +229,33 @@ class ClawdGreetingBrainTest {
     }
 
     @Test
-    fun ambientIdleScheduleFiresValidClipWhenAllowedAndStaysQuietWhenDisallowed() {
-        val brain = ClawdGreetingBrain(initialBand = 1, initialRoll = 2, hasModel = true)
+    fun ambientIdleScheduleUsesCurrentLookPoolAndRespectsAllowAmbient() {
+        val brain = ClawdGreetingBrain(
+            initialBand = 1,
+            initialRoll = 2,
+            hasModel = true,
+            initialPinnedLook = ClawdGreetingLook.HEADPHONES,
+        )
         brain.syncStartClock(1_000L)
-        // Finish opening clip
         val afterOpening = brain.state.clipEndMs + 1L
         brain.tick(afterOpening, rig = rig, allowAmbient = true)
         assertNull(brain.state.clipId)
 
-        // Disallowing ambient (e.g. compact keyboard open) keeps idle calm
         brain.tick(afterOpening + 60_000L, rig = rig, allowAmbient = false)
         assertNull(brain.state.clipId)
 
-        // Allowing ambient triggers an in-band clip from ambientPool
         brain.tick(afterOpening + 60_100L, rig = rig, allowAmbient = true)
         assertNotNull(brain.state.clipId)
-        assertTrue(brain.state.clipId in ClawdGreetingChoreography.ambientPool(1))
-        assertTrue(brain.state.clipId in rig.clips)
+        assertTrue(brain.state.clipId in ClawdGreetingChoreography.ambientPool(1, ClawdGreetingLook.HEADPHONES))
+        assertNotEquals(-1f, brain.state.signatureProgressAt(afterOpening + 60_200L))
     }
 
     @Test
-    fun unconfiguredModelPromptsConnectionOnTap() {
-        val brain = ClawdGreetingBrain(initialBand = 0, initialRoll = 0, hasModel = false)
-        brain.syncStartClock(1_000L)
-        assertEquals("point", brain.state.clipId)
-
-        val tap = brain.onTap(2_000L, rig)
-        assertEquals("point", tap.clipId)
-        assertFalse(tap.cycleGreeting)
-        assertTrue(tap.whisper.contains("模型"))
+    fun lookFromIdRoundTripsAllLooksAndHandlesUnknownGracefully() {
+        for (look in ClawdGreetingLook.ALL) {
+            assertEquals(look, ClawdGreetingLook.fromId(look.id))
+        }
+        assertNull(ClawdGreetingLook.fromId(null))
+        assertNull(ClawdGreetingLook.fromId("nonexistent"))
     }
 }

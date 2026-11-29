@@ -37,10 +37,14 @@ Lcom/adong/adchat/ui/clawd/ClawdGreetingMascotKt;
 Lcom/adong/adchat/ui/clawd/ClawdGreetingMascotKt$**;
 Lcom/adong/adchat/ui/clawd/ClawdGreetingBrain;
 Lcom/adong/adchat/ui/clawd/ClawdGreetingChoreography;
+Lcom/adong/adchat/ui/clawd/ClawdGreetingLook;
+Lcom/adong/adchat/ui/clawd/ClawdCostumeArt;
 HSPLcom/adong/adchat/ui/clawd/ClawdGreetingMascotKt;->**(**)**
 HSPLcom/adong/adchat/ui/clawd/ClawdGreetingMascotKt$**;->**(**)**
 HSPLcom/adong/adchat/ui/clawd/ClawdGreetingBrain;->**(**)**
 HSPLcom/adong/adchat/ui/clawd/ClawdGreetingChoreography;->**(**)**
+HSPLcom/adong/adchat/ui/clawd/ClawdGreetingLook;->**(**)**
+HSPLcom/adong/adchat/ui/clawd/ClawdCostumeArt;->**(**)**
 
 # Theme & Apple-tuned spring physics
 Lcom/adong/adchat/ui/theme/ThemeKt;
