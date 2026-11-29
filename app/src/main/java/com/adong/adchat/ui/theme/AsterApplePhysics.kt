@@ -5,6 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import android.view.ViewConfiguration
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -17,11 +20,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.InteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,14 +38,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.PointerEvent
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.PointerInputModifierNode
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Small controls may overshoot; large surfaces and colors settle more firmly. */
@@ -140,67 +156,331 @@ fun rememberAsterMotionEnabled(): Boolean {
  * Compress promptly, then release with different horizontal and vertical response times.
  * Pass a clickable's interaction source to animate its visual child without moving its hit area.
  * The fallback observes gestures without consuming them, so scroll cancellation still wins.
+ *
+ * Implemented as a [Modifier.Node] with lazily allocated [Animatable] instances so unpressed list
+ * rows incur zero animation allocations and zero active graphics layers.
  */
 fun Modifier.appleSpringPressable(
     pressedScale: Float = 0.94f,
     enabled: Boolean = true,
     enableHaptics: Boolean = false,
     jellySquish: Boolean = true,
-    interactionSource: InteractionSource? = null
-): Modifier = composed {
-    val view = LocalView.current
-    val motionEnabled = LocalAsterMotionEnabled.current
-    var pointerPressed by remember { mutableStateOf(false) }
-    val sourcePressed = interactionSource?.collectIsPressedAsState()
-    val isPressed = enabled && (sourcePressed?.value ?: pointerPressed)
-    val delta = (1f - pressedScale).coerceIn(0f, 0.10f)
-    val targetScaleX = if (!isPressed || !motionEnabled) 1f else
-        if (jellySquish) 1f + delta * 0.16f else 1f - delta
-    val targetScaleY = if (!isPressed || !motionEnabled) 1f else 1f - delta
-    val scaleX by animateFloatAsState(
-        targetValue = targetScaleX,
-        animationSpec = if (isPressed) AsterSpring.press() else AsterSpring.releaseHorizontal(),
-        label = "press-width"
+    interactionSource: InteractionSource? = null,
+    pressedAlpha: Float = 1f
+): Modifier = this then AppleSpringPressableElement(
+    pressedScale = pressedScale,
+    enabled = enabled,
+    enableHaptics = enableHaptics,
+    jellySquish = jellySquish,
+    interactionSource = interactionSource,
+    pressedAlpha = pressedAlpha
+)
+
+private data class AppleSpringPressableElement(
+    val pressedScale: Float,
+    val enabled: Boolean,
+    val enableHaptics: Boolean,
+    val jellySquish: Boolean,
+    val interactionSource: InteractionSource?,
+    val pressedAlpha: Float
+) : ModifierNodeElement<AppleSpringPressableNode>() {
+    override fun create(): AppleSpringPressableNode = AppleSpringPressableNode(
+        pressedScale = pressedScale,
+        enabled = enabled,
+        enableHaptics = enableHaptics,
+        jellySquish = jellySquish,
+        interactionSource = interactionSource,
+        pressedAlpha = pressedAlpha
     )
-    val scaleY by animateFloatAsState(
-        targetValue = targetScaleY,
-        animationSpec = if (isPressed) AsterSpring.press() else AsterSpring.releaseVertical(),
-        label = "press-height"
-    )
-    LaunchedEffect(isPressed, enableHaptics) {
-        if (isPressed && enableHaptics && interactionSource != null) view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+
+    override fun update(node: AppleSpringPressableNode) {
+        node.updateParams(
+            pressedScale = pressedScale,
+            enabled = enabled,
+            enableHaptics = enableHaptics,
+            jellySquish = jellySquish,
+            interactionSource = interactionSource,
+            pressedAlpha = pressedAlpha
+        )
     }
-    val observePress = if (enabled && interactionSource == null) {
-        Modifier.pointerInput(Unit) {
-            coroutineScope {
-                val pressScope = this
-                try {
-                    awaitEachGesture {
-                        awaitFirstDown(requireUnconsumed = false)
-                        val reveal = pressScope.launch {
-                            delay(android.view.ViewConfiguration.getTapTimeout().toLong())
-                            pointerPressed = true
-                        }
-                        try {
-                            waitForUpOrCancellation()
-                        } finally {
-                            reveal.cancel()
-                            pointerPressed = false
-                        }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "appleSpringPressable"
+        properties["pressedScale"] = pressedScale
+        properties["enabled"] = enabled
+        properties["enableHaptics"] = enableHaptics
+        properties["jellySquish"] = jellySquish
+        properties["interactionSource"] = interactionSource
+        properties["pressedAlpha"] = pressedAlpha
+    }
+}
+
+private class AppleSpringPressableNode(
+    var pressedScale: Float,
+    var enabled: Boolean,
+    var enableHaptics: Boolean,
+    var jellySquish: Boolean,
+    var interactionSource: InteractionSource?,
+    var pressedAlpha: Float
+) : Modifier.Node(),
+    LayoutModifierNode,
+    PointerInputModifierNode,
+    CompositionLocalConsumerModifierNode {
+
+    private var scaleXAnim: Animatable<Float, AnimationVector1D>? = null
+    private var scaleYAnim: Animatable<Float, AnimationVector1D>? = null
+    private var alphaAnim: Animatable<Float, AnimationVector1D>? = null
+    private var hasActiveLayer = false
+
+    private var interactionJob: Job? = null
+    private var animationJob: Job? = null
+    private var revealJob: Job? = null
+    private val activePresses = ArrayList<PressInteraction.Press>(2)
+    private var pointerPressed = false
+    private var isPressed = false
+    private var trackedPointerId: PointerId? = null
+    private var cachedMotionEnabled = true
+
+    override fun onAttach() {
+        if (enabled && interactionSource != null) {
+            startObservingInteractions(interactionSource!!)
+        }
+    }
+
+    override fun onDetach() {
+        interactionJob?.cancel()
+        interactionJob = null
+        animationJob?.cancel()
+        animationJob = null
+        revealJob?.cancel()
+        revealJob = null
+        activePresses.clear()
+        pointerPressed = false
+        isPressed = false
+        trackedPointerId = null
+        scaleXAnim = null
+        scaleYAnim = null
+        alphaAnim = null
+        hasActiveLayer = false
+    }
+
+    fun updateParams(
+        pressedScale: Float,
+        enabled: Boolean,
+        enableHaptics: Boolean,
+        jellySquish: Boolean,
+        interactionSource: InteractionSource?,
+        pressedAlpha: Float
+    ) {
+        val sourceChanged = this.interactionSource !== interactionSource
+        val enabledChanged = this.enabled != enabled
+        val visualChanged = this.pressedScale != pressedScale ||
+            this.jellySquish != jellySquish ||
+            this.pressedAlpha != pressedAlpha
+
+        this.pressedScale = pressedScale
+        this.enabled = enabled
+        this.enableHaptics = enableHaptics
+        this.jellySquish = jellySquish
+        this.interactionSource = interactionSource
+        this.pressedAlpha = pressedAlpha
+
+        if (!isAttached) return
+
+        if (sourceChanged || enabledChanged) {
+            interactionJob?.cancel()
+            interactionJob = null
+            cancelPointerTracking(animateRelease = false)
+            activePresses.clear()
+            if (!enabled) {
+                isPressed = false
+                animationJob?.cancel()
+                animationJob = null
+                scaleXAnim = null
+                scaleYAnim = null
+                alphaAnim = null
+                if (hasActiveLayer) {
+                    hasActiveLayer = false
+                    invalidatePlacement()
+                }
+            } else {
+                if (interactionSource != null) {
+                    startObservingInteractions(interactionSource)
+                }
+                if (isPressed) {
+                    isPressed = false
+                    animateToCurrentTarget()
+                }
+            }
+        } else if (visualChanged && isPressed) {
+            animateToCurrentTarget()
+        }
+    }
+
+    private fun startObservingInteractions(source: InteractionSource) {
+        interactionJob?.cancel()
+        interactionJob = coroutineScope.launch {
+            source.interactions.collect { interaction ->
+                when (interaction) {
+                    is PressInteraction.Press -> {
+                        activePresses.add(interaction)
+                        applyPressedState(fromInteractionSource = true)
                     }
-                } finally {
-                    pointerPressed = false
+                    is PressInteraction.Release -> {
+                        activePresses.remove(interaction.press)
+                        applyPressedState(fromInteractionSource = true)
+                    }
+                    is PressInteraction.Cancel -> {
+                        activePresses.remove(interaction.press)
+                        applyPressedState(fromInteractionSource = true)
+                    }
                 }
             }
         }
-    } else Modifier
-    this
-        .then(observePress)
-        .graphicsLayer {
-            this.scaleX = if (motionEnabled && enabled) scaleX else 1f
-            this.scaleY = if (motionEnabled && enabled) scaleY else 1f
-            transformOrigin = TransformOrigin.Center
+    }
+
+    override fun onPointerEvent(
+        pointerEvent: PointerEvent,
+        pass: PointerEventPass,
+        bounds: IntSize
+    ) {
+        if (!enabled || interactionSource != null || pass != PointerEventPass.Main) return
+        val tracked = trackedPointerId
+        if (tracked == null) {
+            val down = pointerEvent.changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: return
+            trackedPointerId = down.id
+            revealJob?.cancel()
+            revealJob = coroutineScope.launch {
+                delay(ViewConfiguration.getTapTimeout().toLong())
+                if (isAttached && enabled && interactionSource == null && trackedPointerId == down.id) {
+                    pointerPressed = true
+                    applyPressedState(fromInteractionSource = false)
+                }
+            }
+        } else {
+            val change = pointerEvent.changes.firstOrNull { it.id == tracked }
+            val outOfBounds = change != null && (
+                change.position.x < 0f ||
+                    change.position.y < 0f ||
+                    change.position.x > bounds.width ||
+                    change.position.y > bounds.height
+                )
+            if (change == null || !change.pressed || change.isConsumed || outOfBounds) {
+                cancelPointerTracking(animateRelease = true)
+            }
         }
+    }
+
+    override fun onCancelPointerInput() {
+        cancelPointerTracking(animateRelease = true)
+    }
+
+    private fun cancelPointerTracking(animateRelease: Boolean) {
+        revealJob?.cancel()
+        revealJob = null
+        trackedPointerId = null
+        if (pointerPressed) {
+            pointerPressed = false
+            if (animateRelease) {
+                applyPressedState(fromInteractionSource = false)
+            }
+        }
+    }
+
+    private fun applyPressedState(fromInteractionSource: Boolean) {
+        if (!isAttached) return
+        val nowPressed = enabled && if (interactionSource != null) activePresses.isNotEmpty() else pointerPressed
+        if (nowPressed == isPressed) return
+        val wasPressed = isPressed
+        isPressed = nowPressed
+        if (!wasPressed && nowPressed && enableHaptics && fromInteractionSource) {
+            currentValueOf(LocalView).performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        }
+        animateToCurrentTarget()
+    }
+
+    private fun animateToCurrentTarget() {
+        if (!isAttached) return
+        val motion = currentValueOf(LocalAsterMotionEnabled)
+        cachedMotionEnabled = motion
+        val activePress = isPressed && enabled && motion
+
+        if (!activePress && scaleXAnim == null && scaleYAnim == null && alphaAnim == null) {
+            return
+        }
+        if (!motion || !enabled) {
+            animationJob?.cancel()
+            animationJob = null
+            scaleXAnim = null
+            scaleYAnim = null
+            alphaAnim = null
+            if (hasActiveLayer) {
+                hasActiveLayer = false
+                invalidatePlacement()
+            }
+            return
+        }
+
+        val delta = (1f - pressedScale).coerceIn(0f, 0.10f)
+        val targetScaleX = if (!activePress) 1f else if (jellySquish) 1f + delta * 0.16f else 1f - delta
+        val targetScaleY = if (!activePress) 1f else 1f - delta
+        val clampedPressedAlpha = pressedAlpha.coerceIn(0.1f, 1f)
+        val needsAlpha = clampedPressedAlpha < 0.999f || alphaAnim != null
+        val targetAlpha = if (!activePress) 1f else clampedPressedAlpha
+
+        // Lazily allocate Animatables only once a press actually occurs.
+        val sx = scaleXAnim ?: Animatable(1f).also { scaleXAnim = it }
+        val sy = scaleYAnim ?: Animatable(1f).also { scaleYAnim = it }
+        val al = if (needsAlpha) alphaAnim ?: Animatable(1f).also { alphaAnim = it } else null
+
+        if (!hasActiveLayer) {
+            hasActiveLayer = true
+            invalidatePlacement()
+        }
+
+        val sxSpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseHorizontal()
+        val sySpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseVertical()
+        val alSpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.editorial()
+
+        animationJob?.cancel()
+        animationJob = coroutineScope.launch {
+            coroutineScope {
+                launch { sx.animateTo(targetScaleX, sxSpec) }
+                launch { sy.animateTo(targetScaleY, sySpec) }
+                if (al != null) {
+                    launch { al.animateTo(targetAlpha, alSpec) }
+                }
+            }
+            if (!isPressed && isAttached) {
+                if (hasActiveLayer) {
+                    hasActiveLayer = false
+                    invalidatePlacement()
+                }
+                animationJob = null
+            }
+        }
+    }
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        cachedMotionEnabled = if (isAttached) currentValueOf(LocalAsterMotionEnabled) else true
+        return layout(placeable.width, placeable.height) {
+            if (!hasActiveLayer || !enabled || !cachedMotionEnabled) {
+                placeable.place(0, 0)
+            } else {
+                placeable.placeWithLayer(0, 0) {
+                    val active = enabled && cachedMotionEnabled
+                    scaleX = if (active) scaleXAnim?.value ?: 1f else 1f
+                    scaleY = if (active) scaleYAnim?.value ?: 1f else 1f
+                    alpha = if (active) alphaAnim?.value ?: 1f else 1f
+                    transformOrigin = TransformOrigin.Center
+                }
+            }
+        }
+    }
 }
 
 /** Short, bounded entrance for a small collection; content changes do not restart it. */

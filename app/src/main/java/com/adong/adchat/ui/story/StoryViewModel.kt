@@ -53,6 +53,7 @@ import com.adong.adchat.data.story.StoryTimeline
 import com.adong.adchat.data.story.nextStoryWorkspaceUpdatedAt
 import com.adong.adchat.data.story.storyStopCleanupFor
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -61,23 +62,42 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 class StoryViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = StoryRepository(application)
-    private val archiveStore = StoryArchiveStore(application)
-    private val usageStore = com.adong.adchat.data.story.StoryUsageStore(application)
+    private val storeLazy = lazy { StoryRepository(application) }
+    private val store: StoryRepository by storeLazy
+    private val archiveStoreLazy = lazy { StoryArchiveStore(application) }
+    private val archiveStore: StoryArchiveStore by archiveStoreLazy
+    private val usageStoreLazy = lazy { com.adong.adchat.data.story.StoryUsageStore(application) }
+    private val usageStore: com.adong.adchat.data.story.StoryUsageStore by usageStoreLazy
     var usageText by mutableStateOf("正在读取用量…")
         private set
-    private val memoryStore = StoryMemoryStore(application)
-    private val configStore = ConfigStore(application)
-    private val api = ApiRepository(skillLoader = SkillRuntime.persistent(application))
-    private val tavernPresetStore = TavernPresetStore(application)
-    private val discussionPrefs = application.getSharedPreferences("aster_story_discussion", Context.MODE_PRIVATE)
+    private val memoryStoreLazy = lazy { StoryMemoryStore(application) }
+    private val memoryStore: StoryMemoryStore by memoryStoreLazy
+    private val configStore by lazy { ConfigStore(application) }
+    private val apiLazy = lazy { ApiRepository(skillLoader = SkillRuntime.persistent(application)) }
+    private val api: ApiRepository by apiLazy
+    private val tavernPresetStoreLazy = lazy { TavernPresetStore(application) }
+    private val tavernPresetStore: TavernPresetStore by tavernPresetStoreLazy
+    private val discussionPrefs by lazy {
+        application.getSharedPreferences("aster_story_discussion", Context.MODE_PRIVATE)
+    }
     private val jobs = linkedMapOf<String, Job>()
     private val organizerJobs = ConcurrentHashMap<String, Job>()
     @Volatile private var stateEpoch = 0L
     private val stopRequested = ConcurrentHashMap.newKeySet<String>()
+    private val loadStarted = AtomicBoolean(false)
+    private val recoveryComplete = CompletableDeferred<Unit>()
+    @Volatile private var discussionPresetMutated = false
+
+    internal val isStoreInitialized: Boolean get() = storeLazy.isInitialized()
+    internal val isArchiveStoreInitialized: Boolean get() = archiveStoreLazy.isInitialized()
+    internal val isUsageStoreInitialized: Boolean get() = usageStoreLazy.isInitialized()
+    internal val isMemoryStoreInitialized: Boolean get() = memoryStoreLazy.isInitialized()
+    internal val isApiInitialized: Boolean get() = apiLazy.isInitialized()
+    internal val isTavernPresetStoreInitialized: Boolean get() = tavernPresetStoreLazy.isInitialized()
 
     var attachmentBusy by mutableStateOf(false)
         private set
@@ -127,37 +147,66 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     fun selectDiscussionPreset(id: String?) {
+        discussionPresetMutated = true
+        ensureLoaded()
         discussionPrefs.edit().putString(DISCUSSION_PRESET_KEY, id.orEmpty()).apply()
         activeDiscussionPresetId = id
     }
 
-    init {
+    /**
+     * Idempotently recovers interrupted SQLite story jobs, loads persisted stories, and unpacks
+     * built-in Tavern presets off the main thread. Nothing touches SQLite or preset assets during
+     * cold app startup until the story surface or a story action explicitly triggers this.
+     */
+    fun ensureLoaded() {
+        if (!loadStarted.compareAndSet(false, true)) return
         viewModelScope.launch(Dispatchers.IO) {
-            refreshTavernPresetState()
-            store.recoverInterruptedGenerations()
-            store.recoverRewrites()
-            memoryStore.recoverRunningJobs()
-            usageStore.recoverInterrupted()
-            val loaded = store.listStories()
-            withContext(Dispatchers.Main) {
-                stories.clear()
-                stories.addAll(loaded)
-                loaded.firstOrNull()?.let { selectStory(it.id) }
+            try {
+                val savedDiscussionPreset = loadDiscussionPresetId()
+                store.recoverInterruptedGenerations()
+                store.recoverRewrites()
+                memoryStore.recoverRunningJobs()
+                usageStore.recoverInterrupted()
+                val loaded = store.listStories()
+                recoveryComplete.complete(Unit)
+                withContext(Dispatchers.Main) {
+                    if (!discussionPresetMutated) activeDiscussionPresetId = savedDiscussionPreset
+                    val existingIds = stories.mapTo(hashSetOf()) { it.id }
+                    val missing = loaded.filterNot { it.id in existingIds }
+                    if (missing.isNotEmpty()) {
+                        val merged = (stories.toList() + missing).sortedByDescending { it.updatedAt }
+                        stories.clear()
+                        stories.addAll(merged)
+                    }
+                    if (activeStoryId == null) {
+                        stories.firstOrNull()?.let { selectStory(it.id) }
+                    }
+                }
+                refreshTavernPresetState()
+            } finally {
+                recoveryComplete.complete(Unit)
             }
         }
+    }
+
+    private suspend fun awaitInitialRecovery() {
+        ensureLoaded()
+        recoveryComplete.await()
     }
 
     private var memoryMaintenanceStarted = false
 
     /**
      * Resumes automatic memory/summary jobs only once the story page is actually opened. Kept out of
-     * [init] so merely launching the app (or sitting on another page) never spends API requests on
-     * background story maintenance. Idempotent; recovery of interrupted DB jobs still happens in init.
+     * cold startup so merely launching the app (or sitting on another page) never spends API requests
+     * on background story maintenance. Idempotent.
      */
     fun resumeMemoryMaintenance() {
+        ensureLoaded()
         if (memoryMaintenanceStarted) return
         memoryMaintenanceStarted = true
         viewModelScope.launch(Dispatchers.IO) {
+            awaitInitialRecovery()
             store.listStories().filter(Story::automaticMemoryEnabled).forEach { story ->
                 scheduleMemoryMaintenance(story.id, story.currentTimelineId)
             }
@@ -188,6 +237,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         get() = tavernPresets.firstOrNull { it.id == activeTavernPresetId }?.name ?: "未使用预设"
 
     fun selectTavernPreset(id: String?) {
+        ensureLoaded()
         if (tavernPresetBusy || StoryWorkspace.entries.any(::isLoading)) return
         tavernPresetBusy = true
         tavernPresetError = null
@@ -203,6 +253,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateTavernRegexEnabled(enabled: Boolean) {
+        ensureLoaded()
         tavernRegexEnabled = enabled
         tavernPresetStore.setRegexEnabled(enabled)
     }
@@ -232,6 +283,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun mutateTavernConfiguration(errorMessage: String, mutation: (String) -> Unit) {
+        ensureLoaded()
         val presetId = activeTavernPresetId ?: return
         if (tavernPresetBusy || StoryWorkspace.entries.any { isLoading(it) }) return
         tavernPresetBusy = true
@@ -248,6 +300,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importTavernPreset(uri: Uri) {
+        ensureLoaded()
         if (tavernPresetBusy || StoryWorkspace.entries.any(::isLoading)) return
         tavernPresetBusy = true
         tavernPresetError = null
@@ -269,6 +322,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun renameTavernPreset(id: String, name: String) {
+        ensureLoaded()
         if (tavernPresetBusy || StoryWorkspace.entries.any(::isLoading)) return
         tavernPresetBusy = true
         tavernPresetError = null
@@ -284,6 +338,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteTavernPreset(id: String) {
+        ensureLoaded()
         if (tavernPresetBusy || StoryWorkspace.entries.any(::isLoading)) return
         tavernPresetBusy = true
         tavernPresetError = null
@@ -357,7 +412,9 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun createStory(title: String, profile: ApiProfile, onCreated: (Story) -> Unit = {}) {
+        ensureLoaded()
         viewModelScope.launch(Dispatchers.IO) {
+            awaitInitialRecovery()
             val story = store.createStory(title, profile.id, profile.chatModel)
             withContext(Dispatchers.Main) {
                 stories.add(0, story)
@@ -381,12 +438,14 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     fun clearCardImportError() { cardImportError = null }
 
     fun importCharacterCard(uri: Uri, profile: ApiProfile, onCreated: (Story) -> Unit = {}) {
+        ensureLoaded()
         if (profile.chatModel.isBlank()) {
             cardImportError = "请先配置一个可用的对话模型。"
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                awaitInitialRecovery()
                 val resolver = getApplication<Application>().contentResolver
                 val bytes = requireNotNull(resolver.openInputStream(uri)) { "无法读取所选文件" }.use { input ->
                     val buffer = java.io.ByteArrayOutputStream()
@@ -410,12 +469,14 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun importCharacterCardJson(json: String, profile: ApiProfile, onCreated: (Story) -> Unit = {}) {
+        ensureLoaded()
         if (profile.chatModel.isBlank()) {
             cardImportError = "请先配置一个可用的对话模型。"
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
+                awaitInitialRecovery()
                 val imported = CharacterCardFile.parse(json.toByteArray())
                 createImportedStoryOnMain(imported, profile, onCreated)
             }.onFailure { error ->
@@ -449,6 +510,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectStory(storyId: String) {
+        ensureLoaded()
         if (activeStoryId == storyId && workspaceMessages.isNotEmpty()) return
         val story = stories.firstOrNull { it.id == storyId } ?: return
         stateEpoch++
@@ -582,6 +644,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         private set
     fun openPendingCandidates() { openArchive();archiveInitialSection=3 }
     fun openArchive() {
+        ensureLoaded()
         archiveInitialSection=0
         archiveOpen = true
         archiveChanges.clear()
@@ -634,6 +697,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteStory(storyId: String) {
+        ensureLoaded()
         if (revisionBusy || attachmentBusy) return
         revisionBusy = true
         stateEpoch++
@@ -646,6 +710,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                awaitInitialRecovery()
                 // Finish cancellation cleanup before removing the story and its attachment directory.
                 cancelledJobs.forEach { it.join() }
                 check(store.deleteStory(storyId)) { "故事已不存在，请重新打开列表" }
@@ -1090,6 +1155,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         private set
 
     fun openTimelineHistory() {
+        ensureLoaded()
         val story = activeStory ?: return
         if (revisionBusy) return
         timelineHistoryOpen = true
@@ -1173,6 +1239,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         workspace: StoryWorkspace,
         retryTarget: StoryMessageWithRevision?
     ) {
+        ensureLoaded()
         val story = activeStory ?: return
         val retrying = retryTarget != null
         if (retryTarget != null && (
@@ -1221,6 +1288,7 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
             var lastUiPushAt = 0L
             var lastReasoningPushAt = 0L
             try {
+                awaitInitialRecovery()
                 // Request-side source of truth: freeze the persisted Tavern selection and regex
                 // setting before mutating the assistant revision. Do not rely on the ViewModel's
                 // asynchronously refreshed display cache here; regenerate can otherwise observe
@@ -1790,12 +1858,18 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         jobs.values.forEach { it.cancel() }
         organizerJobs.values.forEach { it.cancel() }
         val pending = jobs.values.toList() + organizerJobs.values.toList() + listOfNotNull(rewriteJob)
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
-            pending.forEach { it.join() }
-            usageStore.close()
-            memoryStore.close()
-            archiveStore.close()
-            store.close()
+        val shouldCloseAny = usageStoreLazy.isInitialized() ||
+            memoryStoreLazy.isInitialized() ||
+            archiveStoreLazy.isInitialized() ||
+            storeLazy.isInitialized()
+        if (pending.isNotEmpty() || shouldCloseAny) {
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+                pending.forEach { it.join() }
+                if (usageStoreLazy.isInitialized()) usageStore.close()
+                if (memoryStoreLazy.isInitialized()) memoryStore.close()
+                if (archiveStoreLazy.isInitialized()) archiveStore.close()
+                if (storeLazy.isInitialized()) store.close()
+            }
         }
         super.onCleared()
     }
