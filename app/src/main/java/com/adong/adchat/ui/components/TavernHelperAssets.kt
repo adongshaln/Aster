@@ -2,6 +2,8 @@ package com.adong.adchat.ui.components
 
 import android.content.Context
 import android.webkit.WebResourceResponse
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 
 /**
@@ -13,10 +15,20 @@ internal object TavernHelperAssets {
     @Volatile
     private var cached: String? = null
 
+    /** Returns the process-cached bundle without I/O, or null if it has not been loaded yet. */
+    fun cachedBundle(): String? = cached
+
+    /** Loads and caches the vendored shim bundle on [Dispatchers.IO]. */
+    suspend fun bundleAsync(context: Context): String {
+        cached?.let { return it }
+        val appContext = context.applicationContext
+        return withContext(Dispatchers.IO) { bundle(appContext) }
+    }
+
     /** `<script>` tags injected at the top of every card frame. */
     fun bundle(context: Context): String = cached ?: synchronized(this) {
         cached ?: run {
-            val shim = context.assets.open("tavern_helper_shim.js").bufferedReader().use { it.readText() }
+            val shim = context.applicationContext.assets.open("tavern_helper_shim.js").bufferedReader().use { it.readText() }
             val base = "${HtmlPreviewDocument.ORIGIN}/th/"
             listOf("lodash.min.js", "js-yaml.min.js", "jquery.min.js", "zod.umd.js")
                 .joinToString("") { "<script src=\"$base$it\"></script>" } +

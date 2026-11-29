@@ -269,4 +269,105 @@ class OfflineArtifactViewTest {
         shadowOf(Looper.getMainLooper()).idle()
         assertEquals(listOf("有效动作"), received)
     }
+
+    @Test
+    fun documentEqualityIncludesHelperIdentity() {
+        val docA = OfflineArtifactView.Document(
+            html = "<p>card</p>",
+            scripts = true,
+            baseUrl = "https://aster.local/",
+            bridge = true,
+            height = false,
+            helper = true,
+            remoteMedia = true,
+            helperIdentity = "session-A"
+        )
+        val docASame = docA.copy(helperIdentity = "session-A")
+        val docB = docA.copy(helperIdentity = "session-B")
+        val docNone = docA.copy(helperIdentity = null)
+        assertEquals(docA, docASame)
+        assertNotEquals(docA, docB)
+        assertNotEquals(docA, docNone)
+    }
+
+    @Test
+    fun switchingHelperIdentityReloadsIsolatedWebViewAndDetachesOldEmitter() {
+        val engine = checkNotNull(view.engine)
+        var removedA = false
+        var addedB = false
+        val helperA = object : HelperHost {
+            override fun rpc(json: String) = "{}"
+            override fun addEmitter(emit: (String) -> Unit): Any = "tokA"
+            override fun removeEmitter(token: Any) { if (token == "tokA") removedA = true }
+        }
+        val helperB = object : HelperHost {
+            override fun rpc(json: String) = "{}"
+            override fun addEmitter(emit: (String) -> Unit): Any { addedB = true; return "tokB" }
+            override fun removeEmitter(token: Any) {}
+        }
+        view.render(
+            html = "<p>same card</p>",
+            allowScripts = true,
+            baseUrl = "https://aster.local/",
+            panelActions = null,
+            onHeight = null,
+            helper = helperA,
+            lifecycle = owner.lifecycle,
+            helperIdentity = "session-A"
+        ) { fail() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+        val firstLoad = shadowOf(engine).lastLoadDataWithBaseURL
+
+        view.render(
+            html = "<p>same card</p>",
+            allowScripts = true,
+            baseUrl = "https://aster.local/",
+            panelActions = null,
+            onHeight = null,
+            helper = helperB,
+            lifecycle = owner.lifecycle,
+            helperIdentity = "session-B"
+        ) { fail() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+        val secondLoad = shadowOf(engine).lastLoadDataWithBaseURL
+
+        assertTrue(removedA)
+        assertTrue(addedB)
+        assertNotSame(firstLoad, secondLoad)
+    }
+
+    @Test
+    fun enableZoomConfiguresPinchZoomWithoutOnScreenButtons() {
+        val engine = checkNotNull(view.engine)
+        render("<p>inline</p>")
+        assertFalse(engine.settings.supportZoom())
+        assertFalse(engine.settings.builtInZoomControls)
+        assertFalse(engine.settings.displayZoomControls)
+
+        view.render(
+            html = "<p>fullscreen</p>",
+            allowScripts = true,
+            baseUrl = null,
+            panelActions = null,
+            onHeight = null,
+            helper = null,
+            lifecycle = owner.lifecycle,
+            enableZoom = true
+        ) { fail() }
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(64))
+        assertTrue(engine.settings.supportZoom())
+        assertTrue(engine.settings.builtInZoomControls)
+        assertFalse(engine.settings.displayZoomControls)
+    }
+
+    @Test
+    fun decodeJsStringResultUnescapesSerializedSvg() {
+        assertNull(decodeJsStringResult(null))
+        assertNull(decodeJsStringResult("null"))
+        assertNull(decodeJsStringResult("\"\""))
+        assertEquals(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><text>A\nB</text></svg>",
+            decodeJsStringResult("\"<svg xmlns=\\\"http://www.w3.org/2000/svg\\\"><text>A\\nB</text></svg>\"")
+        )
+    }
 }

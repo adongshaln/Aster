@@ -1,6 +1,9 @@
 package com.adong.adchat.data.rp
 
+import com.adong.adchat.ui.components.HtmlHeightCache
+import com.adong.adchat.ui.rp.rpMessageHeightKey
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -35,13 +38,19 @@ class RpChatOpsTest {
     }
 
     @Test
-    fun pristineGreetingCyclesInsteadOfGenerating() {
+    fun greetingAlwaysWrapsInsteadOfGeneratingEvenWhenTainted() {
         val pristine = RpSession(messages = listOf(greeting.copy(swipeId = 1)))
         val result = RpChatOps.swipe(pristine, 1) as RpSwipeResult.Moved
         assertEquals("开场一", result.session.messages.single().content)
         assertEquals(0, result.session.config.openingIndex)
+
         val tainted = pristine.copy(tainted = true)
-        assertEquals(RpSwipeResult.NeedsGeneration, RpChatOps.swipe(tainted, 1))
+        val taintedResult = RpChatOps.swipe(tainted, 1) as RpSwipeResult.Moved
+        assertEquals("开场一", taintedResult.session.messages.single().content)
+        assertEquals(0, taintedResult.session.config.openingIndex)
+
+        val singleTaintedGreeting = RpSession(tainted = true, messages = listOf(msg(1, "assistant", "唯一开场")))
+        assertEquals(RpSwipeResult.None, RpChatOps.swipe(singleTaintedGreeting, 1))
     }
 
     @Test
@@ -134,12 +143,22 @@ class RpChatOpsTest {
     }
 
     @Test
-    fun branchCopiesPrefixWithMainChat() {
-        val branch = RpChatOps.branch(chat.copy(id = "root", title = "主线"), 2)!!
+    fun branchCopiesPrefixWithMainChatAndIsolatesHtmlHeightCacheScope() {
+        val rootSession = chat.copy(id = "root", title = "主线")
+        val branch = RpChatOps.branch(rootSession, 2)!!
         assertTrue(branch.id != "root")
         assertEquals("root", branch.mainChat)
         assertEquals(listOf(1L, 2L), branch.messages.map { it.id })
         assertEquals("主线 - 分支", branch.title)
+
+        val sharedMessageId = branch.messages.first().id
+        val rootKey = rpMessageHeightKey(rootSession.id, sharedMessageId, 0)
+        val branchKey = rpMessageHeightKey(branch.id, sharedMessageId, 0)
+        assertNotEquals(rootKey, branchKey)
+        HtmlHeightCache.put(rootKey, 420)
+        HtmlHeightCache.put(branchKey, 860)
+        assertEquals(420, HtmlHeightCache.get(rootKey))
+        assertEquals(860, HtmlHeightCache.get(branchKey))
     }
 
     @Test

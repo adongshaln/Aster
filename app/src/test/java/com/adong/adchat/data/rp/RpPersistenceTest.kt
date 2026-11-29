@@ -53,6 +53,23 @@ class RpPersistenceTest {
         store.flush()
         assertEquals("开场19", store.loadSession("a")!!.messages[0].content)
         assertFalse(File(root, "sessions/a.json.tmp").exists())
+        store.close()
+    }
+
+    @Test
+    fun closeFlushesPendingWritesAndShutsDownExecutorIdempotently() {
+        val store = RpStore(root, null, debounceMs = 5_000)
+        store.save(session("closing-session", "已落盘内容"))
+        assertFalse(store.isClosed)
+        store.close()
+        assertTrue(store.isClosed)
+        assertEquals("已落盘内容", RpStore(root, null).loadSession("closing-session")?.messages?.single()?.content)
+        // Idempotent close and post-close operations must not throw.
+        store.close()
+        store.save(session("ignored-after-close", "不应写入"))
+        store.delete("closing-session")
+        store.flush()
+        assertEquals("已落盘内容", RpStore(root, null).loadSession("closing-session")?.messages?.single()?.content)
     }
 
     @Test

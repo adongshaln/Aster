@@ -2,6 +2,7 @@ package com.adong.adchat.data
 
 import android.content.Context
 import android.util.AtomicFile
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -39,6 +40,7 @@ data class TavernPrompt(
 
 data class TavernPromptOrderEntry(val identifier: String, val enabled: Boolean)
 
+@Immutable
 data class TavernRegexScript(
     val id: String,
     val name: String,
@@ -90,6 +92,7 @@ data class TavernPreset(
 const val DEFAULT_IMPERSONATION_PROMPT =
     "[Write your next reply from the point of view of {{user}}, using the chat history so far as a guideline for the writing style of {{user}}. Don't write as {{char}} or system. Don't describe actions of {{char}}.]"
 
+@Immutable
 data class TavernPresetSummary(
     val id: String,
     val name: String,

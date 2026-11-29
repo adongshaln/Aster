@@ -1,7 +1,10 @@
 package com.adong.adchat.ui.components
 
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
@@ -26,24 +29,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.adong.adchat.data.rp.helper.RpTavernHelper
 import com.adong.adchat.ui.theme.MutedInk
 import com.adong.adchat.ui.theme.Canvas
 import com.adong.adchat.ui.theme.SurfaceInset
@@ -67,34 +79,111 @@ internal fun OfflineArtifactPreview(
     onHeight: ((Int) -> Unit)? = null,
     helper: HelperHost? = null,
     remoteMedia: Boolean = false,
+    enableZoom: Boolean = false,
+    helperIdentity: Any? = null,
+    onViewChanged: ((OfflineArtifactView?) -> Unit)? = null,
 ) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val resolvedHelperIdentity = helperIdentity ?: helper?.let { (it as? RpTavernHelper)?.sessionId ?: it }
     var failedDocument by remember { mutableStateOf<String?>(null) }
-    var ready by remember(document, allowScripts, baseUrl, remoteMedia, helper != null, panelActions != null, onHeight != null) {
+    var retryNonce by remember(document, allowScripts, baseUrl, remoteMedia, resolvedHelperIdentity, panelActions != null, onHeight != null) {
+        mutableIntStateOf(0)
+    }
+    var ready by remember(document, allowScripts, baseUrl, remoteMedia, resolvedHelperIdentity, panelActions != null, onHeight != null, retryNonce) {
         mutableStateOf(false)
     }
     if (failedDocument == document) {
-        Box(modifier, contentAlignment = Alignment.Center) {
-            Text("预览无法显示，可保存后用其他应用打开", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+        Box(modifier.padding(16.dp), contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    "预览渲染进程异常退出，可点击重试或保存后用其他应用打开",
+                    color = MutedInk,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+                AsterPillButton(
+                    text = "重试",
+                    icon = Icons.Rounded.Refresh,
+                    compact = true,
+                    onClick = {
+                        failedDocument = null
+                        ready = false
+                        retryNonce++
+                    }
+                )
+            }
         }
     } else {
-        Box(modifier) {
-            AndroidView(
-                factory = { OfflineArtifactView(it) },
-                modifier = Modifier.matchParentSize(),
-                update = {
-                    it.render(document, allowScripts, baseUrl, panelActions, onHeight, helper, lifecycle, remoteMedia,
-                        onReady = { ready = true }) { failedDocument = document }
-                },
-                onRelease = OfflineArtifactView::release,
-            )
-            // Keep Chromium drawing behind an opaque native cover until its first visual frame.
-            // Only the cover fades; neither the WebView nor the list is resized by the animation.
-            key(document, allowScripts, baseUrl, remoteMedia, helper != null, panelActions != null, onHeight != null) {
-                HtmlPreviewCover(ready, Modifier.matchParentSize())
+        key(retryNonce) {
+            Box(modifier) {
+                AndroidView(
+                    factory = { OfflineArtifactView(it) },
+                    modifier = Modifier.matchParentSize(),
+                    update = {
+                        onViewChanged?.invoke(it)
+                        it.render(
+                            html = document,
+                            allowScripts = allowScripts,
+                            baseUrl = baseUrl,
+                            panelActions = panelActions,
+                            onHeight = onHeight,
+                            helper = helper,
+                            lifecycle = lifecycle,
+                            remoteMedia = remoteMedia,
+                            onReady = { ready = true },
+                            enableZoom = enableZoom,
+                            helperIdentity = resolvedHelperIdentity,
+                            onFailure = {
+                                onViewChanged?.invoke(null)
+                                failedDocument = document
+                            }
+                        )
+                    },
+                    onRelease = {
+                        onViewChanged?.invoke(null)
+                        it.release()
+                    },
+                )
+                // Keep Chromium drawing behind an opaque native cover until its first visual frame.
+                // Only the cover fades; neither the WebView nor the list is resized by the animation.
+                key(document, allowScripts, baseUrl, remoteMedia, resolvedHelperIdentity, panelActions != null, onHeight != null, retryNonce) {
+                    HtmlPreviewCover(ready, Modifier.matchParentSize())
+                }
             }
         }
     }
+}
+
+/** Keeps fullscreen Dialog status/navigation bar icons legible on both light and dark paper surfaces. */
+@Composable
+internal fun ConfigureFullscreenDialogSystemBars(dark: Boolean) {
+    val view = LocalView.current
+    SideEffect {
+        val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
+        WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
+
+/** Null-safe clipboard write helper shared by HTML & Mermaid artifact cards. */
+internal fun copyTextToClipboard(context: Context, label: String, text: String): Boolean {
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return false
+    return runCatching {
+        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        true
+    }.getOrDefault(false)
+}
+
+internal fun decodeJsStringResult(raw: String?): String? {
+    if (raw.isNullOrBlank() || raw == "null") return null
+    return runCatching {
+        org.json.JSONArray("[$raw]").optString(0).takeIf { it.isNotBlank() }
+    }.getOrNull()
 }
 
 @Composable
@@ -237,7 +326,16 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
     private val pendingJs = ArrayList<String>()
     private val observer = LifecycleEventObserver { _, _ -> syncLifecycle() }
 
-    private data class Document(val html: String, val scripts: Boolean, val baseUrl: String?, val bridge: Boolean, val height: Boolean, val helper: Boolean, val remoteMedia: Boolean)
+    internal data class Document(
+        val html: String,
+        val scripts: Boolean,
+        val baseUrl: String?,
+        val bridge: Boolean,
+        val height: Boolean,
+        val helper: Boolean,
+        val remoteMedia: Boolean,
+        val helperIdentity: Any? = null
+    )
 
     init {
         engine = runCatching {
@@ -259,6 +357,9 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
                     mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                     mediaPlaybackRequiresUserGesture = true
                     cacheMode = WebSettings.LOAD_NO_CACHE
+                    setSupportZoom(false)
+                    builtInZoomControls = false
+                    displayZoomControls = false
                 }
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
                 webChromeClient = WebChromeClient()
@@ -321,6 +422,8 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
         lifecycle: Lifecycle,
         remoteMedia: Boolean = false,
         onReady: (() -> Unit)? = null,
+        enableZoom: Boolean = false,
+        helperIdentity: Any? = null,
         onFailure: () -> Unit,
     ) {
         this.onFailure = onFailure
@@ -329,6 +432,11 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
         if (released || view == null) {
             onFailure()
             return
+        }
+        view.settings.apply {
+            setSupportZoom(enableZoom)
+            builtInZoomControls = enableZoom
+            displayZoomControls = false
         }
         if (this.lifecycle !== lifecycle) {
             this.lifecycle?.removeObserver(observer)
@@ -339,7 +447,8 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
         val activeHelper = helper.takeIf { allowScripts }
         val fullBridge = allowScripts && (panelActions != null || onHeight != null || activeHelper != null)
         val bridgeEnabled = fullBridge || onHeight != null
-        val document = Document(html, allowScripts, baseUrl, bridgeEnabled, onHeight != null, activeHelper != null, remoteMedia)
+        val resolvedIdentity = helperIdentity ?: activeHelper?.let { (it as? RpTavernHelper)?.sessionId ?: it }
+        val document = Document(html, allowScripts, baseUrl, bridgeEnabled, onHeight != null, activeHelper != null, remoteMedia, resolvedIdentity)
         val evaluate: (String) -> Unit = { js ->
             if (!released) {
                 if (pageReady) engine?.evaluateJavascript(js, null)
@@ -405,6 +514,58 @@ internal class OfflineArtifactView(context: Context) : FrameLayout(context) {
                 onReady?.invoke()
             }
         })
+    }
+
+    /** Serializes the rendered Mermaid `#g svg` element for offline SVG export. */
+    fun extractMermaidSvg(onResult: (String?) -> Unit) {
+        val view = engine
+        if (released || view == null) {
+            onResult(null)
+            return
+        }
+        val js = """
+            (function(){
+              var svg = document.querySelector('#g svg');
+              if (!svg) return null;
+              var clone = svg.cloneNode(true);
+              if (!clone.getAttribute('xmlns')) clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+              if (!clone.getAttribute('xmlns:xlink')) clone.setAttribute('xmlns:xlink', 'http://www.w3.org/1999/xlink');
+              var rect = svg.getBoundingClientRect();
+              if (!clone.getAttribute('viewBox') && rect.width > 0 && rect.height > 0) {
+                clone.setAttribute('viewBox', '0 0 ' + Math.ceil(rect.width) + ' ' + Math.ceil(rect.height));
+              }
+              if (!clone.getAttribute('width') && rect.width > 0) clone.setAttribute('width', Math.ceil(rect.width));
+              if (!clone.getAttribute('height') && rect.height > 0) clone.setAttribute('height', Math.ceil(rect.height));
+              return new XMLSerializer().serializeToString(clone);
+            })()
+        """.trimIndent()
+        view.evaluateJavascript(js) { raw ->
+            val decoded = decodeJsStringResult(raw)
+            onResult(decoded?.takeIf { it.contains("<svg", ignoreCase = true) })
+        }
+    }
+
+    /** Captures the live WebView viewport into a software Bitmap (caller recycles). */
+    fun captureBitmap(backgroundColor: Int): Bitmap? {
+        val view = engine
+        if (released || view == null || view.width <= 0 || view.height <= 0) return null
+        val maxEdge = 4096
+        val scale = minOf(1f, maxEdge.toFloat() / maxOf(view.width, view.height))
+        val bmpWidth = (view.width * scale).toInt().coerceAtLeast(1)
+        val bmpHeight = (view.height * scale).toInt().coerceAtLeast(1)
+        return runCatching {
+            val bitmap = Bitmap.createBitmap(bmpWidth, bmpHeight, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = android.graphics.Canvas(bitmap)
+                canvas.drawColor(backgroundColor)
+                if (scale < 1f) canvas.scale(scale, scale)
+                view.draw(canvas)
+                bitmap
+            } catch (t: Throwable) {
+                bitmap.recycle()
+                throw t
+            }
+        }.getOrNull()
     }
 
     private fun syncLifecycle() {

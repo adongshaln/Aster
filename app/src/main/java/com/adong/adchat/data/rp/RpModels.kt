@@ -1,5 +1,6 @@
 package com.adong.adchat.data.rp
 
+import androidx.compose.runtime.Immutable
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.TavernCharacterContext
 import com.adong.adchat.data.TokenUsage
@@ -22,6 +23,7 @@ enum class RpSource { CharacterCard, Text }
  * [opening]/[openings]/[openingIndex] and [userPersona] are import sources and legacy fields only:
  * greetings live as swipes of message 0 and the user identity lives in [RpPersona].
  */
+@Immutable
 data class RpConfig(
     val source: RpSource = RpSource.Text,
     val card: StoryCharacterCard = StoryCharacterCard(name = "", description = "", personality = "", scenario = ""),
@@ -110,6 +112,7 @@ object RpCardKey {
 }
 
 /** One generated (or authored) alternative of a message, SillyTavern `swipes[i]` + `swipe_info[i]`. */
+@Immutable
 data class RpSwipe(
     val content: String,
     val reasoning: String = "",
@@ -146,6 +149,7 @@ data class RpSwipe(
  * it); [swipes] is never empty and [swipeId] selects the active alternative. Hidden messages stay visible
  * in the UI but are left out of prompts and world-info scans. [extra] is treated as immutable.
  */
+@Immutable
 data class RpMessage(
     val id: Long = RpIds.next(),
     val role: String,
@@ -261,6 +265,7 @@ object RpIds {
  * greeting swipes cycle and macros in message 0 re-resolve. [metadata] (e.g. `main_chat` for branches)
  * and [timedWorldInfo] are treated as immutable JSON snapshots; copy before changing.
  */
+@Immutable
 data class RpSession(
     val id: String = UUID.randomUUID().toString(),
     val title: String = "",

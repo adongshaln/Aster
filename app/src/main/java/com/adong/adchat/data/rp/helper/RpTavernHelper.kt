@@ -12,7 +12,10 @@ import com.adong.adchat.data.rp.RpScriptButton
 import com.adong.adchat.data.rp.RpSlashEnv
 import com.adong.adchat.data.rp.RpVarScope
 import com.adong.adchat.data.rp.RpVariableStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
@@ -51,21 +54,43 @@ class RpTavernHelper(
 
     private val main = Handler(Looper.getMainLooper())
     private val emitters = CopyOnWriteArrayList<Pair<Any, (String) -> Unit>>()
+    private val buttonsSnapshot = CopyOnWriteArrayList<RpScriptButton>()
     private val lock = Any()
+    private val helperJob = SupervisorJob(scope.coroutineContext[Job])
+    private val helperScope = CoroutineScope(scope.coroutineContext + helperJob)
+    @Volatile private var closed = false
 
     val buttons = mutableStateListOf<RpScriptButton>()
     val revisions = mutableStateMapOf<Long, Int>()
 
+    /** Cancels in-flight async helper jobs and drops frame emitters when a session is deleted or cleared. */
+    fun close() {
+        if (closed) return
+        closed = true
+        helperJob.cancel()
+        emitters.clear()
+    }
+
+    internal val isClosed: Boolean get() = closed
+
     fun revision(messageId: Long): Int = revisions[messageId] ?: 0
 
     fun touch(messageId: Long) {
-        main.post { revisions[messageId] = (revisions[messageId] ?: 0) + 1 }
+        if (closed) return
+        main.post {
+            if (!closed) revisions[messageId] = (revisions[messageId] ?: 0) + 1
+        }
     }
 
     /** Seeds the button bar from the enabled scripts' declared buttons (JSR `button.buttons`). */
     fun setScripts(scripts: List<RpHelperScript>) {
         val declared = scripts.filter { it.enabled }.flatMap { it.buttons }.filter { it.visible }
+        synchronized(lock) {
+            buttonsSnapshot.clear()
+            buttonsSnapshot.addAll(declared)
+        }
         main.post {
+            if (closed) return@post
             buttons.clear()
             buttons.addAll(declared)
         }
@@ -75,11 +100,13 @@ class RpTavernHelper(
 
     /** Pushes a tavern event to every frame. Args are JSON-encodable values. */
     fun emitEvent(name: String, vararg args: Any?) {
+        if (closed) return
         val payload = JSONObject().put("t", "e").put("name", name).put("args", JSONArray(args.map(::wrap)))
         deliver(payload.toString())
     }
 
     override fun broadcast(json: String) {
+        if (closed) return
         val event = runCatching { JSONObject(json) }.getOrNull() ?: return
         val name = event.optString("type").takeIf { it.isNotBlank() } ?: return
         val payload = JSONObject().put("t", "e").put("name", name)
@@ -89,7 +116,7 @@ class RpTavernHelper(
 
     override fun addEmitter(emit: (String) -> Unit): Any {
         val token = Any()
-        emitters.add(token to emit)
+        if (!closed) emitters.add(token to emit)
         return token
     }
 
@@ -98,22 +125,39 @@ class RpTavernHelper(
     }
 
     private fun deliver(payload: String) {
+        if (closed) return
         val js = helperDeliverJs(payload)
-        main.post { emitters.forEach { (_, emit) -> runCatching { emit(js) } } }
+        main.post {
+            if (!closed) emitters.forEach { (_, emit) -> runCatching { emit(js) } }
+        }
     }
 
-    override fun rpc(json: String): String = runCatching {
-        dispatch(JSONObject(json)).toString()
-    }.getOrElse { JSONObject().put("ok", false).put("error", it.message.orEmpty()).toString() }
+    override fun rpc(json: String): String {
+        if (closed) return JSONObject().put("ok", false).put("error", "closed").toString()
+        return runCatching {
+            dispatch(JSONObject(json)).toString()
+        }.getOrElse { JSONObject().put("ok", false).put("error", it.message.orEmpty()).toString() }
+    }
 
     override fun rpcAsync(json: String, reply: (String) -> Unit) {
+        if (closed) {
+            reply(JSONObject().put("error", "closed").toString())
+            return
+        }
         val request = runCatching { JSONObject(json) }.getOrNull()
         if (request == null) {
             reply(JSONObject().put("error", "bad request").toString())
             return
         }
-        scope.launch {
-            val result = runCatching { dispatchAsync(request) }
+        helperScope.launch {
+            val result = try {
+                Result.success(dispatchAsync(request))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Throwable) {
+                Result.failure(error)
+            }
+            if (closed) return@launch
             reply(
                 result.fold(
                     onSuccess = { JSONObject().put("result", it ?: JSONObject.NULL) },
@@ -283,7 +327,7 @@ class RpTavernHelper(
     /* ---- buttons ---- */
 
     private fun buttonsOf(scriptId: String): List<JSONObject> =
-        buttons.filter { it.scriptId == scriptId }.map { JSONObject().put("name", it.name).put("visible", it.visible) }
+        buttonsSnapshot.filter { it.scriptId == scriptId }.map { JSONObject().put("name", it.name).put("visible", it.visible) }
 
     private fun setButtons(scriptId: String, list: JSONArray) {
         val next = (0 until list.length()).mapNotNull { i ->
@@ -291,9 +335,16 @@ class RpTavernHelper(
                 RpScriptButton(scriptId, name, list.optJSONObject(i)?.optBoolean("visible", true) ?: true)
             }
         }
+        val merged = synchronized(lock) {
+            val updated = buttonsSnapshot.filterNot { it.scriptId == scriptId } + next
+            buttonsSnapshot.clear()
+            buttonsSnapshot.addAll(updated)
+            updated
+        }
         main.post {
-            buttons.removeAll { it.scriptId == scriptId }
-            buttons.addAll(next)
+            if (closed) return@post
+            buttons.clear()
+            buttons.addAll(merged)
         }
     }
 

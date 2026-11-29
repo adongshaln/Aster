@@ -1,7 +1,5 @@
 package com.adong.adchat.ui.components
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +23,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
@@ -112,8 +111,31 @@ internal fun HtmlArtifactCard(
         body()
     }
     if (fullscreen && canPreview) {
+        val dark = LocalThemeDark.current
         val motionEnabled = LocalAsterMotionEnabled.current
         var closing by remember { mutableStateOf(false) }
+        var fullscreenCopied by remember(code) { mutableStateOf(false) }
+        LaunchedEffect(fullscreenCopied) {
+            if (fullscreenCopied) {
+                delay(1600)
+                fullscreenCopied = false
+            }
+        }
+        var pendingFullscreenExport by remember { mutableStateOf<String?>(null) }
+        val fullscreenExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+            val source = pendingFullscreenExport ?: code
+            pendingFullscreenExport = null
+            if (uri != null) scope.launch {
+                val result = runCatching {
+                    withContext(Dispatchers.IO) {
+                        requireNotNull(context.contentResolver.openOutputStream(uri, "w")).use {
+                            it.write(source.toByteArray(Charsets.UTF_8))
+                        }
+                    }
+                }
+                Toast.makeText(context, if (result.isSuccess) "已保存 $filename" else "保存失败，请重试", Toast.LENGTH_SHORT).show()
+            }
+        }
         val progress = remember { Animatable(if (motionEnabled) 0f else 1f) }
         val travelPx = with(LocalDensity.current) { 18.dp.toPx() }
         LaunchedEffect(closing, motionEnabled) {
@@ -126,6 +148,7 @@ internal fun HtmlArtifactCard(
         }
         Dialog(onDismissRequest = { closing = true },
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+            ConfigureFullscreenDialogSystemBars(dark)
             Surface(
                 color = Canvas,
                 modifier = Modifier
@@ -149,9 +172,43 @@ internal fun HtmlArtifactCard(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                        AsterIconButton(
+                            icon = if (fullscreenCopied) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                            contentDescription = if (fullscreenCopied) "已复制 HTML 代码" else "复制 HTML 代码",
+                            tint = if (fullscreenCopied) AccentInk else MutedInk,
+                            onClick = {
+                                if (copyTextToClipboard(context, filename, code)) {
+                                    fullscreenCopied = true
+                                } else {
+                                    Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                        AsterIconButton(
+                            icon = Icons.Rounded.Download,
+                            contentDescription = "导出 HTML",
+                            tint = MutedInk,
+                            onClick = {
+                                pendingFullscreenExport = code
+                                runCatching { fullscreenExport.launch(filename) }.onFailure {
+                                    pendingFullscreenExport = null
+                                    Toast.makeText(context, "未找到可用的文件保存应用", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
                     }
                     HorizontalDivider(color = Hairline)
-                    HtmlPreview(code, Modifier.fillMaxWidth().weight(1f), allowScripts, panelActions, helper = helper, messageId = messageId, revision = revision, remoteMedia = remoteMedia)
+                    HtmlPreview(
+                        source = code,
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                        allowScripts = allowScripts,
+                        panelActions = panelActions,
+                        helper = helper,
+                        messageId = messageId,
+                        revision = revision,
+                        remoteMedia = remoteMedia,
+                        enableZoom = true
+                    )
                 }
             }
         }
@@ -171,7 +228,7 @@ private fun HtmlArtifactActionsBar(
     var copied by remember(code) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
-            kotlinx.coroutines.delay(1600)
+            delay(1600)
             copied = false
         }
     }
@@ -213,8 +270,11 @@ private fun HtmlArtifactActionsBar(
             contentDescription = if (copied) "已复制 HTML 代码" else "复制 HTML 代码",
             tint = if (copied) AccentInk else MutedInk,
             onClick = {
-                context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(filename, code))
-                copied = true
+                if (copyTextToClipboard(context, filename, code)) {
+                    copied = true
+                } else {
+                    Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
+                }
             }
         )
         AsterPillButton(
@@ -222,7 +282,13 @@ private fun HtmlArtifactActionsBar(
             icon = Icons.Rounded.Download,
             compact = true,
             enabled = ready,
-            onClick = { pendingExport = code; export.launch(filename) }
+            onClick = {
+                pendingExport = code
+                runCatching { export.launch(filename) }.onFailure {
+                    pendingExport = null
+                    Toast.makeText(context, "未找到可用的文件保存应用", Toast.LENGTH_SHORT).show()
+                }
+            }
         )
     }
 }
@@ -260,7 +326,8 @@ private fun HtmlPreview(
     messageId: Int? = null,
     /** Bump to rebuild the document (e.g. the floor's variables changed). */
     revision: Int = 0,
-    remoteMedia: Boolean = false
+    remoteMedia: Boolean = false,
+    enableZoom: Boolean = false
 ) {
     val context = LocalContext.current
     val viewportPx = with(androidx.compose.ui.platform.LocalDensity.current) {
@@ -273,6 +340,7 @@ private fun HtmlPreview(
         HtmlPreviewInput(source, allowScripts, panelBridge, reportHeight, allowScripts && helper != null, messageId, revision, remoteMedia, dark)
     }
     val document by produceState<PreparedHtmlPreview?>(null, input) {
+        val helperBundle = if (input.helper) TavernHelperAssets.bundleAsync(context) else null
         val html = withContext(Dispatchers.Default) {
             HtmlPreviewDocument.wrap(
                 input.source, input.scripts,
@@ -280,7 +348,7 @@ private fun HtmlPreview(
                 // double-fire (phantom user messages) on every scripted button.
                 input.panelBridge && !input.helper,
                 input.reportHeight,
-                helperBundle = if (input.helper) TavernHelperAssets.bundle(context) else null,
+                helperBundle = helperBundle,
                 messageId = input.messageId,
                 viewportHeightPx = viewportPx,
                 remoteMedia = input.remoteMedia,
@@ -305,13 +373,23 @@ private fun HtmlPreview(
         }
     }
     if (prepared == null || !mounted) HtmlPreviewPlaceholder(modifier, showProgress = scrolling?.value != true)
-    else OfflineArtifactPreview(prepared.html, modifier, allowScripts, baseUrl = "https://aster.local/", panelActions = panelActions?.let { action ->
-        { text ->
-            // produceState retains the old document while preparing the new source.
-            // Its still-visible buttons must not invoke the new document's callback.
-            if (prepared.input == input) action(text)
-        }
-    }, onHeight = onHeight?.let { height ->
-        { h -> if (prepared.input == input) height(h) }
-    }, helper = helper, remoteMedia = remoteMedia)
+    else OfflineArtifactPreview(
+        document = prepared.html,
+        modifier = modifier,
+        allowScripts = allowScripts,
+        baseUrl = "https://aster.local/",
+        panelActions = panelActions?.let { action ->
+            { text ->
+                // produceState retains the old document while preparing the new source.
+                // Its still-visible buttons must not invoke the new document's callback.
+                if (prepared.input == input) action(text)
+            }
+        },
+        onHeight = onHeight?.let { height ->
+            { h -> if (prepared.input == input) height(h) }
+        },
+        helper = helper,
+        remoteMedia = remoteMedia,
+        enableZoom = enableZoom
+    )
 }

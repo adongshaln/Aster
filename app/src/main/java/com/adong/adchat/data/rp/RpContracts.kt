@@ -1,5 +1,6 @@
 package com.adong.adchat.data.rp
 
+import androidx.compose.runtime.Immutable
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +16,7 @@ enum class RpGenerationType(val wire: String) {
 }
 
 /** One chat message as the prompt engine sees it: the active swipe, macros not yet expanded. */
+@Immutable
 data class RpPromptMessage(
     val id: Long,
     val role: String,
@@ -26,6 +28,7 @@ data class RpPromptMessage(
 enum class RpPersonaPosition { InPrompt, TopAuthorsNote, BottomAuthorsNote, AtDepth, None }
 
 /** Resolved persona for one request ({{user}} name + description and where it is injected). */
+@Immutable
 data class RpPersonaContext(
     val name: String = "",
     val description: String = "",
@@ -38,6 +41,7 @@ data class RpPersonaContext(
 enum class RpNotePosition { AfterMain, InChat, BeforeMain }
 
 /** Author's Note (chat_metadata note_*). interval 0 disables; 1 = every turn. */
+@Immutable
 data class RpAuthorsNote(
     val text: String = "",
     val position: RpNotePosition = RpNotePosition.InChat,
