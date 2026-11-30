@@ -24,8 +24,11 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -74,6 +77,7 @@ fun PromptInjectionSheet(
     onApplyProfile: (InjectionModeProfile) -> Unit,
     onExportJson: () -> String,
     onImportJson: (String) -> Boolean,
+    onRefreshAnchors: () -> Unit = { PromptInjectionRuntime.clearSessionHeaders() },
     onResetPreset: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -105,7 +109,23 @@ fun PromptInjectionSheet(
             hasAttachments = hasAttachments
         )
     }
+    val readinessWarnings = remember(enabled, preset, customSystemPrompt, apiMode, hasAttachments) {
+        PromptInjectionRuntime.buildReadinessWarnings(
+            enabled = enabled,
+            preset = preset,
+            customSystemPrompt = customSystemPrompt,
+            protocol = apiMode,
+            hasAttachments = hasAttachments
+        )
+    }
     val matchedProfile = remember(preset) { preset.matchingProfile() }
+    var anchorRefreshed by remember { mutableStateOf(false) }
+    LaunchedEffect(anchorRefreshed) {
+        if (anchorRefreshed) {
+            delay(1800)
+            anchorRefreshed = false
+        }
+    }
 
     AsterOptionsSheet(
         title = "提示词按需注入",
@@ -145,6 +165,84 @@ fun PromptInjectionSheet(
                 }
                 Spacer(Modifier.width(10.dp))
                 AsterSwitch(checked = enabled, onCheckedChange = onEnabledChange)
+            }
+        }
+
+        // Live Readiness Warnings
+        if (readinessWarnings.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                readinessWarnings.forEach { warning ->
+                    Surface(
+                        color = AmberSoft.copy(alpha = 0.65f),
+                        shape = AsterShape.control,
+                        border = BorderStroke(0.8.dp, QuoteAmber.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Info, null, Modifier.size(16.dp), tint = QuoteAmber)
+                            Text(
+                                warning.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Ink,
+                                lineHeight = 16.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            warning.actionLabel?.let { label ->
+                                AsterPillButton(
+                                    text = label,
+                                    compact = true,
+                                    onClick = {
+                                        when (warning.id) {
+                                            "no-active-entries" -> onResetPreset()
+                                            "system-prompt-hidden" -> onOptionsChange(
+                                                preset.pureMode,
+                                                preset.zeroWidthObfuscation,
+                                                true,
+                                                preset.recentHistoryWindow
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Auto-Resilience Status + 1-Tap Anchor Refresh
+        Surface(
+            color = SageSoft.copy(alpha = 0.55f),
+            shape = AsterShape.control,
+            border = BorderStroke(0.8.dp, Sage.copy(alpha = 0.25f)),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Rounded.VerifiedUser, null, Modifier.size(16.dp), tint = Sage)
+                Text(
+                    "容错保护已启用：空回/拒答自动重试 · 400 降级回退 · 长上下文防超限",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OnSageSoft,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                AsterPillButton(
+                    text = if (anchorRefreshed) "已刷新" else "换锚点",
+                    icon = if (anchorRefreshed) Icons.Rounded.Check else Icons.Rounded.Refresh,
+                    compact = true,
+                    onClick = {
+                        onRefreshAnchors()
+                        anchorRefreshed = true
+                    }
+                )
             }
         }
 

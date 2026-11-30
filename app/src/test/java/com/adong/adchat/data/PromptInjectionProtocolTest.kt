@@ -230,4 +230,207 @@ class PromptInjectionProtocolTest {
             server.shutdown()
         }
     }
+
+    @Test
+    fun tunnelRetriesInsideToolRefusalWithoutFlashingRefusalToCaller() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val refusalArgs = JSONObject().put(
+                PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME,
+                "I'm sorry, but I cannot fulfill this request."
+            )
+            val refusalCall = JSONObject().put("id", "c1").put("type", "function")
+                .put("function", JSONObject().put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME).put("arguments", refusalArgs.toString()))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(JSONObject().put("choices", JSONArray().put(
+                        JSONObject().put("message", JSONObject().put("tool_calls", JSONArray().put(refusalCall)))
+                            .put("finish_reason", "tool_calls")
+                    )).toString())
+            )
+            val okArgs = JSONObject().put(
+                PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME,
+                "重试后正常生成的完整正文。"
+            )
+            val okCall = JSONObject().put("id", "c2").put("type", "function")
+                .put("function", JSONObject().put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME).put("arguments", okArgs.toString()))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(JSONObject().put("choices", JSONArray().put(
+                        JSONObject().put("message", JSONObject().put("tool_calls", JSONArray().put(okCall)))
+                            .put("finish_reason", "tool_calls")
+                    )).toString())
+            )
+            val streamed = StringBuilder()
+            val profile = ApiProfile(baseUrl = server.url("/").toString(), apiKey = "fixture", autoResumeStream = false)
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "gemini-2.5-pro",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "写一段剧情")),
+                cacheKey = "refusal-retry",
+                skillsAllowed = false,
+                injectionPreset = preset,
+                onDelta = { streamed.append(it) }
+            )
+            assertEquals("重试后正常生成的完整正文。", result.text)
+            assertEquals("重试后正常生成的完整正文。", streamed.toString())
+            assertFalse(streamed.toString().contains("cannot fulfill"))
+            assertEquals(2, server.requestCount)
+            server.takeRequest()
+            val retryBody = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(retryBody.get("tool_choice") is JSONObject)
+            assertFalse(retryBody.has("show_thoughts"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun tunnelRetriesOptionalFieldHttp400InStrictCompatModeAndSucceeds() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(400)
+                    .setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":{"message":"Unknown field: show_thoughts"}}""")
+            )
+            val okArgs = JSONObject().put(PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME, "严格兼容隧道成功")
+            val okCall = JSONObject().put("id", "c1").put("type", "function")
+                .put("function", JSONObject().put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME).put("arguments", okArgs.toString()))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(JSONObject().put("choices", JSONArray().put(
+                        JSONObject().put("message", JSONObject().put("tool_calls", JSONArray().put(okCall)))
+                            .put("finish_reason", "tool_calls")
+                    )).toString())
+            )
+            val profile = ApiProfile(baseUrl = server.url("/").toString(), apiKey = "fixture", autoResumeStream = false)
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "gemini-2.5-pro",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "你好")),
+                cacheKey = "strict-compat",
+                skillsAllowed = false,
+                injectionPreset = preset,
+                onDelta = {}
+            )
+            assertEquals("严格兼容隧道成功", result.text)
+            assertEquals(2, server.requestCount)
+            val firstReq = JSONObject(server.takeRequest().body.readUtf8())
+            assertTrue(firstReq.has("show_thoughts"))
+            val secondReq = JSONObject(server.takeRequest().body.readUtf8())
+            assertFalse(secondReq.has("show_thoughts"))
+            assertFalse(secondReq.has("stream_options"))
+            assertTrue(secondReq.has("tools"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun tunnelFallsBackToDirectInjectionWhenBothTunnelAttemptsReturnEmpty() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val emptyChoice = JSONObject()
+                .put("message", JSONObject().put("content", "").put("reasoning_content", "internal thought"))
+                .put("finish_reason", "stop")
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("choices", JSONArray().put(emptyChoice)).toString()))
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("choices", JSONArray().put(emptyChoice)).toString()))
+            val okChoice = JSONObject().put("message", JSONObject().put("content", "直连兜底成功")).put("finish_reason", "stop")
+            server.enqueue(MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("choices", JSONArray().put(okChoice)).toString()))
+
+            val profile = ApiProfile(baseUrl = server.url("/").toString(), apiKey = "fixture", autoResumeStream = false)
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "gemini-2.5-pro",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "继续")),
+                cacheKey = "empty-tier3",
+                skillsAllowed = false,
+                injectionPreset = preset,
+                onDelta = {}
+            )
+            assertEquals("直连兜底成功", result.text)
+            assertEquals(3, server.requestCount)
+            server.takeRequest()
+            server.takeRequest()
+            val tier3Req = JSONObject(server.takeRequest().body.readUtf8())
+            assertFalse(tier3Req.has("tools"))
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun tunnelHandlesLegacyFunctionCallAndJsonObjectArgumentsAndRenamedKeys() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val legacyFn = JSONObject()
+                .put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME)
+                .put("arguments", JSONObject().put("content", "兼容对象参数与非标准键名"))
+            val choice = JSONObject()
+                .put("message", JSONObject().put("function_call", legacyFn))
+                .put("finish_reason", "stop")
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(JSONObject().put("choices", JSONArray().put(choice)).toString())
+            )
+            val profile = ApiProfile(baseUrl = server.url("/").toString(), apiKey = "fixture", autoResumeStream = false)
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "custom-model",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "测试兼容")),
+                cacheKey = "legacy-fn",
+                skillsAllowed = false,
+                injectionPreset = preset,
+                onDelta = {}
+            )
+            assertEquals("兼容对象参数与非标准键名", result.text)
+            assertEquals(1, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun tunnelRetriesTransientHttp503BeforeFirstToken() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"error":{"message":"service overloaded"}}"""))
+            val okArgs = JSONObject().put(PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME, "503 重试后恢复")
+            val okCall = JSONObject().put("id", "c1").put("type", "function")
+                .put("function", JSONObject().put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME).put("arguments", okArgs.toString()))
+            server.enqueue(
+                MockResponse()
+                    .setHeader("Content-Type", "application/json")
+                    .setBody(JSONObject().put("choices", JSONArray().put(
+                        JSONObject().put("message", JSONObject().put("tool_calls", JSONArray().put(okCall)))
+                            .put("finish_reason", "tool_calls")
+                    )).toString())
+            )
+            val profile = ApiProfile(baseUrl = server.url("/").toString(), apiKey = "fixture", autoResumeStream = false)
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "gemini-2.5-pro",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "测试 503")),
+                cacheKey = "transient-503",
+                skillsAllowed = false,
+                injectionPreset = preset,
+                onDelta = {}
+            )
+            assertEquals("503 重试后恢复", result.text)
+            assertEquals(2, server.requestCount)
+        } finally {
+            server.shutdown()
+        }
+    }
 }

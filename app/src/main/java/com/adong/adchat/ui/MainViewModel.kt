@@ -1053,6 +1053,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         notice = "已重置 Ny-Gemini 越狱演示预设为默认状态"
     }
 
+    fun refreshPromptInjectionAnchors() {
+        PromptInjectionRuntime.clearSessionHeaders()
+        notice = "已刷新隧道会话锚点，下次发送将使用全新会话指纹"
+    }
+
     fun updateChatInput(value: String) {
         chatInput = value
         // 建议只服务于空输入框：一旦用户动手改输入内容，预测即作废（含在途请求）。

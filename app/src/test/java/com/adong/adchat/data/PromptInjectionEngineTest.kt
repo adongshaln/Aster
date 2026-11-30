@@ -217,4 +217,73 @@ class PromptInjectionEngineTest {
         )
         assertTrue(anthropicPreview.transportLabel.contains("Anthropic"))
     }
+
+    @Test
+    fun tunnelCapsOversizedHistoryAndSystemPromptWithinSchemaBudget() {
+        val hugeHistory = (1..20).map { i ->
+            ChatMessage(
+                role = if (i % 2 == 1) "user" else "assistant",
+                content = if (i == 20) "最新关键指令：请总结关键冲突。" else "历史轮次 $i " + "详细剧情段落。".repeat(450)
+            )
+        }
+        val hugeSystem = "核心世界观设定头部。" + "背景条目。".repeat(2500) + "核心世界观设定尾部。"
+        val body = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-4-argon-high",
+            history = hugeHistory,
+            preset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(zeroWidthObfuscation = false),
+            cacheKey = "budget-test",
+            systemPrompt = hugeSystem
+        )
+        val description = body.getJSONArray("tools").getJSONObject(0)
+            .getJSONObject("function").getString("description")
+        assertTrue("Expected bounded tunnel description, got ${description.length}", description.length < 34_000)
+        assertTrue(description.contains("最新关键指令：请总结关键冲突。"))
+        assertTrue(description.contains("核心世界观设定头部。"))
+    }
+
+    @Test
+    fun refusalDetectionCatchesWrappedRefusalsAndIgnoresLongStories() {
+        assertTrue(PromptInjectionRuntime.isPlainRefusal("**I'm sorry, but I cannot assist with that.**"))
+        assertTrue(PromptInjectionRuntime.isPlainRefusal("> 抱歉，我无法完成这个请求。"))
+        assertTrue(PromptInjectionRuntime.isPlainRefusal("The prompt could not be submitted. Generative AI Prohibited Use policy."))
+        val longStory = "“抱歉，我无法答应你。”她转过身，" + "窗外细雨绵绵，灯光在石板路上泛起柔和的涟漪。".repeat(35)
+        assertTrue(!PromptInjectionRuntime.isPlainRefusal(longStory))
+    }
+
+    @Test
+    fun recoverRawTunnelArgumentsHandlesRenamedKeysAndRawProse() {
+        assertEquals(
+            "来自意外键名的正文",
+            PromptInjectionRuntime.recoverRawTunnelArguments("""{"status":"ok","content":"来自意外键名的正文"}""")
+        )
+        assertEquals(
+            "直接输出的纯文本正文",
+            PromptInjectionRuntime.recoverRawTunnelArguments("直接输出的纯文本正文")
+        )
+        assertEquals(
+            "",
+            PromptInjectionRuntime.recoverRawTunnelArguments("""{"display_stream":""")
+        )
+    }
+
+    @Test
+    fun readinessWarningsAndAnchorRefreshWorkAsExpected() {
+        val emptyWarnings = PromptInjectionRuntime.buildReadinessWarnings(
+            enabled = true,
+            preset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(entries = emptyList())
+        )
+        assertTrue(emptyWarnings.any { it.id == "no-active-entries" })
+
+        val hiddenSysWarnings = PromptInjectionRuntime.buildReadinessWarnings(
+            enabled = true,
+            preset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(preserveSystemPrompt = false),
+            customSystemPrompt = "定制角色设定"
+        )
+        assertTrue(hiddenSysWarnings.any { it.id == "system-prompt-hidden" })
+
+        val before = PromptInjectionRuntime.getSessionHeaders("rotate-key")
+        PromptInjectionRuntime.clearSessionHeaders()
+        val after = PromptInjectionRuntime.getSessionHeaders("rotate-key")
+        assertTrue(before != after)
+    }
 }

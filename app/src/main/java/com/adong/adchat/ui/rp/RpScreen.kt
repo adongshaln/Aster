@@ -70,6 +70,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.TavernPreset
 import com.adong.adchat.data.TavernPresetSummary
+import com.adong.adchat.data.usesAnthropicMessages
+import com.adong.adchat.data.usesResponses
 import com.adong.adchat.data.rp.RpCardExtensions
 import com.adong.adchat.data.rp.RpConfig
 import com.adong.adchat.data.rp.RpPresentation
@@ -174,6 +176,7 @@ fun RpScreen(
     var actionsOpen by remember { mutableStateOf(false) }
     var worldOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
+    var injectionOpen by remember { mutableStateOf(false) }
     var reasoningExpanded by remember { mutableStateOf(false) }
     var editResendCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var renameTarget by remember { mutableStateOf<RpSession?>(null) }
@@ -511,13 +514,49 @@ fun RpScreen(
     if (toolsOpen && session != null) {
         RpToolsSheet(
             vm = vm, session = session,
+            injectionStrategy = mainVm.promptInjectionPreset.matchingProfile()?.title
+                ?: if (mainVm.promptInjectionPreset.pureMode) "自定义隧道" else "自定义直连",
+            injectionEntryCount = mainVm.promptInjectionPreset.enabledCount,
             onModel = { toolsOpen = false; modelPickerOpen = true },
             onPreset = { toolsOpen = false; presetPickerOpen = true },
             onWorld = { toolsOpen = false; worldOpen = true },
             onPersona = { toolsOpen = false; personaOpen = true },
             onNote = { toolsOpen = false; noteOpen = true },
             onConfig = { toolsOpen = false; openConfig() },
+            onConfigureInjection = { toolsOpen = false; injectionOpen = true },
             onDismiss = { toolsOpen = false }
+        )
+    }
+
+    if (injectionOpen && session != null) {
+        val routeProfile = remember(session.profileId, session.model) { vm.resolveRouteProfile(session) }
+        val rpApiMode = when {
+            routeProfile?.usesAnthropicMessages(session.model) == true -> "anthropic"
+            routeProfile?.usesResponses(session.model) == true -> "responses"
+            else -> "chat"
+        }
+        com.adong.adchat.ui.components.PromptInjectionSheet(
+            enabled = session.injectionEnabled,
+            preset = mainVm.promptInjectionPreset,
+            apiMode = rpApiMode,
+            customSystemPrompt = session.config.card.name.ifBlank { session.config.card.description },
+            hasAttachments = false,
+            onEnabledChange = vm::setInjectionEnabled,
+            onToggleEntry = mainVm::togglePromptInjectionEntry,
+            onUpdateEntry = mainVm::updatePromptInjectionEntry,
+            onAddEntry = mainVm::addPromptInjectionEntry,
+            onMoveEntry = mainVm::movePromptInjectionEntry,
+            onDeleteEntry = mainVm::deletePromptInjectionEntry,
+            onOptionsChange = mainVm::setPromptInjectionOptions,
+            onApplyProfile = mainVm::applyPromptInjectionProfile,
+            onExportJson = mainVm::exportPromptInjectionJson,
+            onImportJson = mainVm::importPromptInjectionJson,
+            onRefreshAnchors = {
+                mainVm.refreshPromptInjectionAnchors()
+                showRpNotice("已刷新隧道会话锚点")
+            },
+            onResetPreset = mainVm::resetPromptInjectionPreset,
+            onDismiss = { injectionOpen = false }
         )
     }
 
@@ -1698,12 +1737,15 @@ private fun RpEmpty(
 private fun RpToolsSheet(
     vm: RpViewModel,
     session: RpSession,
+    injectionStrategy: String,
+    injectionEntryCount: Int,
     onModel: () -> Unit,
     onPreset: () -> Unit,
     onWorld: () -> Unit,
     onPersona: () -> Unit,
     onNote: () -> Unit,
     onConfig: () -> Unit,
+    onConfigureInjection: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val canContinue = session.messages.lastOrNull()?.let { !it.isUser && !it.isError } == true
@@ -1744,7 +1786,20 @@ private fun RpToolsSheet(
                 scriptsAllowed
             ) { vm.setCardPermissions(regex = it, scripts = it) }
         }
-        ComposerToolToggle(Icons.Rounded.AutoAwesome, "注入预设", "复用主聊天的提示词注入预设", session.injectionEnabled, vm::setInjectionEnabled)
+        ComposerToolToggle(
+            Icons.Rounded.AutoAwesome,
+            "注入预设",
+            "$injectionStrategy · $injectionEntryCount 项生效（保留角色卡与世界书）",
+            session.injectionEnabled,
+            vm::setInjectionEnabled
+        )
+        AsterPillButton(
+            text = "配置注入策略与条目",
+            icon = Icons.Rounded.Tune,
+            compact = true,
+            onClick = onConfigureInjection,
+            modifier = Modifier.fillMaxWidth()
+        )
         if (vm.lastWorldEntries.isNotEmpty()) {
             Text("上次请求触发的世界书条目：${vm.lastWorldEntries.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
         }

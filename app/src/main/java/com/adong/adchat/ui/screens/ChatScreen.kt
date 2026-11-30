@@ -807,6 +807,7 @@ private fun ChatBottomOverlay(
                 onApplyInjectionProfile = vm::applyPromptInjectionProfile,
                 onExportInjectionJson = vm::exportPromptInjectionJson,
                 onImportInjectionJson = vm::importPromptInjectionJson,
+                onRefreshInjectionAnchors = vm::refreshPromptInjectionAnchors,
                 onResetInjectionPreset = vm::resetPromptInjectionPreset,
                 contextUsage = contextUsage,
                 onSelectContextWindow = { window ->
@@ -3435,6 +3436,7 @@ private fun ChatComposer(
     onApplyInjectionProfile: (com.adong.adchat.data.InjectionModeProfile) -> Unit,
     onExportInjectionJson: () -> String,
     onImportInjectionJson: (String) -> Boolean,
+    onRefreshInjectionAnchors: () -> Unit,
     onResetInjectionPreset: () -> Unit,
     onValueChange: (String) -> Unit,
     onPickImages: () -> Unit,
@@ -3512,6 +3514,8 @@ private fun ChatComposer(
             fileCreationEnabled = fileCreationEnabled,
             promptInjectionEnabled = promptInjectionEnabled,
             promptInjectionCount = promptInjectionPreset.enabledCount,
+            promptInjectionStrategy = promptInjectionPreset.matchingProfile()?.title
+                ?: if (promptInjectionPreset.pureMode) "自定义隧道" else "自定义直连",
             illustrationsEnabled = illustrationsEnabled,
             illustrationChannel = illustrationChannel,
             onIllustrationsToggle = onIllustrationsToggle,
@@ -3554,6 +3558,7 @@ private fun ChatComposer(
             onApplyProfile = onApplyInjectionProfile,
             onExportJson = onExportInjectionJson,
             onImportJson = onImportInjectionJson,
+            onRefreshAnchors = onRefreshInjectionAnchors,
             onResetPreset = onResetInjectionPreset,
             onDismiss = { showInjectionSheet = false }
         )
@@ -3599,6 +3604,7 @@ private fun ChatToolsSheet(
     fileCreationEnabled: Boolean,
     promptInjectionEnabled: Boolean,
     promptInjectionCount: Int,
+    promptInjectionStrategy: String = "标准均衡",
     illustrationsEnabled: Boolean,
     illustrationChannel: String,
     onIllustrationsToggle: (Boolean) -> Unit,
@@ -3672,13 +3678,13 @@ private fun ChatToolsSheet(
                     Spacer(Modifier.width(11.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            if (promptInjectionEnabled) "提示词注入 · $promptInjectionCount 项生效" else "提示词按需注入",
+                            if (promptInjectionEnabled) "提示词注入 · $promptInjectionStrategy（$promptInjectionCount 项）" else "提示词按需注入",
                             style = MaterialTheme.typography.bodyMedium,
                             color = Ink,
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            "点击配置按需注入条目、序列化隧道与零宽选项",
+                            "点击配置策略、穿插深度、组装预览与自动容错",
                             style = MaterialTheme.typography.labelSmall,
                             color = MutedInk,
                             lineHeight = 16.sp
