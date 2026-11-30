@@ -92,10 +92,12 @@ class ChatIllustrationCompletionTest {
             // First attempt (ordinary completePlain) is blocked by Google upstream content filter
             server.enqueue(response(JSONObject().put("content",
                 "The prompt could not be submitted because it violated the Generative AI Prohibited Use policy."), "stop"))
-            // Second attempt automatically enters the dispatch_stream_payload serialization tunnel
+            // Second attempt automatically enters the isolated illustration serialization tunnel
+            assertNotEquals(PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME, PromptInjectionDefaults.NY_ILLUSTRATION_TOOL_NAME)
+            assertNotEquals(PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME, PromptInjectionDefaults.NY_ILLUSTRATION_PARAM_NAME)
             val toolCall = JSONObject().put("id", "call_1").put("type", "function").put("function",
-                JSONObject().put("name", PromptInjectionDefaults.NY_TUNNEL_TOOL_NAME)
-                    .put("arguments", JSONObject().put(PromptInjectionDefaults.NY_TUNNEL_PARAM_NAME, plan.toString()).toString()))
+                JSONObject().put("name", PromptInjectionDefaults.NY_ILLUSTRATION_TOOL_NAME)
+                    .put("arguments", JSONObject().put(PromptInjectionDefaults.NY_ILLUSTRATION_PARAM_NAME, plan.toString()).toString()))
             server.enqueue(response(JSONObject().put("tool_calls", JSONArray().put(toolCall)), "tool_calls"))
 
             val result = ApiRepository().planChatIllustration(profile, model, history, "")
@@ -105,6 +107,10 @@ class ChatIllustrationCompletionTest {
             assertFalse(firstReq.has("tools"))
             val secondReq = JSONObject(server.takeRequest().body.readUtf8())
             assertTrue(secondReq.has("tools"))
+            assertEquals(
+                PromptInjectionDefaults.NY_ILLUSTRATION_TOOL_NAME,
+                secondReq.getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("name")
+            )
             assertEquals("required", secondReq.getString("tool_choice"))
         } finally { server.shutdown() }
     }

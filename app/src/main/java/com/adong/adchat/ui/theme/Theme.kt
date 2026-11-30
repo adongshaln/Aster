@@ -23,6 +23,8 @@ import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.intl.LocaleList
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -107,7 +109,17 @@ val AsterDarkIdleThumb = Color(0xFFD6D3CC)
 val LocalAsterPalette = compositionLocalOf { AsterPaletteLight }
 val LocalThemeMode = staticCompositionLocalOf { THEME_MODE_ASTER }
 val LocalThemeDark = staticCompositionLocalOf { false }
-private val LocalAsterFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.Serif }
+private val LocalAsterFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.SansSerif }
+
+/**
+ * Explicitly disables Android 15/16 and OEM contextual/proportional/half-width punctuation
+ * compression (`chws`, `palt`, `halt`) that can shift fullwidth CJK punctuation left onto
+ * preceding characters across mixed scripts and Compose SpanStyle boundaries.
+ */
+internal const val CJK_SAFE_FONT_FEATURES = "'chws' 0, 'palt' 0, 'halt' 0"
+
+/** Prefer Simplified Chinese GB glyph metrics (`，。、“”……——`) with clean Latin fallback. */
+internal val AsterReadingLocaleList = LocaleList("zh-Hans-CN,en-US")
 
 internal val AsterFontFamily: FontFamily
     @Composable get() = LocalAsterFontFamily.current
@@ -209,66 +221,94 @@ internal fun AsterPalette.toColorScheme(dark: Boolean) = (if (dark) darkColorSch
 )
 
 /**
- * Claude editorial typography:
- * - Literary Serif (`FontFamily.Serif`) for headings, titles, and long-form prose reading (`bodyLarge`);
- * - Crisp Sans-Serif (`FontFamily.SansSerif`) for compact UI controls, model IDs, metadata, and badges.
+ * Aster editorial CJK+Latin typography:
+ * - Unified crisp system Sans-Serif (`FontFamily.SansSerif`) so Android OEM CJK variable fonts
+ *   render true Regular/Medium/SemiBold/Bold weights without NotoSerif/NotoSerifCJK fallback
+ *   mismatches, synthetic-bold bleed, or punctuation overlap.
+ * - Zero negative letter-spacing on CJK text; explicit `zh-Hans-CN` locale + disabled `chws/palt/halt`
+ *   compression for clean GB/T 15834 punctuation clearance; high-quality paragraph & heading line breaks.
  */
 private val ClaudeEditorialTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 32.sp,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 30.sp,
         lineHeight = 40.sp,
-        letterSpacing = (-0.4).sp
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Heading
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 27.sp,
-        lineHeight = 35.sp,
-        letterSpacing = (-0.3).sp
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 25.sp,
+        lineHeight = 34.sp,
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Heading
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 20.sp,
         lineHeight = 28.sp,
-        letterSpacing = (-0.2).sp
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Heading
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 22.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.15).sp
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 20.sp,
+        lineHeight = 28.sp,
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Heading
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Medium,
+        fontWeight = FontWeight.SemiBold,
         fontSize = 16.sp,
-        lineHeight = 22.sp,
-        letterSpacing = (-0.1).sp
+        lineHeight = 23.sp,
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Heading
     ),
     titleSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 20.sp,
+        letterSpacing = 0.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     ),
     bodyLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
-        lineHeight = 27.5.sp,
-        letterSpacing = 0.1.sp,
+        lineHeight = 28.sp,
+        letterSpacing = 0.2.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Paragraph,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.sp,
-        lineHeight = 22.sp,
+        fontSize = 14.5.sp,
+        lineHeight = 23.sp,
+        letterSpacing = 0.1.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Paragraph,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     ),
@@ -276,7 +316,11 @@ private val ClaudeEditorialTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.5.sp,
-        lineHeight = 19.sp,
+        lineHeight = 20.sp,
+        letterSpacing = 0.1.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+        lineBreak = LineBreak.Paragraph,
         platformStyle = PlatformTextStyle(includeFontPadding = false),
         lineHeightStyle = LineHeightStyle(LineHeightStyle.Alignment.Center, LineHeightStyle.Trim.None)
     ),
@@ -284,19 +328,25 @@ private val ClaudeEditorialTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
-        lineHeight = 20.sp
+        lineHeight = 20.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
-        lineHeight = 16.sp
+        lineHeight = 16.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
-        lineHeight = 14.sp
+        lineHeight = 15.sp,
+        localeList = AsterReadingLocaleList,
+        fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     )
 )
 
@@ -314,7 +364,7 @@ fun AsterTheme(
     content: @Composable () -> Unit
 ) {
     val dark = themeIsDark(themeMode)
-    val fontFamily = FontFamily.Serif
+    val fontFamily = FontFamily.SansSerif
     val typography = ClaudeEditorialTypography
     val target = if (dark) AsterPaletteDark else AsterPaletteLight
     val motionEnabled = LocalAsterMotionEnabled.current

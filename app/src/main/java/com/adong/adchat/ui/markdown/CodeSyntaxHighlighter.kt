@@ -83,13 +83,23 @@ internal object CodeSyntaxHighlighter {
                 // 1. Block comments /* ... */ or <!-- ... -->
                 if (c == '/' && i + 1 < n && code[i + 1] == '*') {
                     val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
-                    addStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic), i, end)
+                    val style = if (containsCjkOrFullwidth(code.substring(i, end))) {
+                        SpanStyle(color = palette.comment)
+                    } else {
+                        SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
+                    }
+                    addStyle(style, i, end)
                     i = end
                     continue
                 }
                 if (isMarkup && c == '<' && code.startsWith("<!--", i)) {
                     val end = code.indexOf("-->", i + 4).let { if (it < 0) n else it + 3 }
-                    addStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic), i, end)
+                    val style = if (containsCjkOrFullwidth(code.substring(i, end))) {
+                        SpanStyle(color = palette.comment)
+                    } else {
+                        SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
+                    }
+                    addStyle(style, i, end)
                     i = end
                     continue
                 }
@@ -99,7 +109,12 @@ internal object CodeSyntaxHighlighter {
                     (useDashComment && c == '-' && i + 1 < n && code[i + 1] == '-')
                 ) {
                     val end = code.indexOf('\n', i).let { if (it < 0) n else it }
-                    addStyle(SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic), i, end)
+                    val style = if (containsCjkOrFullwidth(code.substring(i, end))) {
+                        SpanStyle(color = palette.comment)
+                    } else {
+                        SpanStyle(color = palette.comment, fontStyle = FontStyle.Italic)
+                    }
+                    addStyle(style, i, end)
                     i = end
                     continue
                 }

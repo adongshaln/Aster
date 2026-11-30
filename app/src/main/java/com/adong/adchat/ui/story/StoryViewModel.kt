@@ -1814,14 +1814,16 @@ class StoryViewModel(application: Application) : AndroidViewModel(application) {
         var result: com.adong.adchat.data.ChatCompletionResult? = null
         var state = "failed"
         try {
+            val coverInstruction = com.adong.adchat.ui.markdown.COVER_IMAGE_INSTRUCTION
+                .takeIf { profile.webSearchEnabled }.orEmpty()
             val prompt = if (category == "prose") {
                 listOf(
                     systemPrompt,
                     com.adong.adchat.ui.markdown.NARRATIVE_NAME_MARK_INSTRUCTION,
-                    com.adong.adchat.ui.markdown.COVER_IMAGE_INSTRUCTION
+                    coverInstruction
                 ).filter(String::isNotBlank).joinToString("\n\n")
             } else {
-                listOf(systemPrompt, com.adong.adchat.ui.markdown.COVER_IMAGE_INSTRUCTION)
+                listOf(systemPrompt, coverInstruction)
                     .filter(String::isNotBlank).joinToString("\n\n")
             }
             val response = api.streamChat(

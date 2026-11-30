@@ -1141,7 +1141,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val systemPrompt = listOf(
             appConfig.systemPrompt,
             NARRATIVE_NAME_MARK_INSTRUCTION,
-            COVER_IMAGE_INSTRUCTION
+            COVER_IMAGE_INSTRUCTION.takeIf { profile.webSearchEnabled }.orEmpty()
         ).filter(String::isNotBlank).joinToString("\n\n")
         val searchBackend = searchBackendConfig()
         val requestCacheKey = "adchat-$recoveryConversationId"

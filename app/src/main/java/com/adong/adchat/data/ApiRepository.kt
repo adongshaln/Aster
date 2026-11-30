@@ -781,8 +781,13 @@ class ApiRepository internal constructor(
             val roundCitations = linkedMapOf<String, ChatCitation>()
             val toolAccumulator = ChatToolCallAccumulator()
             suspend fun appendRound(delta: String) {
-                if (delta.isEmpty()) return
-                val piece = textAfterThought(full, delta, afterThought)
+                val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                    PromptInjectionRuntime.stripObfuscationZeroWidth(delta)
+                } else {
+                    delta
+                }
+                if (cleanDelta.isEmpty()) return
+                val piece = textAfterThought(full, cleanDelta, afterThought)
                 afterThought = false
                 roundText.append(piece)
                 full.append(piece)
@@ -1036,7 +1041,7 @@ class ApiRepository internal constructor(
             }
 
         suspend fun rawEmitText(text: String) {
-            val cleaned = text.replace("■", "")
+            val cleaned = PromptInjectionRuntime.stripObfuscationZeroWidth(text.replace("■", ""))
             if (cleaned.isEmpty()) return
             if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
             full.append(cleaned)
@@ -1781,7 +1786,7 @@ class ApiRepository internal constructor(
                 .postModelRequest(body.toString().toRequestBody(jsonMedia))
                 .build()
 
-            val decoder = NyDisplayStreamDecoder()
+            val decoder = NyDisplayStreamDecoder(targetKey = PromptInjectionDefaults.NY_ILLUSTRATION_PARAM_NAME)
             var sawTunnelCall = false
             val fullText = StringBuilder()
             val plainBuffer = StringBuilder()

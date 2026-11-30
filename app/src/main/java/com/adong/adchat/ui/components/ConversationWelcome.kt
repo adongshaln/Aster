@@ -211,7 +211,7 @@ fun ConversationAuthor(error: Boolean = false, name: String = "Aster", badge: St
         Text(
             text = name,
             modifier = Modifier.padding(start = 8.dp),
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif),
+            style = MaterialTheme.typography.titleSmall,
             color = if (error) Danger else Ink.copy(alpha = 0.88f),
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis

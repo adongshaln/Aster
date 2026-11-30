@@ -70,6 +70,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -110,6 +111,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -154,13 +156,17 @@ import com.adong.adchat.ui.markdown.MarkdownTable
 import com.adong.adchat.ui.markdown.MarkdownTableAlignment
 import com.adong.adchat.ui.markdown.containsMarkdownTable
 import com.adong.adchat.ui.markdown.markdownTableToTsv
+import com.adong.adchat.ui.markdown.containsCjkOrFullwidth
 import com.adong.adchat.ui.markdown.emphasisSpanAllowed
 import com.adong.adchat.ui.markdown.isChapterHeading
 import com.adong.adchat.ui.markdown.isSceneBreak
 import com.adong.adchat.ui.markdown.isStarredProseLine
 import com.adong.adchat.ui.markdown.joinProseLine
+import com.adong.adchat.ui.markdown.parseListItemLine
 import com.adong.adchat.ui.markdown.parseMarkdownTableAt
 import com.adong.adchat.ui.markdown.readingSpans
+import com.adong.adchat.ui.markdown.sanitizeDisplayText
+import com.adong.adchat.ui.markdown.shouldSplitProseLine
 import com.adong.adchat.ui.markdown.splitInlineImages
 import com.adong.adchat.ui.markdown.nextPlainEnd
 import com.adong.adchat.ui.markdown.InlinePiece
@@ -679,8 +685,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
 private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 private val CODE_LANGUAGE_REGEX = Regex("[A-Za-z0-9_+.#-]{1,20}")
 private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
-private val MARKDOWN_ORDERED_LIST_REGEX = Regex("""^\d+[.)]\s+.*""")
-private val INLINE_MARKDOWN_TOKENS = listOf("**", "__", "~~", "`", "*", "_")
+private val INLINE_MARKDOWN_TOKENS = listOf("***", "**", "__", "~~", "`", "*", "_")
 private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
 
 /**
@@ -2116,11 +2121,6 @@ private fun streamingProseText(content: String, error: Boolean) {
     val normalized = content.replace("\r\n", "\n")
     // 尾段单独渲染，不把整段重新分词：生成期间每个 token 都重排会让长回答明显掉帧，
     // key(index, paragraph) 还会让尾段视图反复销毁重建。
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = READING_BODY_FONT_SP.sp,
-        lineHeight = READING_BODY_LINE_SP.sp,
-        letterSpacing = 0.sp
-    )
     val splitAt = normalized.lastIndexOf("\n\n")
     val head = if (splitAt >= 0) normalized.substring(0, splitAt) else ""
     val tail = if (splitAt >= 0) normalized.substring(splitAt + 2) else normalized
@@ -2133,14 +2133,8 @@ private fun streamingProseText(content: String, error: Boolean) {
             MarkdownTextBlock(raw = head, showCursor = false, error = error)
         }
         if (tail.isNotEmpty()) {
-            // 尾段还在长：用轻量行内渲染 + 光标，不跑完整块解析，也不需要 key() 重建。
-            ReadableText(
-                inlineMarkdown(tail),
-                bodyStyle,
-                if (error) Danger else Ink,
-                selectable = false,
-                showWritingCursor = true
-            )
+            // 尾段也走同一套轻量块排版，避免流式结束时单换行段落/标题/列表发生跳变。
+            MarkdownTextBlock(raw = tail, showCursor = true, error = error)
         } else {
             AsterWritingCursorLine(error)
         }
@@ -2358,12 +2352,13 @@ private fun CodeBlock(language: String?, code: String, selectable: Boolean) {
     }
 }
 
-private data class MarkdownBlock(
+internal data class MarkdownBlock(
     val kind: Int,
     val text: String,
     val level: Int = 0,
     val marker: String = "",
-    val table: MarkdownTable? = null
+    val table: MarkdownTable? = null,
+    val indentLevel: Int = 0
 )
 
 private val MARKDOWN_QUOTE_PREFIX = Regex("""^\s*>\s?""")
@@ -2382,19 +2377,23 @@ private fun normalizeQuoteHeavyMarkdown(text: String): String {
 
 private fun isSceneBreakLine(line: String): Boolean = isSceneBreak(line)
 
-private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
+internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     val result = mutableListOf<MarkdownBlock>()
     val paragraph = StringBuilder()
+    var lastParagraphSourceLine = ""
     val quote = StringBuilder()
+    var lastQuoteSourceLine = ""
     fun flushParagraph() {
         if (paragraph.isNotBlank()) result += MarkdownBlock(0, paragraph.toString().trim())
         paragraph.clear()
+        lastParagraphSourceLine = ""
     }
     fun flushQuote() {
         if (quote.isNotBlank()) result += MarkdownBlock(3, quote.toString().trim())
         quote.clear()
+        lastQuoteSourceLine = ""
     }
-    val lines = normalizeQuoteHeavyMarkdown(text).lines()
+    val lines = normalizeQuoteHeavyMarkdown(sanitizeDisplayText(text)).lines()
     var lineIndex = 0
     while (lineIndex < lines.size) {
         val tableMatch = parseMarkdownTableAt(lines, lineIndex)
@@ -2408,6 +2407,7 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
 
         val sourceLine = lines[lineIndex]
         val line = sourceLine.trimEnd()
+        val listItem = parseListItemLine(sourceLine)
         when {
             line.isBlank() -> {
                 flushParagraph()
@@ -2423,29 +2423,47 @@ private fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                 flushQuote()
                 result += MarkdownBlock(1, line.trim(), level = 2)
             }
-            line.matches(MARKDOWN_HEADING_REGEX) -> {
+            line.trimStart().matches(MARKDOWN_HEADING_REGEX) -> {
                 flushParagraph()
                 flushQuote()
-                val level = line.takeWhile { it == '#' }.length
-                result += MarkdownBlock(1, line.drop(level).trimStart(), level = level)
+                val heading = line.trimStart()
+                val level = heading.takeWhile { it == '#' }.length
+                result += MarkdownBlock(1, heading.drop(level).trimStart(), level = level)
             }
-            line.startsWith("- ") || (line.startsWith("* ") && !isStarredProseLine(line)) -> {
+            listItem != null -> {
                 flushParagraph()
                 flushQuote()
-                result += MarkdownBlock(2, line.drop(2).trim(), marker = "•")
-            }
-            line.matches(MARKDOWN_ORDERED_LIST_REGEX) -> {
-                flushParagraph()
-                flushQuote()
-                result += MarkdownBlock(2, line.substringAfter(' ').trim(), marker = line.substringBefore(' ').trim())
+                result += MarkdownBlock(
+                    kind = 2,
+                    text = listItem.text,
+                    marker = listItem.marker,
+                    indentLevel = listItem.indentLevel
+                )
             }
             MARKDOWN_QUOTE_PREFIX.containsMatchIn(line) -> {
                 flushParagraph()
-                joinProseLine(quote, line.replaceFirst(MARKDOWN_QUOTE_PREFIX, "").trimEnd())
+                val stripped = line.replaceFirst(MARKDOWN_QUOTE_PREFIX, "")
+                val quoteBody = stripped.trim()
+                if (quoteBody.isEmpty()) {
+                    flushQuote()
+                } else {
+                    if (quote.isNotEmpty() && shouldSplitProseLine(lastQuoteSourceLine, stripped)) {
+                        quote.append('\n')
+                        quote.append(quoteBody)
+                    } else {
+                        joinProseLine(quote, quoteBody)
+                    }
+                    lastQuoteSourceLine = stripped
+                }
             }
             else -> {
                 flushQuote()
-                joinProseLine(paragraph, line.trim())
+                val trimmed = line.trim()
+                if (paragraph.isNotEmpty() && shouldSplitProseLine(lastParagraphSourceLine, sourceLine)) {
+                    flushParagraph()
+                }
+                joinProseLine(paragraph, trimmed)
+                lastParagraphSourceLine = sourceLine
             }
         }
         lineIndex++
@@ -2716,54 +2734,87 @@ private fun MarkdownProseBlock(raw: String, showCursor: Boolean, error: Boolean)
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = READING_BODY_FONT_SP.sp,
         lineHeight = READING_BODY_LINE_SP.sp,
-        letterSpacing = 0.sp
+        letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
     )
-    Column(verticalArrangement = Arrangement.spacedBy(READING_BLOCK_GAP_DP.dp)) {
+    Column {
         if (blocks.isEmpty() && showCursor) {
             AsterWritingCursorLine(error)
         }
         blocks.forEachIndexed { index, block ->
+            val prev = blocks.getOrNull(index - 1)
+            val topGap = when {
+                index == 0 -> 0.dp
+                block.kind == 1 -> when (block.level) {
+                    1 -> 22.dp
+                    2 -> 18.dp
+                    else -> 14.dp
+                }
+                prev?.kind == 1 -> 6.dp
+                prev?.kind == 2 && block.kind == 2 -> READING_LIST_ITEM_GAP_DP.dp
+                block.kind == 5 || prev?.kind == 5 -> 10.dp
+                else -> READING_BLOCK_GAP_DP.dp
+            }
+            if (topGap > 0.dp) Spacer(Modifier.height(topGap))
             val hasCursor = showCursor && index == blocks.lastIndex
             when (block.kind) {
                 1 -> ReadableText(
                     text = inlineMarkdown(block.text),
                     style = when (block.level) {
                         1 -> MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 23.sp,
-                            lineHeight = 32.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 20.5.sp,
+                            lineHeight = 29.sp,
+                            letterSpacing = 0.1.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineBreak = LineBreak.Heading
                         )
                         2 -> MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 20.sp,
-                            lineHeight = 29.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 18.sp,
+                            lineHeight = 26.5.sp,
+                            letterSpacing = 0.1.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineBreak = LineBreak.Heading
                         )
-                        3 -> bodyStyle.copy(fontWeight = FontWeight.SemiBold, lineHeight = 24.sp)
-                        else -> bodyStyle.copy(fontWeight = FontWeight.SemiBold, lineHeight = 24.sp)
+                        3 -> bodyStyle.copy(
+                            fontSize = 16.5.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineBreak = LineBreak.Heading
+                        )
+                        else -> bodyStyle.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 25.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            lineBreak = LineBreak.Heading
+                        )
                     },
                     color = if (error) Danger else Ink,
                     selectable = !showCursor,
-                    showWritingCursor = hasCursor,
-                    modifier = Modifier.padding(top = if (index == 0) 0.dp else 16.dp, bottom = 4.dp)
+                    showWritingCursor = hasCursor
                 )
-                2 -> MarkdownListRow(block.marker, block.text, error, selectable = !showCursor, showCursor = hasCursor)
+                2 -> MarkdownListRow(
+                    marker = block.marker,
+                    text = block.text,
+                    indentLevel = block.indentLevel,
+                    error = error,
+                    selectable = !showCursor,
+                    showCursor = hasCursor
+                )
                 3 -> Row(
-                    // 引用是引用，不是正文：整片 AccentSoft 底色把它弄得比正文更重，
-                    // 只留左侧竖线 + 稍淡的文字，层级才对。
-                    Modifier.fillMaxWidth().padding(start = 14.dp).height(IntrinsicSize.Min)
+                    // 引用是引用，不是正文：只留左侧细竖线 + 柔和字色，留出充足版心宽度。
+                    Modifier.fillMaxWidth().padding(start = 4.dp).height(IntrinsicSize.Min)
                 ) {
                     Box(
-                        Modifier.width(3.dp).fillMaxHeight().clip(CircleShape)
-                            .background(if (error) Danger.copy(alpha = .5f) else Accent.copy(alpha = .5f))
+                        Modifier.width(2.5.dp).fillMaxHeight().clip(CircleShape)
+                            .background(if (error) Danger.copy(alpha = .5f) else Accent.copy(alpha = .55f))
                     )
-                    Spacer(Modifier.width(13.dp))
+                    Spacer(Modifier.width(12.dp))
                     ReadableText(
                         inlineMarkdown(block.text),
                         bodyStyle,
-                        if (error) Danger else Ink.copy(alpha = .78f),
+                        if (error) Danger else Ink.copy(alpha = .82f),
                         selectable = !showCursor,
                         showWritingCursor = hasCursor,
-                        modifier = Modifier.weight(1f).padding(vertical = 4.dp)
+                        modifier = Modifier.weight(1f).padding(vertical = 3.dp)
                     )
                 }
                 4 -> block.table?.let {
@@ -2985,6 +3036,7 @@ private fun tableTextVisualUnits(value: String): Float {
 private fun MarkdownListRow(
     marker: String,
     text: String,
+    indentLevel: Int,
     error: Boolean,
     selectable: Boolean,
     showCursor: Boolean
@@ -2992,14 +3044,17 @@ private fun MarkdownListRow(
     val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
         fontSize = READING_BODY_FONT_SP.sp,
         lineHeight = READING_BODY_LINE_SP.sp,
-        letterSpacing = 0.sp
+        letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
     )
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = (indentLevel * 16).dp),
+        verticalAlignment = Alignment.Top
+    ) {
         Text(
             marker,
             color = if (error) Danger else MutedInk,
             style = bodyStyle,
-            modifier = Modifier.widthIn(min = 24.dp)
+            modifier = Modifier.widthIn(min = 22.dp).padding(end = 6.dp)
         )
         ReadableText(
             inlineMarkdown(text),
@@ -3066,7 +3121,7 @@ private fun AsterWritingCursorLine(error: Boolean) {
         style = MaterialTheme.typography.bodyLarge.copy(
             fontSize = READING_BODY_FONT_SP.sp,
             lineHeight = READING_BODY_LINE_SP.sp,
-            letterSpacing = 0.sp
+            letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
         ),
         color = if (error) Danger else Ink,
         selectable = false,
@@ -3133,9 +3188,12 @@ private fun inlineMarkdown(text: String): AnnotatedString {
     val nameInk = NameInk
     val accentInk = AccentInk
     val accentSoft = AccentSoft
-    return remember(text, citations, nameInk, accentInk, accentSoft, confirmLink) {
+    val emphasisInk = lerp(Ink, MutedInk, 0.34f)
+    val codeBg = SurfaceInset.copy(alpha = 0.85f)
+    return remember(text, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg, confirmLink) {
+        val cleanText = sanitizeDisplayText(text)
         val base = buildAnnotatedString {
-            readingSpans(text).forEach { span ->
+            readingSpans(cleanText).forEach { span ->
                 when (span) {
                     is ReadingSpan.Name -> {
                         pushStyle(SpanStyle(color = nameInk, fontWeight = FontWeight.Medium))
@@ -3143,7 +3201,16 @@ private fun inlineMarkdown(text: String): AnnotatedString {
                         pop()
                     }
                     is ReadingSpan.Text -> append(
-                        buildBasicInlineMarkdown(span.value, confirmLink, citations, nameInk, accentInk, accentSoft)
+                        buildBasicInlineMarkdown(
+                            span.value,
+                            confirmLink,
+                            citations,
+                            nameInk,
+                            accentInk,
+                            accentSoft,
+                            emphasisInk,
+                            codeBg
+                        )
                     )
                 }
             }
@@ -3168,13 +3235,15 @@ private fun inlineMarkdown(text: String): AnnotatedString {
     }
 }
 
-private fun buildBasicInlineMarkdown(
+internal fun buildBasicInlineMarkdown(
     text: String,
     confirmLink: (String) -> Unit,
     citations: List<ChatCitation>,
     nameInk: Color,
     accentInk: Color,
-    accentSoft: Color
+    accentSoft: Color,
+    emphasisInk: Color = Color.Unspecified,
+    codeBg: Color = Color.Unspecified
 ): AnnotatedString = buildAnnotatedString {
     var index = 0
     val linkStyle = TextLinkStyles(SpanStyle(color = nameInk, textDecoration = TextDecoration.Underline))
@@ -3214,14 +3283,42 @@ private fun buildBasicInlineMarkdown(
             val inner = if (end > index + token.length) text.substring(index + token.length, end) else null
             val allowed = inner != null && (token !in INLINE_EMPHASIS_TOKENS || emphasisSpanAllowed(inner))
             if (inner != null && allowed) {
+                val hasCjk = containsCjkOrFullwidth(inner)
                 val style = when (token) {
+                    "***" -> if (hasCjk) {
+                        SpanStyle(fontWeight = FontWeight.Bold)
+                    } else {
+                        SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
+                    }
                     "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
                     "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    "`" -> SpanStyle(fontFamily = FontFamily.Monospace, color = accentInk)
-                    else -> SpanStyle(fontStyle = FontStyle.Italic)
+                    "`" -> SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 14.sp,
+                        color = accentInk,
+                        background = codeBg
+                    )
+                    else -> if (hasCjk) {
+                        // Avoid Android's faux-oblique CJK shear (`textSkewX = -0.25f`), which
+                        // physically collides with trailing punctuation marks (`，。：”』`).
+                        SpanStyle(color = emphasisInk)
+                    } else {
+                        SpanStyle(fontStyle = FontStyle.Italic)
+                    }
                 }
                 pushStyle(style)
-                append(buildBasicInlineMarkdown(inner, confirmLink, citations, nameInk, accentInk, accentSoft))
+                append(
+                    buildBasicInlineMarkdown(
+                        inner,
+                        confirmLink,
+                        citations,
+                        nameInk,
+                        accentInk,
+                        accentSoft,
+                        emphasisInk,
+                        codeBg
+                    )
+                )
                 pop()
                 index = end + token.length
             } else {

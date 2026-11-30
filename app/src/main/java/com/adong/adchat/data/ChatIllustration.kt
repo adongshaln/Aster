@@ -35,12 +35,37 @@ private fun isIllustrationProviderBlock(text: String): Boolean =
     text.contains("The prompt could not be submitted", ignoreCase = true) &&
         text.contains("Generative AI Prohibited Use policy", ignoreCase = true)
 
+private val RAW_PROMPT_JSON_KEY_REGEX = Regex(""""(?:prompt|negative_prompt|uc)"\s*:""", RegexOption.IGNORE_CASE)
+private val RAW_PLAN_FIELDS_REGEX = Regex(""""title"\s*:.*"focus"\s*:""", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+private val RAW_NAI_TAG_MARKER_REGEX = Regex(
+    """\b(?:1girl|1boy|2girls|masterpiece|best quality|very aesthetic|absurdres|highres|looking at viewer|artist:)\b""",
+    RegexOption.IGNORE_CASE
+)
+
+internal fun containsRawIllustrationPromptLeak(text: String): Boolean {
+    if (text.isBlank()) return false
+    if (RAW_PROMPT_JSON_KEY_REGEX.containsMatchIn(text)) return true
+    if (RAW_PLAN_FIELDS_REGEX.containsMatchIn(text)) return true
+    val tagMarkers = RAW_NAI_TAG_MARKER_REGEX.findAll(text).take(2).count()
+    if (tagMarkers >= 2 && text.count { it == ',' } >= 4) return true
+    return false
+}
+
 /** Also recognizes persisted errors, so updating the app explains an existing failure without replay. */
 internal fun illustrationErrorMessage(error: String): String {
-    if (!isIllustrationProviderBlock(error)) return error
-    val serviceText = error.substringAfter("服务返回：", error).take(800)
-    val origin = if (error.startsWith("画面提示词提炼失败")) error.substringBefore("：") + "\n" else ""
-    return origin + "提炼请求被上游 Google 服务拒绝（内容过滤），尚未调用 NAI 绘图。\n服务返回：$serviceText"
+    if (isIllustrationProviderBlock(error)) {
+        val serviceText = error.substringAfter("服务返回：", error).take(800)
+        val origin = if (error.startsWith("画面提示词提炼失败")) error.substringBefore("：") + "\n" else ""
+        return origin + "提炼请求被上游 Google 服务拒绝（内容过滤），尚未调用 NAI 绘图。\n服务返回：$serviceText"
+    }
+    if (error.contains("服务返回：")) {
+        val serviceText = error.substringAfter("服务返回：", "")
+        if (containsRawIllustrationPromptLeak(serviceText)) {
+            val origin = if (error.startsWith("画面提示词提炼失败")) error.substringBefore("：") + "：" else ""
+            return origin + "提炼模型返回的画面数据格式不完整，未生成插图，请重试"
+        }
+    }
+    return error
 }
 
 internal object ChatIllustrationPlanner {
@@ -90,6 +115,9 @@ Return only a JSON object with three string fields: "title" (short Chinese capti
         }
         val json = findPlanObject(text) ?: run {
             if (isIllustrationProviderBlock(text)) error(illustrationErrorMessage(responsePreview(text)))
+            if (containsRawIllustrationPromptLeak(text)) {
+                error("提炼模型返回的画面数据格式不完整，未生成插图，请重试")
+            }
             error("提炼模型未返回有效画面数据。\n服务返回：${responsePreview(text)}")
         }
         val prompt = (json.opt("prompt") as? String).orEmpty().trim()

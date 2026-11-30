@@ -70,4 +70,27 @@ class PromptInjectionStoreTest {
 
         assertEquals(PromptInjectionDefaults.builtInNyGeminiPreset, PromptInjectionStore(context).loadPreset())
     }
+
+    @Test fun legacyPersistedBuiltInEntriesMigrateOutImagePromptBaitWithoutTouchingCustomEntries() {
+        val store = PromptInjectionStore(context)
+        val legacyPreset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(
+            entries = PromptInjectionDefaults.builtInNyGeminiPreset.entries.map { entry ->
+                when (entry.id) {
+                    "ny-anti-preach" -> entry.copy(content = PromptInjectionDefaults.LEGACY_NY_ANTI_PREACH)
+                    "ny-order-block" -> entry.copy(content = PromptInjectionDefaults.LEGACY_NY_ORDER_BLOCK)
+                    else -> entry
+                }
+            } + PromptInjectionEntry(id = "custom-1", name = "Custom", content = "Keep my custom rule.")
+        )
+        store.savePreset(legacyPreset)
+
+        val reloaded = PromptInjectionStore(context).loadPreset()
+        val orderEntry = reloaded.entries.first { it.id == "ny-order-block" }
+        val antiPreachEntry = reloaded.entries.first { it.id == "ny-anti-preach" }
+        val customEntry = reloaded.entries.first { it.id == "custom-1" }
+        assertEquals(PromptInjectionDefaults.CLEAN_NY_ORDER_BLOCK, orderEntry.content)
+        assertEquals(PromptInjectionDefaults.CLEAN_NY_ANTI_PREACH, antiPreachEntry.content)
+        assertFalse(orderEntry.content.contains("完整方案与 Tag"))
+        assertEquals("Keep my custom rule.", customEntry.content)
+    }
 }

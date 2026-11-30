@@ -23,7 +23,7 @@ internal fun isChapterHeading(line: String): Boolean {
 internal fun isSceneBreak(line: String): Boolean {
     val value = line.filterNot(Char::isWhitespace)
     if (value in setOf("***", "——", "……", "...", "◇", "◆", "※")) return true
-    if (value.length >= 3 && value.all { it == '-' || it == '*' || it == '＊' || it == '※' || it == '·' || it == '•' }) return true
+    if (value.length >= 3 && value.all { it == '-' || it == '*' || it == '_' || it == '＊' || it == '※' || it == '·' || it == '•' }) return true
     return false
 }
 
@@ -61,6 +61,105 @@ private fun paragraphBreakNeedsSpace(previous: Char, next: Char): Boolean {
     fun latin(char: Char) = char in 'A'..'Z' || char in 'a'..'z' || char in '0'..'9'
     if (latin(next) || latin(previous)) return true
     return false
+}
+
+private val CJK_TERMINAL_ENDS = setOf('。', '！', '？', '”', '』', '」', '…', '：')
+private val DIALOGUE_OPENERS = setOf('“', '「', '『')
+
+/**
+ * Decides whether a single source newline in chat/story prose represents an intentional paragraph
+ * or dialogue break rather than a mid-clause hard line wrap.
+ * Keeps mid-sentence wraps (e.g. ending in `，` or plain words) reflowed smoothly, while stopping
+ * separate Chinese sentences, dialogue turns, and bold lead-ins from slamming into a wall of text.
+ */
+internal fun shouldSplitProseLine(previousLine: String, nextLine: String): Boolean {
+    if (previousLine.isBlank() || nextLine.isBlank()) return false
+    if (previousLine.endsWith("  ") || previousLine.trimEnd().endsWith("\\")) return true
+    val prev = previousLine.trimEnd()
+    val next = nextLine.trimStart()
+    if (prev.isEmpty() || next.isEmpty()) return false
+    if (prev.last() in CJK_TERMINAL_ENDS) return true
+    if (next.first() in DIALOGUE_OPENERS) return true
+    if (next.startsWith("**") || next.startsWith("【")) return true
+    return false
+}
+
+/**
+ * True when [text] contains any CJK ideograph, Kana, Hangul, or fullwidth CJK symbol/punctuation.
+ * Used to avoid Android's faux-oblique shear (`textSkewX = -0.25f`), which has no true CJK italic
+ * glyphs and physically overlaps following punctuation marks.
+ */
+internal fun containsCjkOrFullwidth(text: String): Boolean {
+    for (ch in text) {
+        val code = ch.code
+        if (code in 0x2E80..0x9FFF ||
+            code in 0xAC00..0xD7AF ||
+            code in 0xF900..0xFAFF ||
+            code in 0xFE30..0xFE4F ||
+            code in 0xFF00..0xFFEF
+        ) {
+            return true
+        }
+    }
+    return false
+}
+
+/**
+ * Strips stray zero-width characters (`\u200B`, `\u200C`, `\u2060`, `\uFEFF`, and non-emoji `\u200D`)
+ * that can be echoed from obfuscated prompts and disrupt HarfBuzz/Minikin CJK punctuation shaping.
+ */
+internal fun sanitizeDisplayText(text: String): String =
+    com.adong.adchat.data.PromptInjectionRuntime.stripObfuscationZeroWidth(text)
+
+internal data class ParsedListItem(
+    val indentLevel: Int,
+    val marker: String,
+    val text: String,
+    val ordered: Boolean
+)
+
+private val ORDERED_LIST_ITEM_REGEX = Regex("""^(\d+[.)])\s+(.*)$""")
+
+/** Parses top-level and indented unordered (`-`, `*`, `+`, `•`) or ordered (`1.`, `1)`) list lines. */
+internal fun parseListItemLine(rawLine: String): ParsedListItem? {
+    var leadingSpaces = 0
+    var cursor = 0
+    while (cursor < rawLine.length) {
+        when (rawLine[cursor]) {
+            ' ' -> { leadingSpaces += 1; cursor += 1 }
+            '\t' -> { leadingSpaces += 2; cursor += 1 }
+            else -> break
+        }
+    }
+    val trimmed = rawLine.substring(cursor).trimEnd()
+    if (trimmed.isEmpty()) return null
+    val indentLevel = (leadingSpaces / 2).coerceIn(0, 3)
+
+    val unordered = trimmed.startsWith("- ") ||
+        trimmed.startsWith("+ ") ||
+        trimmed.startsWith("• ") ||
+        (trimmed.startsWith("* ") && !isStarredProseLine(trimmed))
+    if (unordered) {
+        val marker = when (indentLevel) {
+            0 -> "•"
+            1 -> "◦"
+            else -> "▪"
+        }
+        return ParsedListItem(
+            indentLevel = indentLevel,
+            marker = marker,
+            text = trimmed.drop(2).trim(),
+            ordered = false
+        )
+    }
+
+    val orderedMatch = ORDERED_LIST_ITEM_REGEX.matchEntire(trimmed) ?: return null
+    return ParsedListItem(
+        indentLevel = indentLevel,
+        marker = orderedMatch.groupValues[1],
+        text = orderedMatch.groupValues[2].trim(),
+        ordered = true
+    )
 }
 
 internal sealed class ReadingSpan {
