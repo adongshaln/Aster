@@ -15,44 +15,97 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adong.adchat.data.InjectionModeProfile
 import com.adong.adchat.data.PromptInjectionEntry
 import com.adong.adchat.data.PromptInjectionPreset
+import com.adong.adchat.data.PromptInjectionRuntime
 import com.adong.adchat.ui.theme.*
+import kotlinx.coroutines.delay
+
+private val QUICK_MACROS = listOf(
+    "{{lastUserMessage}}" to "上条用户消息",
+    "{{lastCharMessage}}" to "上条助手消息",
+    "{{date}}" to "日期",
+    "{{time}}" to "时间",
+    "{{user}}" to "用户名",
+    "{{char}}" to "角色名"
+)
+
+private val MEMORY_WINDOW_OPTIONS = listOf(8, 12, 20)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun PromptInjectionSheet(
     enabled: Boolean,
     preset: PromptInjectionPreset,
+    apiMode: String = "chat",
+    customSystemPrompt: String = "",
+    hasAttachments: Boolean = false,
     onEnabledChange: (Boolean) -> Unit,
     onToggleEntry: (String) -> Unit,
-    onUpdateEntry: (id: String, name: String, role: String, position: String, content: String) -> Unit,
-    onAddEntry: (name: String, role: String, position: String, content: String) -> Unit,
+    onUpdateEntry: (id: String, name: String, role: String, position: String, content: String, depth: Int) -> Unit,
+    onAddEntry: (name: String, role: String, position: String, content: String, depth: Int) -> Unit,
+    onMoveEntry: (id: String, delta: Int) -> Unit,
     onDeleteEntry: (String) -> Unit,
-    onOptionsChange: (pureMode: Boolean, zeroWidth: Boolean) -> Unit,
+    onOptionsChange: (pureMode: Boolean, zeroWidth: Boolean, preserveSystemPrompt: Boolean, recentHistoryWindow: Int) -> Unit,
+    onApplyProfile: (InjectionModeProfile) -> Unit,
+    onExportJson: () -> String,
+    onImportJson: (String) -> Boolean,
     onResetPreset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val motionEnabled = LocalAsterMotionEnabled.current
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var addingNew by remember { mutableStateOf(false) }
+    var showPreview by remember { mutableStateOf(false) }
+    var showImportDialog by remember { mutableStateOf(false) }
+    var importDraft by remember { mutableStateOf("") }
+    var exportedNotice by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PromptInjectionEntry?>(null) }
     val masterInteraction = remember { MutableInteractionSource() }
     val onMasterClick = rememberAsterClick({ onEnabledChange(!enabled) })
+
+    LaunchedEffect(exportedNotice) {
+        if (exportedNotice) {
+            delay(1800)
+            exportedNotice = false
+        }
+    }
+
+    val pipelinePreview = remember(preset, customSystemPrompt, apiMode, hasAttachments) {
+        PromptInjectionRuntime.buildPipelinePreview(
+            preset = preset,
+            customSystemPrompt = customSystemPrompt,
+            protocol = apiMode,
+            hasAttachments = hasAttachments
+        )
+    }
+    val matchedProfile = remember(preset) { preset.matchingProfile() }
 
     AsterOptionsSheet(
         title = "提示词按需注入",
@@ -84,7 +137,7 @@ fun PromptInjectionSheet(
                         fontWeight = FontWeight.SemiBold
                     )
                     Text(
-                        "开启后自动激活 Ny-Gemini 1.4.3 工具序列化越狱隧道与上下文折叠防拒答机制",
+                        "${pipelinePreview.transportLabel} · 约 ${pipelinePreview.estimatedTokens} tokens",
                         style = MaterialTheme.typography.labelSmall,
                         color = MutedInk,
                         lineHeight = 16.sp
@@ -95,52 +148,238 @@ fun PromptInjectionSheet(
             }
         }
 
-        // Pure Mode & Zero-Width Toggles
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            SmallOptionChip(
-                title = "Tool 序列化隧道",
-                subtitle = if (preset.pureMode) "已开启 (防拒答)" else "已关闭",
-                checked = preset.pureMode,
-                onClick = { onOptionsChange(!preset.pureMode, preset.zeroWidthObfuscation) },
-                modifier = Modifier.weight(1f)
+        // Quick Strategy Profiles
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                "快捷策略",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedInk
             )
-            SmallOptionChip(
-                title = "零宽字符防审查",
-                subtitle = if (preset.zeroWidthObfuscation) "已开启 (Ny-结构越狱)" else "已关闭",
-                checked = preset.zeroWidthObfuscation,
-                onClick = { onOptionsChange(preset.pureMode, !preset.zeroWidthObfuscation) },
-                modifier = Modifier.weight(1f)
-            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                InjectionModeProfile.entries.forEach { profile ->
+                    AsterPillButton(
+                        text = profile.title,
+                        compact = true,
+                        selected = matchedProfile == profile,
+                        onClick = { onApplyProfile(profile) }
+                    )
+                }
+            }
+            matchedProfile?.let { active ->
+                Text(
+                    active.subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MutedInk
+                )
+            }
         }
 
-        // Header Row for Entries
-        Row(
-            Modifier.fillMaxWidth().padding(top = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        // 2x2 Fine-Grained Runtime Options
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SmallOptionChip(
+                    title = "Tool 序列化隧道",
+                    subtitle = when {
+                        apiMode != "chat" && preset.pureMode -> "当前协议自动转直连"
+                        preset.pureMode -> "已开启 (兼容回退)"
+                        else -> "已关闭 (标准直连)"
+                    },
+                    checked = preset.pureMode,
+                    onClick = {
+                        onOptionsChange(
+                            !preset.pureMode,
+                            preset.zeroWidthObfuscation,
+                            preset.preserveSystemPrompt,
+                            preset.recentHistoryWindow
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                SmallOptionChip(
+                    title = "零宽字符防审查",
+                    subtitle = if (preset.zeroWidthObfuscation) "已开启 (回显自动清洗)" else "已关闭",
+                    checked = preset.zeroWidthObfuscation,
+                    onClick = {
+                        onOptionsChange(
+                            preset.pureMode,
+                            !preset.zeroWidthObfuscation,
+                            preset.preserveSystemPrompt,
+                            preset.recentHistoryWindow
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SmallOptionChip(
+                    title = "保留系统设定/角色卡",
+                    subtitle = if (preset.preserveSystemPrompt) "隧道中一并携带设定" else "纯隧道剥离设定",
+                    checked = preset.preserveSystemPrompt,
+                    onClick = {
+                        onOptionsChange(
+                            preset.pureMode,
+                            preset.zeroWidthObfuscation,
+                            !preset.preserveSystemPrompt,
+                            preset.recentHistoryWindow
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+                val nextWindow = MEMORY_WINDOW_OPTIONS.firstOrNull { it > preset.recentHistoryWindow }
+                    ?: MEMORY_WINDOW_OPTIONS.first()
+                SmallOptionChip(
+                    title = "隧道记忆窗口",
+                    subtitle = "保留最近 ${preset.recentHistoryWindow} 条 · 点按切换",
+                    checked = preset.recentHistoryWindow >= 12,
+                    onClick = {
+                        onOptionsChange(
+                            preset.pureMode,
+                            preset.zeroWidthObfuscation,
+                            preset.preserveSystemPrompt,
+                            nextWindow
+                        )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Collapsible Live Assembled Pipeline Preview
+        Surface(
+            color = SurfaceInset.copy(alpha = 0.52f),
+            shape = AsterShape.control,
+            border = BorderStroke(0.8.dp, Hairline),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            Text(
-                "按需注入条目",
-                style = MaterialTheme.typography.labelLarge,
-                color = MutedInk,
-                modifier = Modifier.weight(1f)
-            )
-            AsterPillButton(
-                text = "新增",
-                icon = Icons.Rounded.Add,
-                compact = true,
-                selected = addingNew,
-                onClick = { addingNew = !addingNew }
-            )
-            AsterPillButton(
-                text = "重置默认",
-                icon = Icons.Rounded.Restore,
-                compact = true,
-                onClick = { confirmReset = true }
-            )
+            Column {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clickable { showPreview = !showPreview }
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Visibility, null, Modifier.size(16.dp), tint = AccentInk)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        "组装顺序预览（${pipelinePreview.steps.size} 段 · 约 ${pipelinePreview.estimatedTokens} tokens）",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Ink,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        if (showPreview) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = if (showPreview) "收起预览" else "展开预览",
+                        tint = MutedInk,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                AnimatedVisibility(
+                    visible = showPreview,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HorizontalDivider(color = Hairline)
+                        pipelinePreview.steps.forEachIndexed { idx, step ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.Top,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "${idx + 1}.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedInk,
+                                    modifier = Modifier.width(18.dp)
+                                )
+                                RoleTag(step.role)
+                                PositionBadge(step.positionLabel)
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        step.title,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (step.preview.isNotBlank()) {
+                                        Text(
+                                            step.preview,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MutedInk,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Header Row for Entries + Quick Actions
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    "按需注入条目",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MutedInk,
+                    modifier = Modifier.weight(1f)
+                )
+                AsterPillButton(
+                    text = "新增",
+                    icon = Icons.Rounded.Add,
+                    compact = true,
+                    selected = addingNew,
+                    onClick = { addingNew = !addingNew }
+                )
+                AsterPillButton(
+                    text = if (exportedNotice) "已复制" else "导出",
+                    icon = if (exportedNotice) Icons.Rounded.Check else Icons.Rounded.ContentCopy,
+                    compact = true,
+                    onClick = {
+                        if (safeCopyText(context, "Aster 注入预设 JSON", onExportJson())) {
+                            exportedNotice = true
+                        }
+                    }
+                )
+                AsterPillButton(
+                    text = "导入",
+                    icon = Icons.Rounded.Download,
+                    compact = true,
+                    onClick = {
+                        importDraft = ""
+                        showImportDialog = true
+                    }
+                )
+                AsterPillButton(
+                    text = "重置",
+                    icon = Icons.Rounded.Restore,
+                    compact = true,
+                    onClick = { confirmReset = true }
+                )
+            }
         }
 
         AnimatedVisibility(
@@ -152,10 +391,15 @@ fun PromptInjectionSheet(
                 initialName = "自定义注入指令",
                 initialRole = "system",
                 initialPosition = "after_history",
+                initialDepth = 0,
                 initialContent = "",
-                onSave = { name, role, pos, content ->
+                canMoveUp = false,
+                canMoveDown = false,
+                onMoveUp = null,
+                onMoveDown = null,
+                onSave = { name, role, pos, content, depth ->
                     if (content.isNotBlank()) {
-                        onAddEntry(name, role, pos, content)
+                        onAddEntry(name, role, pos, content, depth)
                         addingNew = false
                     }
                 },
@@ -165,7 +409,7 @@ fun PromptInjectionSheet(
         }
 
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            preset.entries.forEach { entry ->
+            preset.entries.forEachIndexed { idx, entry ->
                 key(entry.id) {
                     val isEditing = editingEntryId == entry.id
                     Surface(
@@ -195,12 +439,15 @@ fun PromptInjectionSheet(
                                         Spacer(Modifier.width(6.dp))
                                         RoleTag(entry.role)
                                         Spacer(Modifier.width(4.dp))
-                                        PositionTag(entry.position)
+                                        PositionTag(entry.position, entry.depth)
                                     }
-                                    if (entry.description.isNotBlank()) {
+                                    val summary = entry.description.ifBlank {
+                                        entry.content.replace(Regex("\\s+"), " ").trim()
+                                    }
+                                    if (summary.isNotBlank()) {
                                         Spacer(Modifier.height(2.dp))
                                         Text(
-                                            entry.description,
+                                            summary,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MutedInk,
                                             maxLines = 2,
@@ -229,9 +476,14 @@ fun PromptInjectionSheet(
                                     initialName = entry.name,
                                     initialRole = entry.role,
                                     initialPosition = entry.position,
+                                    initialDepth = entry.depth,
                                     initialContent = entry.content,
-                                    onSave = { name, role, pos, content ->
-                                        onUpdateEntry(entry.id, name, role, pos, content)
+                                    canMoveUp = idx > 0,
+                                    canMoveDown = idx < preset.entries.lastIndex,
+                                    onMoveUp = { onMoveEntry(entry.id, -1) },
+                                    onMoveDown = { onMoveEntry(entry.id, 1) },
+                                    onSave = { name, role, pos, content, depth ->
+                                        onUpdateEntry(entry.id, name, role, pos, content, depth)
                                         editingEntryId = null
                                     },
                                     onCancel = { editingEntryId = null },
@@ -243,6 +495,47 @@ fun PromptInjectionSheet(
                 }
             }
         }
+    }
+
+    if (showImportDialog) {
+        AdModalDialog(
+            title = "导入注入预设 JSON",
+            subtitle = "粘贴此前导出的预设 JSON，导入后立即生效",
+            icon = Icons.Rounded.Download,
+            onDismiss = { showImportDialog = false },
+            content = {
+                AsterTextField(
+                    value = importDraft,
+                    onValueChange = { importDraft = it },
+                    label = "预设 JSON 内容",
+                    singleLine = false,
+                    minLines = 5,
+                    maxLines = 10,
+                    containerColor = Canvas,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            actions = {
+                AsterPillButton(
+                    text = "取消",
+                    compact = true,
+                    onClick = { showImportDialog = false }
+                )
+                AsterPillButton(
+                    text = "导入",
+                    primary = true,
+                    compact = true,
+                    enabled = importDraft.isNotBlank(),
+                    onClick = {
+                        if (onImportJson(importDraft)) {
+                            editingEntryId = null
+                            addingNew = false
+                            showImportDialog = false
+                        }
+                    }
+                )
+            }
+        )
     }
 
     if (confirmReset) {
@@ -309,13 +602,15 @@ private fun SmallOptionChip(
                 style = MaterialTheme.typography.labelMedium,
                 color = if (checked) AccentInk else Ink,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
             Text(
                 subtitle,
                 style = MaterialTheme.typography.labelSmall,
                 color = MutedInk,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
@@ -345,12 +640,17 @@ private fun RoleTag(role: String) {
 }
 
 @Composable
-private fun PositionTag(position: String) {
+private fun PositionTag(position: String, depth: Int = 0) {
     val label = when (position) {
         "before_history" -> "前置"
-        "in_chat" -> "穿插"
+        "in_chat" -> "穿插·D$depth"
         else -> "后置"
     }
+    PositionBadge(label)
+}
+
+@Composable
+private fun PositionBadge(label: String) {
     Box(
         Modifier
             .clip(RoundedCornerShape(5.dp))
@@ -371,14 +671,21 @@ private fun EntryEditorCard(
     initialName: String,
     initialRole: String,
     initialPosition: String,
+    initialDepth: Int,
     initialContent: String,
-    onSave: (name: String, role: String, position: String, content: String) -> Unit,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onMoveUp: (() -> Unit)?,
+    onMoveDown: (() -> Unit)?,
+    onSave: (name: String, role: String, position: String, content: String, depth: Int) -> Unit,
     onCancel: () -> Unit,
     onDelete: (() -> Unit)?
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     var name by remember(initialName) { mutableStateOf(initialName) }
     var role by remember(initialRole) { mutableStateOf(initialRole) }
     var position by remember(initialPosition) { mutableStateOf(initialPosition) }
+    var depth by remember(initialDepth) { mutableIntStateOf(initialDepth.coerceIn(0, 12)) }
     var content by remember(initialContent) { mutableStateOf(initialContent) }
 
     Column(
@@ -415,7 +722,7 @@ private fun EntryEditorCard(
         ) {
             listOf(
                 "before_history" to "对话前 (前置)",
-                "in_chat" to "穿插",
+                "in_chat" to "对话中 (穿插)",
                 "after_history" to "对话末 (后置)"
             ).forEach { (pos, label) ->
                 AsterPillButton(
@@ -426,31 +733,108 @@ private fun EntryEditorCard(
                 )
             }
         }
+        AnimatedVisibility(
+            visible = position == "in_chat",
+            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+            exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+        ) {
+            Surface(
+                color = Surface,
+                shape = AsterShape.control,
+                border = BorderStroke(0.8.dp, Hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            "穿插深度：距末尾 $depth 条",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Ink
+                        )
+                        Text(
+                            "0 表示紧贴最后一条消息，数值越大越靠前",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedInk
+                        )
+                    }
+                    AsterIconButton(
+                        icon = Icons.Rounded.Remove,
+                        contentDescription = "减小深度",
+                        enabled = depth > 0,
+                        onClick = { depth = (depth - 1).coerceAtLeast(0) }
+                    )
+                    AsterIconButton(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = "增大深度",
+                        enabled = depth < 12,
+                        onClick = { depth = (depth + 1).coerceAtMost(12) }
+                    )
+                }
+            }
+        }
         AsterTextField(
             value = content,
             onValueChange = { content = it },
-            label = "提示词内容（支持 {{lastUserMessage}} 等变量）",
+            label = "提示词内容（点按下方变量快捷插入）",
             singleLine = false,
             minLines = 3,
             maxLines = 7,
             containerColor = Surface,
             modifier = Modifier.fillMaxWidth()
         )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            QUICK_MACROS.forEach { (macro, hint) ->
+                Surface(
+                    onClick = { content = if (content.isEmpty() || content.endsWith(" ") || content.endsWith("\n")) content + macro else "$content $macro" },
+                    color = Surface,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(0.8.dp, Hairline)
+                ) {
+                    Text(
+                        hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AccentInk,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (onDelete != null) {
-                AsterPillButton(
-                    text = "删除",
-                    icon = Icons.Rounded.DeleteOutline,
-                    compact = true,
-                    destructive = true,
-                    onClick = onDelete
+            if (onMoveUp != null && onMoveDown != null) {
+                AsterIconButton(
+                    icon = Icons.Rounded.ArrowUpward,
+                    contentDescription = "上移",
+                    enabled = canMoveUp,
+                    onClick = onMoveUp,
+                    tint = if (canMoveUp) Ink else MutedInk.copy(alpha = 0.4f)
                 )
-                Spacer(Modifier.weight(1f))
+                AsterIconButton(
+                    icon = Icons.Rounded.ArrowDownward,
+                    contentDescription = "下移",
+                    enabled = canMoveDown,
+                    onClick = onMoveDown,
+                    tint = if (canMoveDown) Ink else MutedInk.copy(alpha = 0.4f)
+                )
             }
+            if (onDelete != null) {
+                AsterIconButton(
+                    icon = Icons.Rounded.DeleteOutline,
+                    contentDescription = "删除",
+                    onClick = onDelete,
+                    tint = Danger
+                )
+            }
+            Spacer(Modifier.weight(1f))
             AsterPillButton(
                 text = "取消",
                 compact = true,
@@ -462,7 +846,7 @@ private fun EntryEditorCard(
                 primary = true,
                 compact = true,
                 enabled = content.isNotBlank(),
-                onClick = { onSave(name, role, position, content) }
+                onClick = { onSave(name, role, position, content, depth) }
             )
         }
     }

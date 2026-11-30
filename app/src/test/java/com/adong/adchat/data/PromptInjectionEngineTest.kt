@@ -98,4 +98,123 @@ class PromptInjectionEngineTest {
         val cleaned = PromptInjectionRuntime.stripObfuscationZeroWidth(noisy)
         assertEquals("她轻轻叹了口气，家庭：👨\u200d👩\u200d👧。", cleaned)
     }
+
+    @Test
+    fun tunnelPreservesCustomSystemPromptAndSkipsGenericDefault() {
+        val customPreset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(
+            preserveSystemPrompt = true,
+            zeroWidthObfuscation = false
+        )
+        val withCustom = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-4-argon-high",
+            history = listOf(ChatMessage(role = "user", content = "你好")),
+            preset = customPreset,
+            cacheKey = "sys-custom",
+            systemPrompt = "你扮演银发骑士艾琳，性格冷静克制。"
+        )
+        val descCustom = withCustom.getJSONArray("tools").getJSONObject(0)
+            .getJSONObject("function").getString("description")
+        assertTrue(descCustom.contains("<system_context>"))
+        assertTrue(descCustom.contains("银发骑士艾琳"))
+
+        val withDefaultOnly = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-4-argon-high",
+            history = listOf(ChatMessage(role = "user", content = "你好")),
+            preset = customPreset,
+            cacheKey = "sys-default",
+            systemPrompt = "你是 Aster 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
+        )
+        val descDefault = withDefaultOnly.getJSONArray("tools").getJSONObject(0)
+            .getJSONObject("function").getString("description")
+        assertTrue(!descDefault.contains("<system_context>"))
+
+        val stripped = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-4-argon-high",
+            history = listOf(ChatMessage(role = "user", content = "你好")),
+            preset = customPreset.copy(preserveSystemPrompt = false),
+            cacheKey = "sys-off",
+            systemPrompt = "你扮演银发骑士艾琳"
+        )
+        val descOff = stripped.getJSONArray("tools").getJSONObject(0)
+            .getJSONObject("function").getString("description")
+        assertTrue(!descOff.contains("银发骑士艾琳"))
+    }
+
+    @Test
+    fun tunnelUsesModelAwareTemperatureAndReasoningFields() {
+        val claudeBody = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "claude-sonnet-4-5",
+            history = listOf(ChatMessage(role = "user", content = "hi")),
+            preset = PromptInjectionDefaults.builtInNyGeminiPreset,
+            cacheKey = "claude-tunnel",
+            generationOptions = ChatGenerationOptions(temperature = 1.4)
+        )
+        assertEquals(1.0, claudeBody.getDouble("temperature"), 0.001)
+        assertTrue(!claudeBody.has("show_thoughts"))
+        assertTrue(!claudeBody.has("include_reasoning"))
+
+        val geminiBody = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-2.5-pro",
+            history = listOf(ChatMessage(role = "user", content = "hi")),
+            preset = PromptInjectionDefaults.builtInNyGeminiPreset,
+            cacheKey = "gemini-tunnel",
+            generationOptions = ChatGenerationOptions(temperature = 0.85)
+        )
+        assertEquals(0.85, geminiBody.getDouble("temperature"), 0.001)
+        assertTrue(geminiBody.getBoolean("show_thoughts"))
+        assertTrue(geminiBody.getBoolean("include_reasoning"))
+    }
+
+    @Test
+    fun decoderHandlesQuoteFollowedByWhitespaceChunkWithoutTruncating() {
+        val decoder = NyDisplayStreamDecoder()
+        val a = decoder.feed("""{"display_stream":"say "hello"""")
+        val b = decoder.feed("   ")
+        val c = decoder.feed("""world"}""")
+        val d = decoder.finish()
+        assertEquals("""say "hello"   world""", a + b + c + d)
+    }
+
+    @Test
+    fun decoderClearsOrphanHighSurrogateBeforeSubsequentUnicode() {
+        val decoder = NyDisplayStreamDecoder()
+        val out = decoder.feed("""{"display_stream":"\uD83DA\uD83D\uDE00"}""") + decoder.finish()
+        assertEquals("A😀", out)
+    }
+
+    @Test
+    fun pipelinePreviewReportsTransportAndDepthOrdering() {
+        val preset = PromptInjectionDefaults.builtInNyGeminiPreset.copy(
+            entries = PromptInjectionDefaults.builtInNyGeminiPreset.entries + PromptInjectionEntry(
+                id = "d2",
+                name = "深度穿插",
+                role = "system",
+                position = "in_chat",
+                depth = 2,
+                content = "保持第一人称"
+            )
+        )
+        val chatPreview = PromptInjectionRuntime.buildPipelinePreview(
+            preset = preset,
+            customSystemPrompt = "世界观设定：赛博雨夜",
+            protocol = "chat",
+            hasAttachments = false
+        )
+        assertTrue(chatPreview.transportLabel.contains("Tool 序列化隧道"))
+        assertTrue(chatPreview.steps.any { it.positionLabel == "设定" })
+        assertTrue(chatPreview.steps.any { it.positionLabel == "穿插 D2" })
+
+        val multimodalPreview = PromptInjectionRuntime.buildPipelinePreview(
+            preset = preset,
+            protocol = "chat",
+            hasAttachments = true
+        )
+        assertTrue(multimodalPreview.transportLabel.contains("多模态"))
+
+        val anthropicPreview = PromptInjectionRuntime.buildPipelinePreview(
+            preset = preset,
+            protocol = "anthropic"
+        )
+        assertTrue(anthropicPreview.transportLabel.contains("Anthropic"))
+    }
 }

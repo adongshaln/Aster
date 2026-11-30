@@ -972,16 +972,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun updatePromptInjectionEntry(entryId: String, name: String, role: String, position: String, content: String) {
+    fun updatePromptInjectionEntry(
+        entryId: String,
+        name: String,
+        role: String,
+        position: String,
+        content: String,
+        depth: Int = 0
+    ) {
         promptInjectionPresetMutationVersion++
-        promptInjectionPreset = promptInjectionStore.updateEntryContent(entryId, name, role, position, content)
+        promptInjectionPreset = promptInjectionStore.updateEntryContent(entryId, name, role, position, content, depth)
         notice = "已保存注入条目"
     }
 
-    fun addPromptInjectionEntry(name: String, role: String, position: String, content: String) {
+    fun addPromptInjectionEntry(
+        name: String,
+        role: String,
+        position: String,
+        content: String,
+        depth: Int = 0
+    ) {
         promptInjectionPresetMutationVersion++
-        promptInjectionPreset = promptInjectionStore.addEntry(name, role, position, content)
+        promptInjectionPreset = promptInjectionStore.addEntry(name, role, position, content, depth)
         notice = "已添加注入条目"
+    }
+
+    fun movePromptInjectionEntry(entryId: String, delta: Int) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.moveEntry(entryId, delta)
     }
 
     fun deletePromptInjectionEntry(entryId: String) {
@@ -990,9 +1008,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         notice = "已删除注入条目"
     }
 
-    fun setPromptInjectionOptions(pureMode: Boolean, zeroWidthObfuscation: Boolean) {
+    fun setPromptInjectionOptions(
+        pureMode: Boolean,
+        zeroWidthObfuscation: Boolean,
+        preserveSystemPrompt: Boolean = promptInjectionPreset.preserveSystemPrompt,
+        recentHistoryWindow: Int = promptInjectionPreset.recentHistoryWindow
+    ) {
         promptInjectionPresetMutationVersion++
-        promptInjectionPreset = promptInjectionStore.setOptions(pureMode, zeroWidthObfuscation)
+        promptInjectionPreset = promptInjectionStore.setOptions(
+            pureMode = pureMode,
+            zeroWidthObfuscation = zeroWidthObfuscation,
+            preserveSystemPrompt = preserveSystemPrompt,
+            recentHistoryWindow = recentHistoryWindow
+        )
+    }
+
+    fun applyPromptInjectionProfile(profile: InjectionModeProfile) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.applyModeProfile(profile)
+        notice = "已切换为「${profile.title}」策略"
+    }
+
+    fun exportPromptInjectionJson(): String = promptInjectionStore.exportPresetJson()
+
+    fun importPromptInjectionJson(rawJson: String): Boolean {
+        val result = promptInjectionStore.importPresetJson(rawJson)
+        return result.fold(
+            onSuccess = { imported ->
+                promptInjectionPresetMutationVersion++
+                promptInjectionPreset = imported
+                notice = "已导入预设「${imported.name}」（共 ${imported.entries.size} 项）"
+                true
+            },
+            onFailure = { error ->
+                notice = "导入失败：${error.message ?: "JSON 格式无效"}"
+                false
+            }
+        )
     }
 
     fun resetPromptInjectionPreset() {

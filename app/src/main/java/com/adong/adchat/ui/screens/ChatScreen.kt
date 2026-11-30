@@ -125,6 +125,7 @@ import com.adong.adchat.data.chatImageHeaders
 import com.adong.adchat.data.downloadChatImage
 import com.adong.adchat.data.fetchPixivPreviewUrl
 import com.adong.adchat.data.ReasoningPolicy
+import com.adong.adchat.data.usesAnthropicMessages
 import com.adong.adchat.data.usesResponses
 import com.adong.adchat.data.ChatFileAttachment
 import com.adong.adchat.data.ChatMessage
@@ -776,7 +777,13 @@ private fun ChatBottomOverlay(
                 loading = vm.isChatLoading,
                 attachmentLoading = vm.isChatAttachmentLoading,
                 reasoningEffort = vm.chatProfile.reasoningEffort,
-                apiMode = if (vm.chatProfile.usesResponses()) "responses" else "chat",
+                apiMode = when {
+                    vm.chatProfile.usesAnthropicMessages() -> "anthropic"
+                    vm.chatProfile.usesResponses() -> "responses"
+                    else -> "chat"
+                },
+                customSystemPrompt = vm.appConfig.systemPrompt,
+                historyHasAttachments = vm.messages.any { it.attachments.isNotEmpty() },
                 webSearchEnabled = vm.chatProfile.webSearchEnabled,
                 fileCreationEnabled = vm.chatProfile.fileCreationEnabled,
                 promptInjectionEnabled = vm.promptInjectionEnabled,
@@ -794,8 +801,12 @@ private fun ChatBottomOverlay(
                 onToggleInjectionEntry = vm::togglePromptInjectionEntry,
                 onUpdateInjectionEntry = vm::updatePromptInjectionEntry,
                 onAddInjectionEntry = vm::addPromptInjectionEntry,
+                onMoveInjectionEntry = vm::movePromptInjectionEntry,
                 onDeleteInjectionEntry = vm::deletePromptInjectionEntry,
                 onInjectionOptionsChange = vm::setPromptInjectionOptions,
+                onApplyInjectionProfile = vm::applyPromptInjectionProfile,
+                onExportInjectionJson = vm::exportPromptInjectionJson,
+                onImportInjectionJson = vm::importPromptInjectionJson,
                 onResetInjectionPreset = vm::resetPromptInjectionPreset,
                 contextUsage = contextUsage,
                 onSelectContextWindow = { window ->
@@ -3399,6 +3410,8 @@ private fun ChatComposer(
     attachmentLoading: Boolean,
     reasoningEffort: String,
     apiMode: String,
+    customSystemPrompt: String = "",
+    historyHasAttachments: Boolean = false,
     webSearchEnabled: Boolean,
     fileCreationEnabled: Boolean,
     promptInjectionEnabled: Boolean,
@@ -3414,10 +3427,14 @@ private fun ChatComposer(
     onFileCreationToggle: (Boolean) -> Unit,
     onPromptInjectionToggle: (Boolean) -> Unit,
     onToggleInjectionEntry: (String) -> Unit,
-    onUpdateInjectionEntry: (id: String, name: String, role: String, position: String, content: String) -> Unit,
-    onAddInjectionEntry: (name: String, role: String, position: String, content: String) -> Unit,
+    onUpdateInjectionEntry: (id: String, name: String, role: String, position: String, content: String, depth: Int) -> Unit,
+    onAddInjectionEntry: (name: String, role: String, position: String, content: String, depth: Int) -> Unit,
+    onMoveInjectionEntry: (id: String, delta: Int) -> Unit,
     onDeleteInjectionEntry: (String) -> Unit,
-    onInjectionOptionsChange: (pureMode: Boolean, zeroWidth: Boolean) -> Unit,
+    onInjectionOptionsChange: (pureMode: Boolean, zeroWidth: Boolean, preserveSystemPrompt: Boolean, recentHistoryWindow: Int) -> Unit,
+    onApplyInjectionProfile: (com.adong.adchat.data.InjectionModeProfile) -> Unit,
+    onExportInjectionJson: () -> String,
+    onImportInjectionJson: (String) -> Boolean,
     onResetInjectionPreset: () -> Unit,
     onValueChange: (String) -> Unit,
     onPickImages: () -> Unit,
@@ -3524,12 +3541,19 @@ private fun ChatComposer(
         com.adong.adchat.ui.components.PromptInjectionSheet(
             enabled = promptInjectionEnabled,
             preset = promptInjectionPreset,
+            apiMode = apiMode,
+            customSystemPrompt = customSystemPrompt,
+            hasAttachments = historyHasAttachments || attachments.isNotEmpty(),
             onEnabledChange = onPromptInjectionToggle,
             onToggleEntry = onToggleInjectionEntry,
             onUpdateEntry = onUpdateInjectionEntry,
             onAddEntry = onAddInjectionEntry,
+            onMoveEntry = onMoveInjectionEntry,
             onDeleteEntry = onDeleteInjectionEntry,
             onOptionsChange = onInjectionOptionsChange,
+            onApplyProfile = onApplyInjectionProfile,
+            onExportJson = onExportInjectionJson,
+            onImportJson = onImportInjectionJson,
             onResetPreset = onResetInjectionPreset,
             onDismiss = { showInjectionSheet = false }
         )

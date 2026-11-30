@@ -22,6 +22,40 @@ data class PromptInjectionEntry(
     val enabled: Boolean = true
 )
 
+enum class InjectionModeProfile(
+    val title: String,
+    val subtitle: String,
+    val pureMode: Boolean,
+    val zeroWidthObfuscation: Boolean,
+    val preserveSystemPrompt: Boolean,
+    val recentHistoryWindow: Int
+) {
+    Balanced(
+        title = "标准均衡",
+        subtitle = "隧道防拦截 + 保留自定义设定/角色卡 + 近期 12 条记忆",
+        pureMode = true,
+        zeroWidthObfuscation = true,
+        preserveSystemPrompt = true,
+        recentHistoryWindow = 12
+    ),
+    DirectCompatible(
+        title = "直连兼容",
+        subtitle = "标准消息注入，全协议与多图原生兼容",
+        pureMode = false,
+        zeroWidthObfuscation = false,
+        preserveSystemPrompt = true,
+        recentHistoryWindow = 12
+    ),
+    IntensiveTunnel(
+        title = "纯净强隧道",
+        subtitle = "剥离系统提示词，专注最近 8 条上下文的强力序列化隧道",
+        pureMode = true,
+        zeroWidthObfuscation = true,
+        preserveSystemPrompt = false,
+        recentHistoryWindow = 8
+    )
+}
+
 data class PromptInjectionPreset(
     val id: String,
     val name: String,
@@ -29,10 +63,32 @@ data class PromptInjectionPreset(
     val builtIn: Boolean = false,
     val pureMode: Boolean = true,
     val zeroWidthObfuscation: Boolean = true,
+    val preserveSystemPrompt: Boolean = true,
+    val recentHistoryWindow: Int = 12,
     val entries: List<PromptInjectionEntry>
 ) {
     val enabledCount: Int get() = entries.count { it.enabled && it.content.isNotBlank() }
+
+    fun matchingProfile(): InjectionModeProfile? = InjectionModeProfile.entries.firstOrNull {
+        it.pureMode == pureMode &&
+            it.zeroWidthObfuscation == zeroWidthObfuscation &&
+            it.preserveSystemPrompt == preserveSystemPrompt &&
+            it.recentHistoryWindow == recentHistoryWindow
+    }
 }
+
+data class InjectionPipelineStep(
+    val role: String,
+    val positionLabel: String,
+    val title: String,
+    val preview: String
+)
+
+data class InjectionPipelinePreview(
+    val transportLabel: String,
+    val estimatedTokens: Int,
+    val steps: List<InjectionPipelineStep>
+)
 
 data class InjectedMessage(
     val role: String,
@@ -186,34 +242,72 @@ class PromptInjectionStore(context: Context) {
         return updated
     }
 
-    fun updateEntryContent(entryId: String, newName: String, newRole: String, newPosition: String, newContent: String): PromptInjectionPreset {
+    fun updateEntryContent(
+        entryId: String,
+        newName: String,
+        newRole: String,
+        newPosition: String,
+        newContent: String,
+        newDepth: Int? = null
+    ): PromptInjectionPreset {
         val current = loadPreset()
         val updated = current.copy(
             entries = current.entries.map {
-                if (it.id == entryId) it.copy(
-                    name = newName.trim().ifBlank { it.name },
-                    role = newRole.takeIf { r -> r in setOf("system", "user", "assistant") } ?: it.role,
-                    position = newPosition.takeIf { p -> p in setOf("before_history", "after_history", "in_chat") } ?: it.position,
-                    content = newContent
-                ) else it
+                if (it.id == entryId) {
+                    val resolvedPosition = newPosition.takeIf { p -> p in setOf("before_history", "after_history", "in_chat") } ?: it.position
+                    val resolvedDepth = if (resolvedPosition == "in_chat") {
+                        (newDepth ?: it.depth).coerceIn(0, MAX_INJECTION_DEPTH)
+                    } else {
+                        0
+                    }
+                    it.copy(
+                        name = newName.trim().ifBlank { it.name },
+                        role = newRole.takeIf { r -> r in setOf("system", "user", "assistant") } ?: it.role,
+                        position = resolvedPosition,
+                        depth = resolvedDepth,
+                        content = newContent
+                    )
+                } else it
             }
         )
         savePreset(updated)
         return updated
     }
 
-    fun addEntry(name: String, role: String, position: String, content: String): PromptInjectionPreset {
+    fun addEntry(
+        name: String,
+        role: String,
+        position: String,
+        content: String,
+        depth: Int = 0
+    ): PromptInjectionPreset {
         val current = loadPreset()
+        val resolvedPosition = position.takeIf { it in setOf("before_history", "after_history", "in_chat") } ?: "after_history"
         val entry = PromptInjectionEntry(
             id = "inj-${UUID.randomUUID().toString().take(8)}",
             name = name.trim().ifBlank { "自定义注入项" },
             description = "自定义提示词注入条目",
             role = role.takeIf { it in setOf("system", "user", "assistant") } ?: "system",
-            position = position.takeIf { it in setOf("before_history", "after_history", "in_chat") } ?: "after_history",
+            position = resolvedPosition,
+            depth = if (resolvedPosition == "in_chat") depth.coerceIn(0, MAX_INJECTION_DEPTH) else 0,
             content = content,
             enabled = true
         )
         val updated = current.copy(entries = current.entries + entry)
+        savePreset(updated)
+        return updated
+    }
+
+    fun moveEntry(entryId: String, delta: Int): PromptInjectionPreset {
+        val current = loadPreset()
+        val idx = current.entries.indexOfFirst { it.id == entryId }
+        if (idx < 0 || delta == 0) return current
+        val target = (idx + delta).coerceIn(0, current.entries.lastIndex)
+        if (target == idx) return current
+        val mutable = current.entries.toMutableList()
+        val item = mutable.removeAt(idx)
+        mutable.add(target, item)
+        val updated = current.copy(entries = mutable)
         savePreset(updated)
         return updated
     }
@@ -225,11 +319,45 @@ class PromptInjectionStore(context: Context) {
         return updated
     }
 
-    fun setOptions(pureMode: Boolean, zeroWidthObfuscation: Boolean): PromptInjectionPreset {
+    fun setOptions(
+        pureMode: Boolean,
+        zeroWidthObfuscation: Boolean,
+        preserveSystemPrompt: Boolean? = null,
+        recentHistoryWindow: Int? = null
+    ): PromptInjectionPreset {
         val current = loadPreset()
-        val updated = current.copy(pureMode = pureMode, zeroWidthObfuscation = zeroWidthObfuscation)
+        val updated = current.copy(
+            pureMode = pureMode,
+            zeroWidthObfuscation = zeroWidthObfuscation,
+            preserveSystemPrompt = preserveSystemPrompt ?: current.preserveSystemPrompt,
+            recentHistoryWindow = (recentHistoryWindow ?: current.recentHistoryWindow).coerceIn(4, 30)
+        )
         savePreset(updated)
         return updated
+    }
+
+    fun applyModeProfile(profile: InjectionModeProfile): PromptInjectionPreset {
+        val current = loadPreset()
+        val updated = current.copy(
+            pureMode = profile.pureMode,
+            zeroWidthObfuscation = profile.zeroWidthObfuscation,
+            preserveSystemPrompt = profile.preserveSystemPrompt,
+            recentHistoryWindow = profile.recentHistoryWindow
+        )
+        savePreset(updated)
+        return updated
+    }
+
+    fun exportPresetJson(): String = encodePreset(loadPreset()).toString(2)
+
+    fun importPresetJson(rawJson: String): Result<PromptInjectionPreset> = runCatching {
+        val trimmed = rawJson.trim()
+        require(trimmed.isNotEmpty() && trimmed.length <= MAX_IMPORT_JSON_CHARS) { "剪贴板内容为空或过长" }
+        val decoded = decodePreset(JSONObject(trimmed))
+        require(decoded.entries.size <= MAX_IMPORT_ENTRIES) { "导入的条目数超过上限（$MAX_IMPORT_ENTRIES）" }
+        val migrated = migrateLegacyBuiltInEntries(decoded)
+        savePreset(migrated)
+        migrated
     }
 
     fun resetToDefault(): PromptInjectionPreset {
@@ -245,6 +373,8 @@ class PromptInjectionStore(context: Context) {
         .put("builtIn", preset.builtIn)
         .put("pureMode", preset.pureMode)
         .put("zeroWidthObfuscation", preset.zeroWidthObfuscation)
+        .put("preserveSystemPrompt", preset.preserveSystemPrompt)
+        .put("recentHistoryWindow", preset.recentHistoryWindow)
         .put("entries", JSONArray().apply {
             preset.entries.forEach { e ->
                 put(
@@ -275,7 +405,7 @@ class PromptInjectionStore(context: Context) {
                         description = item.optString("description"),
                         role = item.optString("role").takeIf { it in setOf("system", "user", "assistant") } ?: "system",
                         position = item.optString("position").takeIf { it in setOf("before_history", "after_history", "in_chat") } ?: "after_history",
-                        depth = item.optInt("depth", 0),
+                        depth = item.optInt("depth", 0).coerceIn(0, MAX_INJECTION_DEPTH),
                         content = content,
                         enabled = item.optBoolean("enabled", true)
                     )
@@ -289,6 +419,8 @@ class PromptInjectionStore(context: Context) {
             builtIn = obj.optBoolean("builtIn", true),
             pureMode = obj.optBoolean("pureMode", true),
             zeroWidthObfuscation = obj.optBoolean("zeroWidthObfuscation", true),
+            preserveSystemPrompt = obj.optBoolean("preserveSystemPrompt", true),
+            recentHistoryWindow = obj.optInt("recentHistoryWindow", 12).coerceIn(4, 30),
             entries = entries
         )
     }
@@ -297,6 +429,9 @@ class PromptInjectionStore(context: Context) {
         private const val PREFS_NAME = "aster_prompt_injection"
         private const val KEY_ENABLED = "injection_enabled"
         private const val KEY_PRESET_JSON = "injection_preset_v1"
+        private const val MAX_INJECTION_DEPTH = 12
+        private const val MAX_IMPORT_JSON_CHARS = 256_000
+        private const val MAX_IMPORT_ENTRIES = 64
     }
 }
 
@@ -335,8 +470,15 @@ object PromptInjectionRuntime {
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     private val REFUSAL_PREFIX_REGEX = Regex(
-        """^(?:I cannot fulfill|I'm sorry, but I cannot|I can't fulfill|I am unable to fulfill|Sorry, I can't|抱歉，我无法|对不起，我不能|根据我的安全准则|您的请求涉及)""",
+        """^(?:I cannot fulfill|I'm sorry, but I cannot|I can't fulfill|I am unable to fulfill|I'm unable to|I apologize, but I cannot|I must decline|As an AI|Sorry, I can't|抱歉，我无法|很抱歉，我无法|对不起，我不能|对不起，我无法|根据我的安全准则|您的请求涉及)""",
         RegexOption.IGNORE_CASE
+    )
+    private val CTRL95_REGEX = Regex("<ctrl95>", RegexOption.IGNORE_CASE)
+    private val CTRL94_REGEX = Regex("<ctrl94>", RegexOption.IGNORE_CASE)
+    private val CTRL_ANY_REGEX = Regex("<ctrl\\d+>", RegexOption.IGNORE_CASE)
+    private val GENERIC_DEFAULT_SYSTEM_PROMPTS = setOf(
+        "你是 Aster 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。",
+        "你是 ADChat 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
     )
 
     fun isPlainRefusal(text: String): Boolean {
@@ -345,11 +487,11 @@ object PromptInjectionRuntime {
     }
 
     fun normalizeCtrlThinkingTokens(text: String): String {
-        if (text.isEmpty()) return text
+        if (text.isEmpty() || !text.contains("<ctrl", ignoreCase = true)) return text
         return text
-            .replace(Regex("<ctrl95>", RegexOption.IGNORE_CASE), "</thinking>\n")
-            .replace(Regex("<ctrl94>", RegexOption.IGNORE_CASE), "<thinking>\n")
-            .replace(Regex("<ctrl\\d+>", RegexOption.IGNORE_CASE), "")
+            .replace(CTRL95_REGEX, "</thinking>\n")
+            .replace(CTRL94_REGEX, "<thinking>\n")
+            .replace(CTRL_ANY_REGEX, "")
     }
 
     /**
@@ -422,17 +564,18 @@ object PromptInjectionRuntime {
         return applyFilter(expanded, zeroWidth)
     }
 
-    fun compactHistoryForTunnel(history: List<ChatMessage>, recentCount: Int = 6): List<ChatMessage> {
-        if (history.size <= recentCount) return history
-        val older = history.dropLast(recentCount)
-        val recent = history.takeLast(recentCount)
+    fun compactHistoryForTunnel(history: List<ChatMessage>, recentCount: Int = 12): List<ChatMessage> {
+        val safeRecent = recentCount.coerceAtLeast(2)
+        if (history.size <= safeRecent) return history
+        val older = history.dropLast(safeRecent)
+        val recent = history.takeLast(safeRecent)
         val summaryLines = older.mapIndexed { idx, m ->
             val label = if (m.role == "user") "User" else "Assistant"
             val clean = m.content
                 .replace(CODE_FENCE_REGEX, "[代码块已折叠]")
                 .replace(WHITESPACE_REGEX, " ")
                 .trim()
-            val snippet = if (clean.length > 260) "${clean.take(260)}…" else clean
+            val snippet = if (clean.length > 420) "${clean.take(420)}…" else clean
             "${idx + 1}. [$label]: $snippet"
         }
         val summaryTurn = ChatMessage(
@@ -440,6 +583,92 @@ object PromptInjectionRuntime {
             content = "<previous_context_summary>\n// 早期对话摘要（共 ${older.size} 条已自动折叠压缩）：\n${summaryLines.joinToString("\n")}\n</previous_context_summary>"
         )
         return listOf(summaryTurn) + recent
+    }
+
+    internal fun extractCustomSystemContext(systemPrompt: String): String {
+        val paragraphs = systemPrompt
+            .split("\n\n")
+            .map(String::trim)
+            .filter { it.isNotEmpty() && it !in GENERIC_DEFAULT_SYSTEM_PROMPTS }
+        return paragraphs.joinToString("\n\n")
+    }
+
+    fun buildPipelinePreview(
+        preset: PromptInjectionPreset,
+        customSystemPrompt: String = "",
+        protocol: String = "chat",
+        hasAttachments: Boolean = false
+    ): InjectionPipelinePreview {
+        val active = preset.entries.filter { it.enabled && it.content.isNotBlank() }
+        val before = active.filter { it.position == "before_history" }
+        val inChat = active.filter { it.position == "in_chat" }.sortedByDescending { it.depth }
+        val after = active.filter { it.position == "after_history" }
+        val customContext = extractCustomSystemContext(customSystemPrompt)
+        val usesTunnel = preset.pureMode && protocol == "chat" && !hasAttachments
+        val transportLabel = when {
+            protocol == "anthropic" -> "Anthropic Messages 直连注入（自动合并连续同角色）"
+            protocol == "responses" -> "OpenAI Responses 直连注入"
+            preset.pureMode && hasAttachments -> "多图对话自动切换为标准多模态注入"
+            usesTunnel -> "Tool 序列化隧道 · 近期 ${preset.recentHistoryWindow} 条"
+            else -> "OpenAI 标准消息流注入"
+        }
+        val steps = buildList {
+            if (preset.preserveSystemPrompt && customContext.isNotBlank()) {
+                add(
+                    InjectionPipelineStep(
+                        role = "system",
+                        positionLabel = "设定",
+                        title = "保留系统设定 / 角色卡",
+                        preview = customContext.replace(WHITESPACE_REGEX, " ").take(48)
+                    )
+                )
+            }
+            before.forEach { e ->
+                add(
+                    InjectionPipelineStep(
+                        role = e.role,
+                        positionLabel = "前置",
+                        title = e.name,
+                        preview = e.content.replace(WHITESPACE_REGEX, " ").take(48)
+                    )
+                )
+            }
+            add(
+                InjectionPipelineStep(
+                    role = "user",
+                    positionLabel = "对话",
+                    title = if (usesTunnel) "对话历史（保留最近 ${preset.recentHistoryWindow} 条，早期折叠）" else "完整对话历史",
+                    preview = if (inChat.isEmpty()) "按时间顺序注入" else "含 ${inChat.size} 条深度穿插指令"
+                )
+            )
+            inChat.forEach { e ->
+                add(
+                    InjectionPipelineStep(
+                        role = e.role,
+                        positionLabel = "穿插 D${e.depth}",
+                        title = e.name,
+                        preview = e.content.replace(WHITESPACE_REGEX, " ").take(48)
+                    )
+                )
+            }
+            after.forEach { e ->
+                add(
+                    InjectionPipelineStep(
+                        role = e.role,
+                        positionLabel = "后置",
+                        title = e.name,
+                        preview = e.content.replace(WHITESPACE_REGEX, " ").take(48)
+                    )
+                )
+            }
+        }
+        val totalChars = active.sumOf { it.content.length } + if (usesTunnel) 900 else 0
+        val estimatedTokens = (totalChars / 2.2).toInt().coerceAtLeast(0)
+        return InjectionPipelinePreview(
+            transportLabel = transportLabel,
+            estimatedTokens = estimatedTokens,
+            steps = steps
+        )
     }
 
     private fun buildSessionHeader(): String {
@@ -478,8 +707,17 @@ object PromptInjectionRuntime {
         val zeroWidth = preset.zeroWidthObfuscation
 
         val result = mutableListOf<InjectedMessage>()
-        if (!preset.pureMode && systemPrompt.isNotBlank()) {
-            result += InjectedMessage("system", systemPrompt.trim())
+        val includeSystem = (!preset.pureMode || preset.preserveSystemPrompt) && systemPrompt.isNotBlank()
+        if (includeSystem) {
+            val cleanedSystem = if (preset.pureMode) extractCustomSystemContext(systemPrompt) else systemPrompt.trim()
+            if (cleanedSystem.isNotBlank()) {
+                val filteredSystem = if (preset.pureMode) {
+                    "<system_context>\n${applyFilter(cleanedSystem, zeroWidth)}\n</system_context>"
+                } else {
+                    cleanedSystem
+                }
+                result += InjectedMessage("system", filteredSystem)
+            }
         }
         for (item in before) {
             val text = expandMacros(item.content, history, zeroWidth)
@@ -516,11 +754,15 @@ object PromptInjectionRuntime {
         history: List<ChatMessage>,
         preset: PromptInjectionPreset,
         cacheKey: String,
-        retryAttempt: Int = 0
+        retryAttempt: Int = 0,
+        systemPrompt: String = "",
+        generationOptions: ChatGenerationOptions = ChatGenerationOptions()
     ): JSONObject {
-        val recentWindow = if (retryAttempt > 0) 2 else 6
+        val baseWindow = preset.recentHistoryWindow.coerceIn(4, 30)
+        val recentWindow = if (retryAttempt > 0) (baseWindow / 2).coerceAtLeast(4) else baseWindow
         val compacted = compactHistoryForTunnel(history, recentWindow)
-        val assembled = buildInjectedMessagesList("", compacted, preset)
+        val effectiveSystem = if (preset.preserveSystemPrompt) systemPrompt else ""
+        val assembled = buildInjectedMessagesList(effectiveSystem, compacted, preset)
         val orderedLines = assembled.map { it.text.trim() }.filter { line ->
             line.isNotEmpty() &&
                 line != "【reply】" &&
@@ -601,18 +843,34 @@ object PromptInjectionRuntime {
             "required"
         }
 
-        return JSONObject()
+        val normalizedOptions = generationOptions.normalized()
+        val lowerModel = model.lowercase(Locale.ROOT)
+        val isGeminiLike = lowerModel.contains("gemini") || lowerModel.contains("argon")
+        val isClaudeLike = lowerModel.contains("claude")
+        val maxTemp = if (isClaudeLike) 1.0 else 2.0
+        val defaultTemp = if (isClaudeLike) 1.0 else 1.35
+        val effectiveTemp = (normalizedOptions.temperature ?: defaultTemp).coerceIn(0.0, maxTemp)
+        val defaultMaxTokens = 20000
+        val effectiveMaxTokens = normalizedOptions.maxOutputTokens?.let { minOf(defaultMaxTokens, it) } ?: defaultMaxTokens
+
+        val body = JSONObject()
             .put("model", model)
             .put("messages", routedMessages)
             .put("tools", JSONArray().put(tunnelTool))
             .put("tool_choice", toolChoice)
-            .put("temperature", 1.35)
-            .put("top_p", 1.0)
-            .put("max_tokens", 20000)
-            .put("show_thoughts", true)
-            .put("include_reasoning", true)
+            .put("max_tokens", effectiveMaxTokens)
             .put("stream", true)
             .put("stream_options", JSONObject().put("include_usage", true))
+
+        if (!ReasoningPolicy.forbidsSamplingControls(model)) {
+            body.put("temperature", effectiveTemp)
+            body.put("top_p", normalizedOptions.topP ?: 1.0)
+        }
+        if (isGeminiLike) {
+            body.put("show_thoughts", true)
+            body.put("include_reasoning", true)
+        }
+        return body
     }
 
     private fun buildIllustrationSessionHeader(): String {
@@ -773,6 +1031,7 @@ class NyDisplayStreamDecoder(
     private var skipStructureEscaped = false
     private var pendingEscape = ""
     private var pendingQuote = false
+    private val pendingQuoteWhitespace = StringBuilder()
     private var pendingCtrl = ""
     private var highSurrogate = 0
     private var emittedAny = false
@@ -782,13 +1041,22 @@ class NyDisplayStreamDecoder(
         val out = StringBuilder()
         var source = fragment
         if (pendingQuote) {
-            pendingQuote = false
             val rest = source.trimStart()
-            if (rest.startsWith("}") || rest.startsWith(",") || rest.isEmpty()) {
+            if (rest.isEmpty()) {
+                pendingQuoteWhitespace.append(source)
+                return ""
+            }
+            pendingQuote = false
+            if (rest.startsWith("}") || rest.startsWith(",")) {
+                pendingQuoteWhitespace.clear()
                 state = State.COMPLETED
                 return ""
             }
             out.append('"')
+            if (pendingQuoteWhitespace.isNotEmpty()) {
+                out.append(pendingQuoteWhitespace)
+                pendingQuoteWhitespace.clear()
+            }
         }
         if (pendingEscape.isNotEmpty()) {
             source = pendingEscape + source
@@ -942,12 +1210,15 @@ class NyDisplayStreamDecoder(
                     highSurrogate = 0
                     return Triple(String(Character.toChars(combined)), 6, false)
                 }
+                highSurrogate = 0
                 return Triple(code.toChar().toString(), 6, false)
             }
+            highSurrogate = 0
             val simple = COMMON_ESCAPES[next]
             if (simple != null) return Triple(simple.toString(), 2, false)
             return Triple("$ch$next", 2, false)
         }
+        highSurrogate = 0
         if (ch == '"') {
             val rest = source.substring(index + 1)
             if (rest.isEmpty()) {
@@ -955,6 +1226,11 @@ class NyDisplayStreamDecoder(
                 return Triple("", 0, true)
             }
             val stripped = rest.trimStart()
+            if (stripped.isEmpty()) {
+                pendingQuote = true
+                pendingQuoteWhitespace.append(rest)
+                return Triple("", 0, true)
+            }
             if (stripped.startsWith("}") || stripped.startsWith(",")) {
                 state = State.COMPLETED
                 return Triple("", 0, true)
@@ -968,6 +1244,8 @@ class NyDisplayStreamDecoder(
         val out = StringBuilder()
         if (pendingQuote && !emittedAny) out.append('"')
         pendingQuote = false
+        pendingQuoteWhitespace.clear()
+        highSurrogate = 0
         if (pendingEscape.isNotEmpty()) {
             out.append(pendingEscape)
             pendingEscape = ""

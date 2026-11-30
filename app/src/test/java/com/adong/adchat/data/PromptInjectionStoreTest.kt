@@ -93,4 +93,41 @@ class PromptInjectionStoreTest {
         assertFalse(orderEntry.content.contains("完整方案与 Tag"))
         assertEquals("Keep my custom rule.", customEntry.content)
     }
+
+    @Test fun reorderDepthModeProfileAndJsonExportImportWorkCleanly() {
+        val store = PromptInjectionStore(context)
+        val initial = store.resetToDefault()
+        val firstId = initial.entries[0].id
+        val secondId = initial.entries[1].id
+
+        val moved = store.moveEntry(firstId, +1)
+        assertEquals(secondId, moved.entries[0].id)
+        assertEquals(firstId, moved.entries[1].id)
+
+        val withInChat = store.addEntry("穿插提醒", "system", "in_chat", "紧扣主线", depth = 4)
+        val added = withInChat.entries.last()
+        assertEquals("in_chat", added.position)
+        assertEquals(4, added.depth)
+
+        val updated = store.updateEntryContent(added.id, "穿插提醒2", "user", "in_chat", "更新内容", newDepth = 99)
+        val edited = updated.entries.first { it.id == added.id }
+        assertEquals(12, edited.depth) // clamped safely to MAX_INJECTION_DEPTH
+        assertEquals("user", edited.role)
+
+        val profiled = store.applyModeProfile(InjectionModeProfile.DirectCompatible)
+        assertEquals(InjectionModeProfile.DirectCompatible, profiled.matchingProfile())
+        assertFalse(profiled.pureMode)
+        assertFalse(profiled.zeroWidthObfuscation)
+        assertTrue(profiled.preserveSystemPrompt)
+
+        val exported = store.exportPresetJson()
+        store.resetToDefault()
+        val imported = store.importPresetJson(exported).getOrThrow()
+        assertEquals(profiled.entries.size, imported.entries.size)
+        assertEquals(InjectionModeProfile.DirectCompatible, imported.matchingProfile())
+        assertEquals(12, imported.entries.first { it.id == added.id }.depth)
+
+        assertTrue(store.importPresetJson("{broken").isFailure)
+        assertTrue(store.importPresetJson("").isFailure)
+    }
 }

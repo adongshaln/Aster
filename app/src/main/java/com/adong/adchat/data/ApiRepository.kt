@@ -188,20 +188,45 @@ class ApiRepository internal constructor(
         ): ChatCompletionResult {
             val prepared = ModelContextPolicy.prepare(systemPrompt, attemptHistory, profile.contextLimits(model), trimHistory = false)
             val activeInjection = injectionPreset?.takeIf { it.enabledCount > 0 }
-            return if (activeInjection != null && activeInjection.pureMode && !profile.usesAnthropicMessages(model) && !profile.usesResponses(model)) {
-                streamChatCompletionsTunnel(
-                    profile = profile,
-                    model = model,
-                    history = prepared.history,
-                    cacheKey = cacheKey,
-                    preset = activeInjection,
-                    outputTokenLimit = listOfNotNull(
-                        profile.contextLimits(model)?.outputTokens,
-                        requestGenerationOptions.maxOutputTokens
-                    ).minOrNull(),
-                    onReasoning = onReasoning,
-                    onDelta = deltaSink
-                )
+            val hasAttachments = prepared.history.any { it.attachments.isNotEmpty() }
+            return if (activeInjection != null && activeInjection.pureMode && !hasAttachments && !profile.usesAnthropicMessages(model) && !profile.usesResponses(model)) {
+                var emittedFromTunnel = false
+                try {
+                    streamChatCompletionsTunnel(
+                        profile = profile,
+                        model = model,
+                        systemPrompt = systemPrompt,
+                        history = prepared.history,
+                        cacheKey = cacheKey,
+                        preset = activeInjection,
+                        generationOptions = requestGenerationOptions,
+                        outputTokenLimit = listOfNotNull(
+                            profile.contextLimits(model)?.outputTokens,
+                            requestGenerationOptions.maxOutputTokens
+                        ).minOrNull(),
+                        onReasoning = onReasoning,
+                        onDelta = { delta ->
+                            if (delta.isNotEmpty()) emittedFromTunnel = true
+                            deltaSink(delta)
+                        }
+                    )
+                } catch (error: Throwable) {
+                    if (emittedFromTunnel || !error.isTunnelCompatibilityError()) throw error
+                    streamChatCompletions(
+                        profile, model, systemPrompt, prepared.history, cacheKey, explicitCache = false,
+                        skillSelectors = if (skillLoadingEnabled) requestedSkillSelectors else emptyList(),
+                        requestSkillLoader = requestSkillLoader, requireSkillLoad = requireSkillLoad,
+                        searchBackend = effectiveSearchBackend,
+                        generationOptions = requestGenerationOptions,
+                        askUserEnabled = askUserEnabled,
+                        allowReasoningContinuation = allowReasoningContinuation,
+                        injectionPreset = activeInjection.copy(pureMode = false),
+                        onToolActivity = onToolActivity,
+                        onReasoning = onReasoning,
+                        onAskUser = onAskUser,
+                        onDelta = deltaSink
+                    )
+                }
             } else if (profile.usesAnthropicMessages(model)) {
                 streamAnthropicMessages(
                     profile, model, systemPrompt, prepared.history, cacheKey,
@@ -211,6 +236,7 @@ class ApiRepository internal constructor(
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
                     allowReasoningContinuation = allowReasoningContinuation,
+                    injectionPreset = activeInjection,
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -224,6 +250,7 @@ class ApiRepository internal constructor(
                     nativeSkillReference = nativeSkillReference,
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
+                    injectionPreset = activeInjection,
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -238,7 +265,7 @@ class ApiRepository internal constructor(
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
                     allowReasoningContinuation = allowReasoningContinuation,
-                    injectionPreset = activeInjection,
+                    injectionPreset = activeInjection?.let { if (hasAttachments) it.copy(pureMode = false) else it },
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -333,6 +360,7 @@ class ApiRepository internal constructor(
         generationOptions: ChatGenerationOptions,
         askUserEnabled: Boolean,
         allowReasoningContinuation: Boolean,
+        injectionPreset: PromptInjectionPreset? = null,
         onToolActivity: suspend (ChatToolActivity) -> Unit,
         onReasoning: suspend (String) -> Unit,
         onAskUser: suspend (AskUserPrompt) -> String,
@@ -340,7 +368,7 @@ class ApiRepository internal constructor(
     ): ChatCompletionResult {
         val skillLoadingEnabled = skillSelectors.isNotEmpty()
         val delegatedSearchEnabled = profile.webSearchEnabled && searchBackend != null
-        val effectiveSystemPrompt = listOf(
+        val baseSystemPrompt = listOf(
             systemPrompt,
             webSearchAgentInstruction().takeIf { delegatedSearchEnabled }.orEmpty(),
             ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
@@ -349,10 +377,35 @@ class ApiRepository internal constructor(
         val messages = JSONArray()
         val catalog = skillCatalog(requestSkillLoader.listInstalled())
         if (catalog.isNotBlank()) messages.put(JSONObject().put("role", "user").put("content", catalog))
-        history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }.forEach { message ->
-            messages.put(JSONObject()
-                .put("role", message.role)
-                .put("content", AnthropicMessages.messageContent(message)))
+        val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
+        val effectiveSystemPrompt = if (injectionPreset != null && injectionPreset.enabledCount > 0) {
+            val directPreset = injectionPreset.copy(pureMode = false)
+            val injected = PromptInjectionRuntime.buildInjectedMessagesList(
+                systemPrompt = if (directPreset.preserveSystemPrompt) baseSystemPrompt else "",
+                history = stableHistory,
+                preset = directPreset
+            )
+            val systemParts = mutableListOf<String>()
+            injected.forEach { item ->
+                if (item.role == "system") {
+                    if (item.text.isNotBlank()) systemParts += item.text
+                } else {
+                    val content: Any = if (item.source != null && item.source.attachments.isNotEmpty()) {
+                        AnthropicMessages.messageContent(item.source.copy(content = item.text))
+                    } else {
+                        item.text
+                    }
+                    appendAnthropicRoleMerged(messages, item.role, content)
+                }
+            }
+            systemParts.joinToString("\n\n")
+        } else {
+            stableHistory.forEach { message ->
+                messages.put(JSONObject()
+                    .put("role", message.role)
+                    .put("content", AnthropicMessages.messageContent(message)))
+            }
+            baseSystemPrompt
         }
         val started = System.nanoTime()
         var firstDeltaAt: Long? = null
@@ -451,9 +504,14 @@ class ApiRepository internal constructor(
                                 when (val event = AnthropicMessages.parseEvent(payload, blocks)) {
                                     is AnthropicMessages.Event.Start -> inputUsage = event.usage
                                     is AnthropicMessages.Event.Text -> {
-                                        if (event.delta.isNotEmpty()) {
+                                        val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                                            PromptInjectionRuntime.stripObfuscationZeroWidth(event.delta)
+                                        } else {
+                                            event.delta
+                                        }
+                                        if (cleanDelta.isNotEmpty()) {
                                             if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
-                                            val piece = textAfterThought(full, event.delta, afterThought)
+                                            val piece = textAfterThought(full, cleanDelta, afterThought)
                                             afterThought = false
                                             roundText.append(piece)
                                             full.append(piece)
@@ -676,7 +734,7 @@ class ApiRepository internal constructor(
         val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
         if (injectionPreset != null && injectionPreset.enabledCount > 0) {
             val injectedPairs = PromptInjectionRuntime.buildInjectedMessagesList(
-                systemPrompt = effectiveSystemPrompt,
+                systemPrompt = if (injectionPreset.preserveSystemPrompt) effectiveSystemPrompt else "",
                 history = stableHistory,
                 preset = injectionPreset
             )
@@ -1015,9 +1073,11 @@ class ApiRepository internal constructor(
     private suspend fun streamChatCompletionsTunnel(
         profile: ApiProfile,
         model: String,
+        systemPrompt: String = "",
         history: List<ChatMessage>,
         cacheKey: String,
         preset: PromptInjectionPreset,
+        generationOptions: ChatGenerationOptions = ChatGenerationOptions(),
         outputTokenLimit: Int?,
         onReasoning: suspend (String) -> Unit,
         onDelta: suspend (String) -> Unit
@@ -1060,11 +1120,8 @@ class ApiRepository internal constructor(
             inlineTagBuffer += PromptInjectionRuntime.normalizeCtrlThinkingTokens(chunk)
             while (inlineTagBuffer.isNotEmpty()) {
                 if (!inInlineThinking) {
-                    inlineTagBuffer = inlineTagBuffer.replace(
-                        Regex("^(?:\\s|<interleaving>|\\{[^{}\\n]{0,80}\\})+(?=<think(?:ing)?>)", RegexOption.IGNORE_CASE),
-                        ""
-                    )
-                    val thinkMatch = Regex("""<think(?:ing)?>""", RegexOption.IGNORE_CASE).find(inlineTagBuffer)
+                    inlineTagBuffer = inlineTagBuffer.replace(TUNNEL_LEADING_NOISE_REGEX, "")
+                    val thinkMatch = TUNNEL_THINK_OPEN_REGEX.find(inlineTagBuffer)
                     if (thinkMatch != null) {
                         if (thinkMatch.range.first > 0) {
                             rawEmitText(inlineTagBuffer.substring(0, thinkMatch.range.first))
@@ -1073,10 +1130,7 @@ class ApiRepository internal constructor(
                         inInlineThinking = true
                         continue
                     }
-                    val partialMatch = Regex(
-                        """<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?|i(?:n(?:t(?:e(?:r(?:l(?:e(?:a(?:v(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?)?)?)?$""",
-                        RegexOption.IGNORE_CASE
-                    ).find(inlineTagBuffer)
+                    val partialMatch = TUNNEL_THINK_PARTIAL_OPEN_REGEX.find(inlineTagBuffer)
                     if (partialMatch != null && partialMatch.range.first > 0) {
                         rawEmitText(inlineTagBuffer.substring(0, partialMatch.range.first))
                         inlineTagBuffer = inlineTagBuffer.substring(partialMatch.range.first)
@@ -1087,21 +1141,18 @@ class ApiRepository internal constructor(
                     rawEmitText(inlineTagBuffer)
                     inlineTagBuffer = ""
                 } else {
-                    val endMatch = Regex("""</think(?:ing)?>""", RegexOption.IGNORE_CASE).find(inlineTagBuffer)
+                    val endMatch = TUNNEL_THINK_CLOSE_REGEX.find(inlineTagBuffer)
                     if (endMatch != null) {
                         if (endMatch.range.first > 0) {
                             emitReasoning(inlineTagBuffer.substring(0, endMatch.range.first))
                         }
                         inlineTagBuffer = inlineTagBuffer
                             .substring(endMatch.range.last + 1)
-                            .replace(Regex("""^(?:\s*</interleaving>|\s*\*\*\*)+""", RegexOption.IGNORE_CASE), "")
+                            .replace(TUNNEL_TRAILING_NOISE_REGEX, "")
                         inInlineThinking = false
                         continue
                     }
-                    val partialEnd = Regex(
-                        """<(?:\s*/(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?$""",
-                        RegexOption.IGNORE_CASE
-                    ).find(inlineTagBuffer)
+                    val partialEnd = TUNNEL_THINK_PARTIAL_CLOSE_REGEX.find(inlineTagBuffer)
                     if (partialEnd != null && partialEnd.range.first > 0) {
                         emitReasoning(inlineTagBuffer.substring(0, partialEnd.range.first))
                         inlineTagBuffer = inlineTagBuffer.substring(partialEnd.range.first)
@@ -1122,12 +1173,19 @@ class ApiRepository internal constructor(
                 history = stableHistory,
                 preset = preset,
                 cacheKey = cacheKey,
-                retryAttempt = attempt
+                retryAttempt = attempt,
+                systemPrompt = systemPrompt,
+                generationOptions = generationOptions
             )
             // Explicit user limits may tighten, but never raise, the existing output ceiling.
             if (outputTokenLimit != null) {
                 body.put("max_tokens", minOf(body.getInt("max_tokens"), outputTokenLimit))
             }
+            applyGenerationOptions(body, generationOptions, responsesApi = false, model = model)
+            if (model.contains("claude", ignoreCase = true) && body.has("temperature")) {
+                body.put("temperature", body.optDouble("temperature", 1.0).coerceIn(0.0, 1.0))
+            }
+            applyReasoningPolicy(body, profile, model, responsesApi = false)
             val request = requestBuilder(profile, resolveUrl(profile.baseUrl, profile.chatPath))
                 .header("Accept", "text/event-stream")
                 .header("Cache-Control", "no-cache")
@@ -1278,6 +1336,7 @@ class ApiRepository internal constructor(
         nativeSkillReference: NativeSkillReference?,
         generationOptions: ChatGenerationOptions,
         askUserEnabled: Boolean,
+        injectionPreset: PromptInjectionPreset? = null,
         onToolActivity: suspend (ChatToolActivity) -> Unit,
         onReasoning: suspend (String) -> Unit,
         onAskUser: suspend (AskUserPrompt) -> String,
@@ -1287,10 +1346,40 @@ class ApiRepository internal constructor(
         val initialInput = JSONArray()
         val catalog = skillCatalog(requestSkillLoader.listInstalled())
         if (catalog.isNotBlank()) initialInput.put(JSONObject().put("role", "user").put("content", catalog))
-        history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }.forEach {
-            initialInput.put(JSONObject()
-                .put("role", it.role)
-                .put("content", responsesMessageContent(it)))
+        val baseSystemPrompt = listOf(
+            systemPrompt,
+            ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
+            SKILL_RUNTIME_INSTRUCTION.takeIf { skillLoadingEnabled }.orEmpty()
+        ).filter(String::isNotBlank).joinToString("\n\n")
+        val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
+        val effectiveSystemPrompt = if (injectionPreset != null && injectionPreset.enabledCount > 0) {
+            val directPreset = injectionPreset.copy(pureMode = false)
+            val injected = PromptInjectionRuntime.buildInjectedMessagesList(
+                systemPrompt = if (directPreset.preserveSystemPrompt) baseSystemPrompt else "",
+                history = stableHistory,
+                preset = directPreset
+            )
+            val systemParts = mutableListOf<String>()
+            injected.forEach { item ->
+                if (item.role == "system") {
+                    if (item.text.isNotBlank()) systemParts += item.text
+                } else {
+                    val content: Any = if (item.source != null && item.source.attachments.isNotEmpty()) {
+                        responsesMessageContent(item.source.copy(content = item.text))
+                    } else {
+                        item.text
+                    }
+                    initialInput.put(JSONObject().put("role", item.role).put("content", content))
+                }
+            }
+            systemParts.joinToString("\n\n")
+        } else {
+            stableHistory.forEach {
+                initialInput.put(JSONObject()
+                    .put("role", it.role)
+                    .put("content", responsesMessageContent(it)))
+            }
+            baseSystemPrompt
         }
         val started = System.nanoTime()
         var firstDeltaAt: Long? = null
@@ -1311,11 +1400,6 @@ class ApiRepository internal constructor(
         ).apply {
             nativeSkillReference?.let { put(nativeSkillShellTool(it)) }
         }
-        val effectiveSystemPrompt = listOf(
-            systemPrompt,
-            ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
-            SKILL_RUNTIME_INSTRUCTION.takeIf { skillLoadingEnabled }.orEmpty()
-        ).filter(String::isNotBlank).joinToString("\n\n")
 
         suspend fun recordActivity(activity: ChatToolActivity) {
             activities[activity.id] = activity
@@ -1393,7 +1477,12 @@ class ApiRepository internal constructor(
                         when (root.optString("type")) {
                             "response.created" -> responseId = root.optJSONObject("response")?.optString("id").orEmpty()
                             "response.output_text.delta" -> {
-                                val delta = root.optString("delta")
+                                val rawDelta = root.optString("delta")
+                                val delta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                                    PromptInjectionRuntime.stripObfuscationZeroWidth(rawDelta)
+                                } else {
+                                    rawDelta
+                                }
                                 if (delta.isNotEmpty()) {
                                     if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
                                     appendRound(delta)
@@ -2330,6 +2419,48 @@ $query"""
         ).any(value::contains)
     }
 
+    private fun Throwable.isTunnelCompatibilityError(): Boolean {
+        if (this !is ApiHttpException || statusCode !in listOf(400, 422)) return false
+        val value = generateSequence(this as Throwable) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
+        return listOf(
+            "tool_choice", "tools", "show_thoughts", "include_reasoning",
+            "stream_options", "temperature", "unknown field", "unrecognized",
+            "not supported", "unsupported", "invalid_request_error", "function"
+        ).any(value::contains)
+    }
+
+    /** Appends an Anthropic message while merging consecutive same-role turns so Messages API never 400s. */
+    private fun appendAnthropicRoleMerged(messages: JSONArray, role: String, content: Any) {
+        val normalizedRole = if (role == "assistant") "assistant" else "user"
+        if (messages.length() == 0) {
+            if (normalizedRole == "assistant") {
+                messages.put(JSONObject().put("role", "user").put("content", "..."))
+            }
+            messages.put(JSONObject().put("role", normalizedRole).put("content", content))
+            return
+        }
+        val last = messages.optJSONObject(messages.length() - 1)
+        if (last == null || last.optString("role") != normalizedRole) {
+            messages.put(JSONObject().put("role", normalizedRole).put("content", content))
+            return
+        }
+        val existing = last.opt("content")
+        if (existing is String && content is String) {
+            last.put("content", listOf(existing, content).filter(String::isNotBlank).joinToString("\n\n"))
+            return
+        }
+        val merged = JSONArray()
+        fun appendParts(value: Any?) {
+            when (value) {
+                is JSONArray -> for (i in 0 until value.length()) merged.put(value.get(i))
+                is String -> if (value.isNotBlank()) merged.put(JSONObject().put("type", "text").put("text", value))
+            }
+        }
+        appendParts(existing)
+        appendParts(content)
+        last.put("content", merged)
+    }
+
     private fun Throwable.isCacheCompatibilityError(): Boolean {
         if (this !is ApiHttpException || statusCode !in listOf(400, 422)) return false
         val value = generateSequence<Throwable>(this) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
@@ -2782,6 +2913,21 @@ $query"""
         const val MAX_MID_STREAM_RECOVERY_ATTEMPTS = 1
         const val MID_STREAM_RECOVERY_DELAY_MS = 900L
         const val RESUME_MIN_PROBE_CHARS = 96
+        val TUNNEL_LEADING_NOISE_REGEX = Regex(
+            "^(?:\\s|<interleaving>|\\{[^{}\\n]{0,80}\\})+(?=<think(?:ing)?>)",
+            RegexOption.IGNORE_CASE
+        )
+        val TUNNEL_THINK_OPEN_REGEX = Regex("""<think(?:ing)?>""", RegexOption.IGNORE_CASE)
+        val TUNNEL_THINK_PARTIAL_OPEN_REGEX = Regex(
+            """<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?|i(?:n(?:t(?:e(?:r(?:l(?:e(?:a(?:v(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?)?)?)?$""",
+            RegexOption.IGNORE_CASE
+        )
+        val TUNNEL_THINK_CLOSE_REGEX = Regex("""</think(?:ing)?>""", RegexOption.IGNORE_CASE)
+        val TUNNEL_TRAILING_NOISE_REGEX = Regex("""^(?:\s*</interleaving>|\s*\*\*\*)+""", RegexOption.IGNORE_CASE)
+        val TUNNEL_THINK_PARTIAL_CLOSE_REGEX = Regex(
+            """<(?:\s*/(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?$""",
+            RegexOption.IGNORE_CASE
+        )
         const val RESUME_MAX_PROBE_CHARS = 1_200
         const val RESUME_OVERLAP_WINDOW_CHARS = 2_400
         const val STREAM_RESUME_INSTRUCTION = "[ADCHAT_STREAM_RESUME]\n\u4e0a\u4e00\u6b21\u6d41\u5f0f\u4f20\u8f93\u5728\u6b64\u5904\u4e2d\u65ad\u3002\u8bf7\u53ea\u4ece\u5df2\u8f93\u51fa\u5185\u5bb9\u7684\u6700\u540e\u4e00\u4e2a\u8bed\u4e49\u4f4d\u7f6e\u7ee7\u7eed\uff0c\u4e0d\u5f97\u91cd\u590d\u4efb\u4f55\u5df2\u8f93\u51fa\u6587\u672c\uff0c\u4e0d\u8981\u89e3\u91ca\u4e2d\u65ad\u539f\u56e0\u3002"
