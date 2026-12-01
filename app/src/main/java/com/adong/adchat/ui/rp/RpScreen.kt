@@ -9,6 +9,7 @@ import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -24,7 +25,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -78,6 +82,7 @@ import com.adong.adchat.data.rp.RpPresentation
 import com.adong.adchat.data.rp.RpSession
 import com.adong.adchat.data.rp.RpSource
 import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.ui.chat.questionNavigationTargets
 import com.adong.adchat.ui.components.AdConfirmDialog
 import com.adong.adchat.ui.components.AsterCheckCircle
 import com.adong.adchat.ui.components.AsterEmptyState
@@ -95,8 +100,10 @@ import com.adong.adchat.ui.components.ConversationCopyAction
 import com.adong.adchat.ui.components.ConversationMessageAction
 import com.adong.adchat.ui.components.ConversationSheetAction
 import com.adong.adchat.ui.components.OfflineArtifactView
+import com.adong.adchat.ui.components.QuestionNavCapsule
 import com.adong.adchat.ui.components.StoryProseContent
 import com.adong.adchat.ui.components.TavernHelperAssets
+import com.adong.adchat.ui.components.currentQuestionNumber
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -141,11 +148,13 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import com.adong.adchat.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private val OPENING_HTML = Regex("<(?:div|span|style|html|body|details|section|article|table|img|iframe)\\b", RegexOption.IGNORE_CASE)
 
@@ -266,6 +275,7 @@ fun RpScreen(
                 RpEmpty(onNew = { newSession() }, modifier = Modifier.weight(1f).fillMaxWidth())
             } else key(session.id) {
                 val motionEnabled = LocalAsterMotionEnabled.current
+                val conversationScope = rememberCoroutineScope()
                 val isGeneratingSession = vm.generating && vm.generatingSessionId == session.id
                 val scripts = remember(session.config.card, session.cardScriptsAllowed) { vm.helperScripts(session) }
                 if (helper != null && scripts.any { it.enabled }) {
@@ -285,20 +295,57 @@ fun RpScreen(
                 )
                 val userDragging by listState.interactionSource.collectIsDraggedAsState()
                 var autoFollow by remember { mutableStateOf(true) }
+                var autoFollowPausedByNavigation by remember { mutableStateOf(false) }
                 var initializedScroll by remember { mutableStateOf(false) }
                 var composerFocused by remember { mutableStateOf(false) }
                 var composerHeightPx by remember { mutableIntStateOf(0) }
+                var highlightedMessageId by remember(session.id) { mutableStateOf<Long?>(null) }
                 val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
                 val composerClearance = composerHeight + 18.dp
                 val latestTailIndex by rememberUpdatedState(tailIndex)
                 val hasMessages by rememberUpdatedState(session.messages.isNotEmpty())
                 val listScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+                val rpAnchors = remember(session.messages) { rpNavigationAnchors(session.messages) }
+                val anchorIndices = remember(rpAnchors) { rpAnchors.toSet() }
+                val questionNavigation by remember(listState, rpAnchors) {
+                    derivedStateOf {
+                        val layoutInfo = listState.layoutInfo
+                        val visibleItems = layoutInfo.visibleItemsInfo
+                        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(0)
+                        val anchorY = layoutInfo.viewportStartOffset + (viewportHeight * .7f).toInt()
+                        val anchorItemIndex = visibleItems.firstOrNull { item ->
+                            anchorY >= item.offset && anchorY < item.offset + item.size
+                        }?.index ?: visibleItems.minByOrNull { item ->
+                            abs((item.offset + item.size / 2) - anchorY)
+                        }?.index ?: listState.firstVisibleItemIndex
+                        val visibleAnchors = visibleItems.mapNotNullTo(mutableSetOf()) { item ->
+                            item.index.takeIf { it in anchorIndices }
+                        }
+                        questionNavigationTargets(rpAnchors, anchorItemIndex, visibleAnchors) to
+                            currentQuestionNumber(rpAnchors, anchorItemIndex)
+                    }
+                }
+
+                fun resumeAutoFollow() {
+                    autoFollowPausedByNavigation = false
+                    autoFollow = true
+                }
+
+                LaunchedEffect(highlightedMessageId) {
+                    val current = highlightedMessageId ?: return@LaunchedEffect
+                    delay(1600L)
+                    if (highlightedMessageId == current) highlightedMessageId = null
+                }
 
                 LaunchedEffect(listState) {
                     snapshotFlow { Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward) }
                         .collect { (dragging, scrolling, canScrollForward) ->
-                            if (dragging) autoFollow = false
-                            else if (!scrolling && !canScrollForward) autoFollow = true
+                            if (dragging) {
+                                autoFollowPausedByNavigation = false
+                                autoFollow = false
+                            } else if (!scrolling && !canScrollForward && !autoFollowPausedByNavigation) {
+                                autoFollow = true
+                            }
                         }
                 }
                 // First frame on session switch jumps directly; animate only when floors grow in the same session.
@@ -366,6 +413,7 @@ fun RpScreen(
                 LaunchedEffect(composerFocused) {
                     if (!composerFocused) return@LaunchedEffect
                     autoFollow = listState.isCloseToBottom()
+                    if (autoFollow) autoFollowPausedByNavigation = false
                     snapshotFlow { imeInsets.getBottom(density) }.distinctUntilChanged().collect {
                         if (hasMessages && autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
                     }
@@ -390,6 +438,7 @@ fun RpScreen(
                         scriptsAllowed = allowed,
                         listState = listState,
                         bottomPadding = composerClearance + 24.dp,
+                        highlightedMessageId = highlightedMessageId,
                         onPanelAction = { if (!allowed) vm.sendMessage(it) },
                         onLongPress = { menuTarget = it },
                         onEditResend = { message ->
@@ -400,12 +449,37 @@ fun RpScreen(
                         },
                         modifier = Modifier.fillMaxSize().nestedScroll(dismissImeOnScroll)
                     ) }
+                    val (questionTargets, questionNumber) = questionNavigation
+                    QuestionNavCapsule(
+                        visible = rpAnchors.size > 1 && !composerFocused,
+                        targets = questionTargets,
+                        questionNumber = questionNumber,
+                        questionCount = rpAnchors.size,
+                        bottomClearance = composerHeight + 70.dp,
+                        onNavigate = { target ->
+                            val messageId = session.messages.getOrNull(target)?.id
+                            autoFollowPausedByNavigation = true
+                            autoFollow = false
+                            conversationScope.launch {
+                                listState.animateScrollToItem(target)
+                                highlightedMessageId = messageId
+                            }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                        previousDescription = "上一轮剧情",
+                        nextDescription = "下一轮剧情",
+                        tuckDescription = "收起剧情导航",
+                        expandDescription = "展开剧情导航"
+                    )
                     com.adong.adchat.ui.components.ConversationReadingVeil(
                         Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 24.dp)
                     )
                     RpJumpToBottom(
                         listState = listState, loading = isGeneratingSession,
-                        onClick = { autoFollow = true; scope.launch { listState.animateScrollToItem(latestTailIndex) } },
+                        onClick = {
+                            resumeAutoFollow()
+                            conversationScope.launch { listState.animateScrollToItem(latestTailIndex) }
+                        },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 8.dp)
                     )
                     Column(
@@ -439,7 +513,7 @@ fun RpScreen(
                             onReasoningExpandedChange = { reasoningExpanded = it },
                             onOpenTools = { toolsOpen = true },
                             onOpenModelPicker = { modelPickerOpen = true },
-                            onAutoFollow = { autoFollow = true },
+                            onAutoFollow = { resumeAutoFollow() },
                             onFocusChange = { composerFocused = it }
                         )
                     }
@@ -812,6 +886,7 @@ private fun RpConversation(
     scriptsAllowed: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
     bottomPadding: androidx.compose.ui.unit.Dp,
+    highlightedMessageId: Long?,
     onPanelAction: (String) -> Unit,
     onLongPress: (RpMessage) -> Unit,
     onEditResend: (RpMessage) -> Unit,
@@ -828,9 +903,9 @@ private fun RpConversation(
     LazyColumn(
         state = listState,
         modifier = modifier,
-        // The tail owns the final 31dp (item spacing + 1dp); keep the composer clearance unchanged.
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 24.dp, bottom = (bottomPadding - 31.dp).coerceAtLeast(0.dp)),
-        verticalArrangement = Arrangement.spacedBy(30.dp)
+        // The final 25dp (24dp item spacing + 1dp tail) count toward the composer clearance.
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 24.dp, bottom = (bottomPadding - 25.dp).coerceAtLeast(0.dp)),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         itemsIndexed(session.messages, key = { _, message -> message.id },
             contentType = { _, message -> if (message.isUser) "user" else "assistant" }) { index, message ->
@@ -854,6 +929,7 @@ private fun RpConversation(
                 regexScripts = regexScripts,
                 macros = macros,
                 depth = session.messages.lastIndex - index,
+                highlighted = message.id == highlightedMessageId,
                 isLast = isLast,
                 generating = vm.generating,
                 swipeable = isLast && !message.isUser && !message.isError && (message.swipeCount > 1 || index > 0),
@@ -960,11 +1036,18 @@ private fun RpMessageItem(
     revision: Int,
     templates: Boolean,
     worldKey: String,
+    highlighted: Boolean = false,
     modifier: Modifier = Modifier,
     buildPresentation: (String, String) -> com.adong.adchat.data.story.StoryProsePresentation
 ) {
     val user = message.isUser
     val motionEnabled = LocalAsterMotionEnabled.current
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = if (motionEnabled) tween(durationMillis = if (highlighted) 180 else 420) else snap(),
+        label = "rp-message-jump-highlight"
+    )
+    val highlightColor = AccentSoft
     var showDetails by remember(message.id) { mutableStateOf(false) }
     val dim by animateFloatAsState(
         targetValue = if (message.hidden) 0.45f else 1f,
@@ -972,7 +1055,20 @@ private fun RpMessageItem(
         label = "rp-msg-hidden-alpha"
     )
     Row(
-        modifier.fillMaxWidth().graphicsLayer { alpha = if (motionEnabled) dim else if (message.hidden) 0.45f else 1f },
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (motionEnabled) dim else if (message.hidden) 0.45f else 1f }
+            .drawBehind {
+                if (highlightAlpha > 0.005f) {
+                    val pad = 8.dp.toPx()
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = 0.65f * highlightAlpha),
+                        topLeft = Offset(-pad, -pad / 2f),
+                        size = Size(size.width + pad * 2f, size.height + pad),
+                        cornerRadius = CornerRadius(16.dp.toPx())
+                    )
+                }
+            },
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
@@ -998,12 +1094,11 @@ private fun RpMessageItem(
                     val displayText = remember(message.content, regexScripts, macros, depth, templates, worldKey) {
                         buildPresentation(message.content, "user").blocks.joinToString("\n\n") { it.text.ifBlank { it.html.orEmpty() } }
                     }
-                    // Same bubble language as the chat page: accent tint, 18dp radius, no border.
                     val userLongPressInteraction = remember(message.id) { MutableInteractionSource() }
                     Surface(
                         color = Accent.copy(alpha = 0.08f),
                         contentColor = Ink,
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.combinedClickable(
                             interactionSource = userLongPressInteraction,
                             indication = null,
@@ -1011,7 +1106,7 @@ private fun RpMessageItem(
                             onLongClick = onLongPress
                         )
                     ) {
-                        Column(Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                        Column(Modifier.padding(horizontal = 15.dp, vertical = 10.dp)) {
                             com.adong.adchat.ui.components.ExpandableUserMessage(message.id, displayText)
                         }
                     }
