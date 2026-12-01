@@ -2,6 +2,8 @@ package com.adong.adchat.data
 
 import org.json.JSONObject
 
+internal class ChatPreflightException(cause: IllegalArgumentException) : IllegalArgumentException(cause.message, cause)
+
 /** A local request budget, not a claim about a provider's real capacity. */
 data class ModelContextLimits(val windowTokens: Int, val outputTokens: Int) {
     val safetyTokens: Int get() = maxOf(512, windowTokens / 20)

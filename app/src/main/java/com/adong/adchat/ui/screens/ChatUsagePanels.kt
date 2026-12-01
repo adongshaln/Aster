@@ -502,6 +502,7 @@ internal fun TokenUsagePanel(
 @Composable
 internal fun RequestTransparencyPanel(message: ChatMessage) {
     val (icon, tint, status) = when {
+        message.failedBeforeDispatch -> Triple(Icons.Rounded.Info, MutedInk, "发送前已拦截")
         message.isError -> Triple(Icons.Rounded.ErrorOutline, Danger, "请求未成功")
         message.isStopped -> Triple(Icons.Rounded.StopCircle, MutedInk, "已停止 · 已保留已生成内容")
         message.isInterrupted -> Triple(Icons.Rounded.CloudOff, Accent, "流中断 · 未确认完整结束")

@@ -28,6 +28,17 @@ class ConversationStoreMigrationTest {
     }
 
     @Test
+    fun savesLocalBudgetRejectionsWithoutReclassifyingOtherErrors() {
+        val messages = listOf(
+            ChatMessage(role = "assistant", content = "尚未发送", isError = true, failedBeforeDispatch = true),
+            ChatMessage(role = "assistant", content = "请求失败", isError = true)
+        )
+        val store = ConversationStore(context)
+        store.save(listOf(Conversation(title = "发送状态", messages = messages)))
+        assertEquals(messages, ConversationStore(context).load().single().messages)
+    }
+
+    @Test
     fun migratesComplexLegacyBlobAndRecoveryLosslesslyAndClearsLegacyKeys() {
         val doc = DocumentFiles.create("report.docx", DocumentFiles.DOCX, "# 季度总结\n完整正文")
         val legacyConv1 = JSONObject()

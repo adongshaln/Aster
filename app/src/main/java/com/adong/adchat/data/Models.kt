@@ -612,7 +612,8 @@ data class ChatMessage(
     /** 「继续生成」这类由应用代发的指令：会进上下文，但不该显示成用户打过的话。 */
     val isContinuation: Boolean = false,
     /** Display-only output: never serialized into the model's conversation history. */
-    val illustration: ChatIllustration? = null
+    val illustration: ChatIllustration? = null,
+    val failedBeforeDispatch: Boolean = false
 )
 
 @Immutable

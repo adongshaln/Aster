@@ -1268,7 +1268,8 @@ private fun ChatMessageItem(
                         Icon(Icons.Rounded.ErrorOutline, null, Modifier.size(14.dp), tint = Danger)
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            "未收到有效回复；服务端处理与计费以供应商记录为准",
+                            if (message.failedBeforeDispatch) "调整后可手动重试"
+                            else "未收到有效回复；服务端处理与计费以供应商记录为准",
                             color = Danger,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Medium

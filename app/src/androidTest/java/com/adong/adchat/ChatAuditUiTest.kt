@@ -169,6 +169,7 @@ class ChatAuditUiTest {
             rule.onNodeWithContentDescription("重新生成").performClick()
             rule.waitUntil(5_000) { vm.messages.lastOrNull()?.isError == true }
             rule.runOnIdle { assertEquals(3, server.requestCount) }
+            rule.onNodeWithText("未收到有效回复", substring = true).assertIsDisplayed()
             capture("error-light")
             server.enqueue(answer("## 河岸\n\n| 人物 | 方向 |\n| --- | --- |\n| <n>沈青</n> | 向东 |"))
             rule.onNodeWithContentDescription("重试").performClick()
@@ -285,6 +286,8 @@ class ChatAuditUiTest {
             rule.onNodeWithContentDescription("发送").performClick()
             rule.waitUntil(10_000) { vm.messages.lastOrNull()?.isError == true }
             val adjust = rule.onNodeWithContentDescription("调整上下文").performScrollTo()
+            rule.onNodeWithText("调整后可手动重试").assertIsDisplayed()
+            rule.onNodeWithText("未收到有效回复", substring = true).assertDoesNotExist()
             capture("budget-dark")
             adjust.performClick()
             rule.onNodeWithText("上下文窗口 · Token").performTextReplacement("65536")

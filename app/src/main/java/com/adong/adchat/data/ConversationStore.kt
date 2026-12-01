@@ -613,6 +613,7 @@ class ConversationStore internal constructor(
                     isContinuation = message.optBoolean("isContinuation"),
                     attachments = decodeAttachments(message.optJSONArray("attachments")),
                     isError = message.optBoolean("isError"),
+                    failedBeforeDispatch = message.optBoolean("failedBeforeDispatch"),
                     isStreaming = false,
                     isInterrupted = message.optBoolean("isInterrupted"),
                     isStopped = message.optBoolean("isStopped"),
@@ -683,6 +684,7 @@ class ConversationStore internal constructor(
                     .put("isContinuation", message.isContinuation)
                     .put("attachments", encodeAttachments(message.attachments))
                     .put("isError", message.isError)
+                    .apply { if (message.failedBeforeDispatch) put("failedBeforeDispatch", true) }
                     .put("isInterrupted", message.isInterrupted)
                     .put("isStopped", message.isStopped)
                     .put("streamRecoveryCount", message.streamRecoveryCount)

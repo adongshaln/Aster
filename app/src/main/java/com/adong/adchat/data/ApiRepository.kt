@@ -179,7 +179,11 @@ class ApiRepository internal constructor(
         }
         val askUserEnabled = skillsAllowed && BuiltInSkills.isEnabled(skillLoader)
         val toolsActive = profile.webSearchEnabled || profile.fileCreationEnabled || skillLoadingEnabled || askUserEnabled
-        val initialContext = ModelContextPolicy.prepare(systemPrompt, history, profile.contextLimits(model), trimHistory)
+        val initialContext = try {
+            ModelContextPolicy.prepare(systemPrompt, history, profile.contextLimits(model), trimHistory)
+        } catch (error: IllegalArgumentException) {
+            throw ChatPreflightException(error)
+        }
         if (initialContext.omittedTurns > 0) onContextTrim(initialContext.omittedTurns)
 
         suspend fun executeAttempt(

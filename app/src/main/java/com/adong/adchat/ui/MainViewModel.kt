@@ -1423,7 +1423,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         replaceMessage(assistantId) {
                             it.copy(
-                                content = friendlyError(error) + "\n\n[$model · $protocol · ${profile.baseUrl.trimEnd('/')}$endpoint]",
+                                content = if (error is ChatPreflightException) friendlyError(error) else
+                                    friendlyError(error) + "\n\n[$model · $protocol · ${profile.baseUrl.trimEnd('/')}$endpoint]",
+                                failedBeforeDispatch = error is ChatPreflightException,
                                 isError = true,
                                 isStreaming = false,
                                 isInterrupted = false,
