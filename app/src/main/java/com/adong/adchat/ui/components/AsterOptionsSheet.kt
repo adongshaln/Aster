@@ -5,7 +5,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -24,27 +29,42 @@ fun AsterOptionsSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
-    val dismissAnimated: () -> Unit = {
-        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+    var dismissing by remember { mutableStateOf(false) }
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    fun dismissAnimated() {
+        if (dismissing) return
+        dismissing = true
+        scope.launch {
+            runCatching { sheetState.hide() }
+            latestOnDismiss()
+        }
     }
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!dismissing) {
+                dismissing = true
+                latestOnDismiss()
+            }
+        },
         sheetState = sheetState,
         containerColor = Canvas,
         shape = AsterShape.sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            AsterSheetHeader(title, subtitle, headerIcon, ::dismissAnimated)
+        }
         Column(
             Modifier
                 .fillMaxWidth()
+                .asterSheetBodyGestures()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AsterSheetHeader(title, subtitle, headerIcon, dismissAnimated)
             content()
         }
     }

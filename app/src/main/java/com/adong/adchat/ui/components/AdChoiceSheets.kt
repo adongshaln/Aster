@@ -101,49 +101,57 @@ fun AdSelectionSheet(
             Modifier
                 .fillMaxWidth()
                 .heightIn(max = maximumHeight)
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
         ) {
-            AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
-            if (searchEnabled) {
-                Spacer(Modifier.height(14.dp))
-                AsterTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = searchPlaceholder,
-                    showClearButton = true,
-                    leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = MutedInk) },
-                    shape = AsterShape.content
-                )
+            Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+                AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
             }
-            Spacer(Modifier.height(14.dp))
-            if (visible.isEmpty()) {
-                AsterEmptyState(
-                    icon = Icons.Rounded.Search,
-                    title = "没有匹配项",
-                    description = "试试其他关键词",
-                    modifier = Modifier.padding(vertical = 8.dp)
-                )
-            } else {
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(visible, key = { it.id }) { option ->
-                        val selected = option.id == selectedId
-                        ChoiceRow(
-                            option = option,
-                            selected = selected,
-                            modifier = Modifier.animateItem(),
-                            onClick = { dismissAnimated { latestOnSelect(option) } }
-                        )
+            Column(
+                Modifier
+                    .fillMaxWidth()
+                    .asterSheetBodyGestures()
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(horizontal = 20.dp)
+            ) {
+                if (searchEnabled) {
+                    Spacer(Modifier.height(14.dp))
+                    AsterTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = searchPlaceholder,
+                        showClearButton = true,
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(19.dp), tint = MutedInk) },
+                        shape = AsterShape.content
+                    )
+                }
+                Spacer(Modifier.height(14.dp))
+                if (visible.isEmpty()) {
+                    AsterEmptyState(
+                        icon = Icons.Rounded.Search,
+                        title = "没有匹配项",
+                        description = "试试其他关键词",
+                        modifier = Modifier.padding(vertical = 8.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier.fillMaxWidth().weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(visible, key = { it.id }) { option ->
+                            val selected = option.id == selectedId
+                            ChoiceRow(
+                                option = option,
+                                selected = selected,
+                                modifier = Modifier.animateItem(),
+                                onClick = { dismissAnimated { latestOnSelect(option) } }
+                            )
+                        }
                     }
                 }
+                Spacer(Modifier.height(20.dp))
             }
-            Spacer(Modifier.height(20.dp))
         }
     }
 }
@@ -183,17 +191,20 @@ fun AdActionSheet(
         shape = AsterShape.sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
+        }
         Column(
             Modifier
                 .fillMaxWidth()
+                .asterSheetBodyGestures()
                 .navigationBarsPadding()
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
+                .padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AsterSheetHeader(title, subtitle, headerIcon, { dismissAnimated() })
             actions.forEach { action ->
                 val actionInteraction = remember(action.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
                 val actionColor = when {

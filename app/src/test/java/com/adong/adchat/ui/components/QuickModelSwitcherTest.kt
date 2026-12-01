@@ -11,6 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickModelSwitcherTest {
+    @Test fun preScrollLeavesBothAxesAvailableForTheChild() {
+        val blocker = sheetBodyNestedScrollBlocker()
+        val available = Offset(12f, -25f)
+
+        assertEquals(Offset.Zero, blocker.onPreScroll(available, NestedScrollSource.UserInput))
+        assertEquals(Offset.Zero, blocker.onPreScroll(available, NestedScrollSource.SideEffect))
+    }
+
     @Test fun postScrollConsumesOnlyTheRemainingVerticalOffset() {
         val blocker = sheetBodyNestedScrollBlocker()
         val consumed = Offset(7f, 3f)
@@ -18,6 +26,13 @@ class QuickModelSwitcherTest {
         assertEquals(Offset(0f, 25f), blocker.onPostScroll(consumed, Offset(12f, 25f), NestedScrollSource.UserInput))
         assertEquals(Offset(0f, -25f), blocker.onPostScroll(consumed, Offset(-12f, -25f), NestedScrollSource.SideEffect))
         assertEquals(Offset.Zero, blocker.onPostScroll(consumed, Offset(12f, 0f), NestedScrollSource.UserInput))
+        assertEquals(Offset.Zero, blocker.onPostScroll(consumed, Offset.Zero, NestedScrollSource.UserInput))
+    }
+
+    @Test fun preFlingLeavesBothAxesAvailableForTheChild() = runBlocking {
+        val blocker = sheetBodyNestedScrollBlocker()
+
+        assertEquals(Velocity.Zero, blocker.onPreFling(Velocity(120f, -250f)))
     }
 
     @Test fun postFlingConsumesOnlyTheRemainingVerticalVelocity() = runBlocking {
@@ -27,6 +42,7 @@ class QuickModelSwitcherTest {
         assertEquals(Velocity(0f, 250f), blocker.onPostFling(consumed, Velocity(120f, 250f)))
         assertEquals(Velocity(0f, -250f), blocker.onPostFling(consumed, Velocity(-120f, -250f)))
         assertEquals(Velocity.Zero, blocker.onPostFling(consumed, Velocity(120f, 0f)))
+        assertEquals(Velocity.Zero, blocker.onPostFling(consumed, Velocity.Zero))
     }
 
     @Test fun modelListHeightScalesWithTheScreenWithinItsLimits() {
