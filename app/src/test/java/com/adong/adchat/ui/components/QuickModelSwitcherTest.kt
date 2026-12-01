@@ -1,10 +1,40 @@
 package com.adong.adchat.ui.components
 
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickModelSwitcherTest {
+    @Test fun postScrollConsumesOnlyTheRemainingVerticalOffset() {
+        val blocker = sheetBodyNestedScrollBlocker()
+        val consumed = Offset(7f, 3f)
+
+        assertEquals(Offset(0f, 25f), blocker.onPostScroll(consumed, Offset(12f, 25f), NestedScrollSource.UserInput))
+        assertEquals(Offset(0f, -25f), blocker.onPostScroll(consumed, Offset(-12f, -25f), NestedScrollSource.SideEffect))
+        assertEquals(Offset.Zero, blocker.onPostScroll(consumed, Offset(12f, 0f), NestedScrollSource.UserInput))
+    }
+
+    @Test fun postFlingConsumesOnlyTheRemainingVerticalVelocity() = runBlocking {
+        val blocker = sheetBodyNestedScrollBlocker()
+        val consumed = Velocity(70f, 30f)
+
+        assertEquals(Velocity(0f, 250f), blocker.onPostFling(consumed, Velocity(120f, 250f)))
+        assertEquals(Velocity(0f, -250f), blocker.onPostFling(consumed, Velocity(-120f, -250f)))
+        assertEquals(Velocity.Zero, blocker.onPostFling(consumed, Velocity(120f, 0f)))
+    }
+
+    @Test fun modelListHeightScalesWithTheScreenWithinItsLimits() {
+        assertEquals(280.dp, modelListMaxHeight(480.dp))
+        assertEquals(448.dp, modelListMaxHeight(800.dp))
+        assertEquals(520.dp, modelListMaxHeight(1080.dp))
+    }
+
     @Test fun recognizesNaiNovelAiAndDiffusionAsImageModels() {
         assertTrue(isImageLikeModel("nai-diffusion-4-full"))
         assertTrue(isImageLikeModel("NovelAI-V4.5"))

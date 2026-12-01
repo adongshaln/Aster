@@ -3,6 +3,9 @@ package com.adong.adchat.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -17,9 +20,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.ApiModel
 import com.adong.adchat.data.ModelCatalogCopy
@@ -50,6 +60,16 @@ fun isImageLikeModel(id: String): Boolean {
     if (normalized.isEmpty()) return false
     return IMAGE_LIKE_MODEL_KEYWORDS.any(normalized::contains)
 }
+
+internal fun sheetBodyNestedScrollBlocker(): NestedScrollConnection = object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+        Offset(0f, available.y)
+
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+        Velocity(0f, available.y)
+}
+
+internal fun modelListMaxHeight(screenHeight: Dp): Dp = (screenHeight * 0.56f).coerceIn(280.dp, 520.dp)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -112,6 +132,19 @@ fun QuickModelSwitcher(
         if (q.isBlank()) allModels
         else allModels.filter { it.id.contains(q, ignoreCase = true) || it.ownedBy.contains(q, ignoreCase = true) }
     }
+    val modelListState = rememberLazyListState()
+    val maximumModelListHeight = modelListMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
+    LaunchedEffect(selectedProfileId) {
+        if (query.isBlank()) {
+            val selectedIdx = models.indexOfFirst { it.id == configuredModel }
+            modelListState.requestScrollToItem((selectedIdx - 1).coerceAtLeast(0))
+        }
+    }
+    fun updateQuery(value: String) {
+        if (query == value) return
+        query = value
+        modelListState.requestScrollToItem(0)
+    }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     var dismissing by remember { mutableStateOf(false) }
@@ -137,13 +170,7 @@ fun QuickModelSwitcher(
         shape = AsterShape.sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 20.dp)
-        ) {
+        Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             val subtitle = when (kind) {
                 RouteKind.Chat -> "切换后作用于之后的对话"
                 RouteKind.Image -> "先确认 API 路由，再选择模型"
@@ -163,6 +190,18 @@ fun QuickModelSwitcher(
                 },
                 onDismiss = { dismissAnimated() }
             )
+        }
+        // The lists consume their own gestures first. The body absorbs vertical leftovers and drags
+        // that start outside a scrollable, while the header and handle can still drag the sheet.
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .nestedScroll(remember { sheetBodyNestedScrollBlocker() })
+                .draggable(state = rememberDraggableState {}, orientation = Orientation.Vertical)
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp)
+        ) {
             Spacer(Modifier.height(16.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("服务", style = MaterialTheme.typography.labelMedium, color = MutedInk, modifier = Modifier.weight(1f))
@@ -187,8 +226,12 @@ fun QuickModelSwitcher(
                     )
                     Surface(
                         onClick = rememberAsterClick({
-                            selectedProfileId = profile.id
-                            query = ""
+                            if (profile.id == selectedProfileId) {
+                                updateQuery("")
+                            } else {
+                                selectedProfileId = profile.id
+                                query = ""
+                            }
                         }),
                         interactionSource = profileInteraction,
                         color = cardFill,
@@ -257,7 +300,7 @@ fun QuickModelSwitcher(
                 Spacer(Modifier.height(10.dp))
                 AsterTextField(
                     value = query,
-                    onValueChange = { query = it },
+                    onValueChange = ::updateQuery,
                     modifier = Modifier.fillMaxWidth(),
                     placeholder = "搜索模型 ID",
                     showClearButton = true,
@@ -271,11 +314,18 @@ fun QuickModelSwitcher(
                     icon = if (allModels.isEmpty()) Icons.Rounded.CloudSync else Icons.Rounded.SearchOff,
                     title = if (allModels.isEmpty()) "还没有可选模型" else "没有匹配的模型",
                     description = if (allModels.isEmpty()) "请在 API 管理中测试连接并同步模型" else "尝试更短的关键词",
-                    modifier = Modifier.padding(vertical = 4.dp)
+                    modifier = Modifier.weight(1f, fill = false).padding(vertical = 4.dp)
                 )
             } else {
                 val nowMs = remember { System.currentTimeMillis() }
-                LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(
+                    state = modelListState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .heightIn(max = maximumModelListHeight),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     items(models, key = { it.id }) { model ->
                         val selected = selectedProfile.id == activeProfileId && model.id == activeModel
                         val description = remember(model.id, selectedProfile.name) {
