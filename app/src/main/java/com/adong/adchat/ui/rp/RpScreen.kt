@@ -74,6 +74,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.TavernPreset
 import com.adong.adchat.data.TavernPresetSummary
+import com.adong.adchat.data.contextLimits
 import com.adong.adchat.data.usesAnthropicMessages
 import com.adong.adchat.data.usesResponses
 import com.adong.adchat.data.rp.RpCardExtensions
@@ -615,6 +616,8 @@ fun RpScreen(
             apiMode = rpApiMode,
             customSystemPrompt = session.config.card.name.ifBlank { session.config.card.description },
             hasAttachments = false,
+            configuredMaxOutputTokens = mainVm.profiles.firstOrNull { it.id == session.profileId }
+                ?.contextLimits(session.model)?.outputTokens,
             onEnabledChange = vm::setInjectionEnabled,
             onToggleEntry = mainVm::togglePromptInjectionEntry,
             onUpdateEntry = mainVm::updatePromptInjectionEntry,

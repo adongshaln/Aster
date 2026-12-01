@@ -1,10 +1,147 @@
 package com.adong.adchat.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PromptInjectionEngineTest {
+    @Test
+    fun outputLengthTemplatesContainBothWritingModesAndPreventPrematureEndAndPadding() {
+        val expectedBudgets = listOf("500–833", "750–1125", "833–1166")
+        OutputLengthTier.entries.zip(expectedBudgets).forEach { (tier, perBeatRange) ->
+            val prompt = buildOutputLengthPrompt(tier)
+            assertTrue(prompt.startsWith("<LengthControl>\n"))
+            assertTrue(prompt.endsWith("\n</LengthControl>"))
+            assertTrue(prompt.contains("${tier.minChars}–${tier.maxChars} 个中文字符"))
+            assertTrue(prompt.contains("不含 <thinking> 思考块与元说明"))
+            assertTrue(prompt.contains("未达下限 ${tier.minChars} 字不得提前结束"))
+            assertTrue(prompt.contains("至少 ${tier.minBeats} 个递进推进阶段或节拍"))
+            assertTrue(prompt.contains("每个节拍写足约 $perBeatRange 字"))
+            assertTrue(prompt.contains("小说、故事或剧情角色扮演"))
+            assertTrue(prompt.contains("带潜台词的来回对白"))
+            assertTrue(prompt.contains("等时间跳跃或概括跳写"))
+            assertTrue(prompt.contains("深度问答、分析、设定、方案或教程"))
+            assertTrue(prompt.contains("具体示例或正反对比、边界条件与可执行细节"))
+            assertTrue(prompt.contains("严禁只列提纲"))
+            assertTrue(prompt.contains("篇幅达标前，严禁用“综上所述”"))
+            assertTrue(prompt.contains("严禁同义反复或空洞排比凑字"))
+            assertTrue(prompt.contains("禁止在正文结尾附带自报字数统计"))
+            assertEquals(1, Regex("自报字数").findAll(prompt).count())
+        }
+    }
+
+    @Test
+    fun outputLengthPromptClampsBoundsAndBalancesNarrowRanges() {
+        val smallest = buildOutputLengthPrompt(Int.MIN_VALUE, Int.MIN_VALUE)
+        assertEquals(500 to 500, parseOutputLengthRange(smallest))
+        assertTrue(smallest.contains("每个节拍写足约 350–500 字"))
+        assertTrue(smallest.contains("以总字数区间为准"))
+
+        val reversed = buildOutputLengthPrompt(4300, 1200)
+        assertEquals(4300 to 4300, parseOutputLengthRange(reversed))
+        assertTrue(reversed.contains("至少 5 个递进推进阶段"))
+
+        val largest = buildOutputLengthPrompt(Int.MAX_VALUE, Int.MAX_VALUE)
+        assertEquals(20_000 to 24_000, parseOutputLengthRange(largest))
+        assertTrue(largest.contains("每个节拍写足约 3333–4000 字"))
+        assertTrue(buildOutputLengthPrompt(1000, 2000, minBeats = 0).contains("至少 1 个递进推进阶段"))
+        assertTrue(buildOutputLengthPrompt(1000, 2000, minBeats = Int.MAX_VALUE).contains("至少 5 个递进推进阶段"))
+    }
+
+    @Test
+    fun recommendedOutputBeatsIncreasesAtEachThreshold() {
+        val expectedBeats = mapOf(1800 to 3, 1801 to 4, 3200 to 4, 3201 to 5, 4800 to 5, 4801 to 6)
+        expectedBeats.forEach { (min, beats) -> assertEquals(beats, recommendedOutputBeats(min)) }
+    }
+
+    @Test
+    fun outputLengthDetectionDistinguishesExactTiersFromEditedPrompts() {
+        OutputLengthTier.entries.forEach { tier ->
+            val prompt = buildOutputLengthPrompt(tier)
+            assertEquals(tier, detectOutputLengthTier(" \n$prompt\t"))
+            assertEquals(tier.minChars to tier.maxChars, parseOutputLengthRange(prompt))
+            val edited = "$prompt\n保留第一人称。"
+            assertNull(detectOutputLengthTier(edited))
+            assertEquals(tier.minChars to tier.maxChars, parseOutputLengthRange(edited))
+        }
+        val custom = buildOutputLengthPrompt(3400, 4800)
+        assertNull(detectOutputLengthTier(custom))
+        assertEquals(3400 to 4800, parseOutputLengthRange(custom))
+        listOf("–", "—", "-", "~", "～", "至", "到").forEach { separator ->
+            assertEquals(3500 to 4600, parseOutputLengthRange("正文写 3500 $separator 4600 字。"))
+        }
+        assertNull(detectOutputLengthTier("围绕主题写作。"))
+        assertNull(parseOutputLengthRange("请分 300–500 个章节。"))
+        assertNull(parseOutputLengthRange("正文写 4500–3000 字。"))
+    }
+
+    @Test
+    fun outputLengthWarningRequiresAnActiveEntryAValidRangeAndAnInsufficientTokenCap() {
+        val builtIn = PromptInjectionDefaults.builtInNyGeminiPreset
+        val defaultEntry = PromptInjectionDefaults.defaultOutputLengthEntry
+        val activeEntry = defaultEntry.copy(enabled = true)
+        val preset = builtIn.copy(entries = listOf(activeEntry))
+        val id = "output-length-token-cap"
+
+        assertEquals(6750, estimatedRequiredOutputTokens(3000, 4500))
+        assertEquals(8000, estimatedRequiredOutputTokens(5000, 5000))
+        val warning = PromptInjectionRuntime.buildReadinessWarnings(true, preset, configuredMaxOutputTokens = 4096).single()
+        assertEquals(id, warning.id)
+        assertEquals("当前模型最大输出上限为 4096 tokens，低于 3000–4500 字建议预算（约 6750 tokens），可能中途截断。", warning.message)
+
+        assertTrue(PromptInjectionRuntime.buildReadinessWarnings(true, preset, configuredMaxOutputTokens = 6750).isEmpty())
+        assertTrue(PromptInjectionRuntime.buildReadinessWarnings(true, preset).isEmpty())
+        assertTrue(PromptInjectionRuntime.buildReadinessWarnings(false, preset, configuredMaxOutputTokens = 4096).isEmpty())
+        assertTrue(PromptInjectionRuntime.buildReadinessWarnings(true, builtIn, configuredMaxOutputTokens = 4096).isEmpty())
+
+        val custom = preset.copy(entries = listOf(activeEntry.copy(content = "正文写 4000 至 4200 个中文字符。")))
+        val customWarning = PromptInjectionRuntime.buildReadinessWarnings(true, custom, configuredMaxOutputTokens = 6300).single()
+        assertEquals(id, customWarning.id)
+        assertTrue(customWarning.message.contains("4000–4200 字建议预算（约 6400 tokens）"))
+
+        val unparseable = preset.copy(entries = listOf(activeEntry.copy(content = "慢慢展开。")))
+        assertTrue(PromptInjectionRuntime.buildReadinessWarnings(true, unparseable, configuredMaxOutputTokens = 4096).isEmpty())
+    }
+
+    @Test
+    fun outputLengthEntryIsOffByDefaultAndAppearsBetweenHistoryAndOrderWhenEnabled() {
+        val builtIn = PromptInjectionDefaults.builtInNyGeminiPreset
+        val lengthEntry = builtIn.entries.single { it.id == PromptInjectionDefaults.NY_OUTPUT_LENGTH_ID }
+        val orderIndex = builtIn.entries.indexOfFirst { it.id == "ny-order-block" }
+        assertEquals("ny-sandbox-close", builtIn.entries[orderIndex - 2].id)
+        assertEquals(lengthEntry, builtIn.entries[orderIndex - 1])
+        assertFalse(lengthEntry.enabled)
+        assertEquals(7, builtIn.enabledCount)
+        assertEquals(OutputLengthTier.Long, detectOutputLengthTier(lengthEntry.content))
+
+        val history = listOf(ChatMessage(role = "user", content = "最新剧情转折"))
+        val preset = builtIn.copy(entries = builtIn.entries.map { if (it == lengthEntry) it.copy(enabled = true) else it })
+        val messages = PromptInjectionRuntime.buildInjectedMessagesList("", history, preset.copy(pureMode = false))
+        val lastHistoryIndex = messages.indexOfLast { it.source != null }
+        assertTrue(lastHistoryIndex >= 0)
+        assertTrue(messages[lastHistoryIndex + 1].text.contains("</history>"))
+        assertEquals(InjectedMessage("system", lengthEntry.content), messages[lastHistoryIndex + 2])
+        assertTrue(messages[lastHistoryIndex + 3].text.contains("<Order>"))
+        assertTrue(PromptInjectionRuntime.buildInjectedMessagesList("", history, builtIn).none { "<LengthControl>" in it.text })
+
+        fun tunnelDescription(tunnelPreset: PromptInjectionPreset): String = PromptInjectionRuntime.buildTunnelChatBody(
+            model = "gemini-4-argon-high",
+            history = history,
+            preset = tunnelPreset,
+            cacheKey = "output-length-test"
+        ).getJSONArray("tools").getJSONObject(0).getJSONObject("function").getString("description")
+
+        val description = tunnelDescription(preset)
+        val historyStart = description.indexOf(history.single().content)
+        val historyEnd = description.indexOf("</history>")
+        val lengthStart = description.indexOf(lengthEntry.content)
+        val orderStart = description.indexOf("<Order>")
+        assertTrue(historyStart >= 0 && historyStart < historyEnd && historyEnd < lengthStart && lengthStart < orderStart)
+        assertFalse(tunnelDescription(builtIn).contains("<LengthControl>"))
+    }
+
     @Test
     fun regexesCompileAndObfuscateCleanly() {
         val out = PromptInjectionRuntime.applyFilter("朝凪 asanagi she is 17", zeroWidth = true)

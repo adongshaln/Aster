@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
@@ -38,13 +39,20 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adong.adchat.data.InjectionModeProfile
+import com.adong.adchat.data.OutputLengthTier
+import com.adong.adchat.data.PromptInjectionDefaults
 import com.adong.adchat.data.PromptInjectionEntry
 import com.adong.adchat.data.PromptInjectionPreset
 import com.adong.adchat.data.PromptInjectionRuntime
+import com.adong.adchat.data.buildOutputLengthPrompt
+import com.adong.adchat.data.detectOutputLengthTier
+import com.adong.adchat.data.parseOutputLengthRange
+import com.adong.adchat.data.recommendedOutputBeats
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.delay
 
@@ -67,6 +75,7 @@ fun PromptInjectionSheet(
     apiMode: String = "chat",
     customSystemPrompt: String = "",
     hasAttachments: Boolean = false,
+    configuredMaxOutputTokens: Int? = null,
     onEnabledChange: (Boolean) -> Unit,
     onToggleEntry: (String) -> Unit,
     onUpdateEntry: (id: String, name: String, role: String, position: String, content: String, depth: Int) -> Unit,
@@ -91,8 +100,14 @@ fun PromptInjectionSheet(
     var exportedNotice by remember { mutableStateOf(false) }
     var confirmReset by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<PromptInjectionEntry?>(null) }
+    var showCustomOutputLengthDialog by remember { mutableStateOf(false) }
     val masterInteraction = remember { MutableInteractionSource() }
     val onMasterClick = rememberAsterClick({ onEnabledChange(!enabled) })
+
+    fun applyOutputLengthPrompt(entry: PromptInjectionEntry, content: String) {
+        onUpdateEntry(entry.id, entry.name, entry.role, entry.position, content, entry.depth)
+        if (!entry.enabled) onToggleEntry(entry.id)
+    }
 
     LaunchedEffect(exportedNotice) {
         if (exportedNotice) {
@@ -109,13 +124,14 @@ fun PromptInjectionSheet(
             hasAttachments = hasAttachments
         )
     }
-    val readinessWarnings = remember(enabled, preset, customSystemPrompt, apiMode, hasAttachments) {
+    val readinessWarnings = remember(enabled, preset, customSystemPrompt, apiMode, hasAttachments, configuredMaxOutputTokens) {
         PromptInjectionRuntime.buildReadinessWarnings(
             enabled = enabled,
             preset = preset,
             customSystemPrompt = customSystemPrompt,
             protocol = apiMode,
-            hasAttachments = hasAttachments
+            hasAttachments = hasAttachments,
+            configuredMaxOutputTokens = configuredMaxOutputTokens
         )
     }
     val matchedProfile = remember(preset) { preset.matchingProfile() }
@@ -510,6 +526,10 @@ fun PromptInjectionSheet(
             preset.entries.forEachIndexed { idx, entry ->
                 key(entry.id) {
                     val isEditing = editingEntryId == entry.id
+                    val isOutputLength = entry.id == PromptInjectionDefaults.NY_OUTPUT_LENGTH_ID
+                    val lengthRange = if (isOutputLength) {
+                        remember(entry.content) { parseOutputLengthRange(entry.content) }
+                    } else null
                     Surface(
                         color = Surface,
                         shape = AsterShape.control,
@@ -539,7 +559,11 @@ fun PromptInjectionSheet(
                                         Spacer(Modifier.width(4.dp))
                                         PositionTag(entry.position, entry.depth)
                                     }
-                                    val summary = entry.description.ifBlank {
+                                    val summary = if (isOutputLength) {
+                                        lengthRange?.let { (min, max) ->
+                                            "当前目标：${min}–${max} 字 · 叙事细写 / 问答详展，防提前收束"
+                                        } ?: entry.description
+                                    } else entry.description.ifBlank {
                                         entry.content.replace(Regex("\\s+"), " ").trim()
                                     }
                                     if (summary.isNotBlank()) {
@@ -563,6 +587,32 @@ fun PromptInjectionSheet(
                                     checked = entry.enabled,
                                     onCheckedChange = { onToggleEntry(entry.id) }
                                 )
+                            }
+
+                            if (isOutputLength) {
+                                val selectedTier = remember(entry.content) { detectOutputLengthTier(entry.content) }
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth().padding(start = 13.dp, end = 10.dp, bottom = 8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    OutputLengthTier.entries.forEach { tier ->
+                                        AsterPillButton(
+                                            text = tier.label,
+                                            compact = true,
+                                            selected = tier == selectedTier,
+                                            onClick = { applyOutputLengthPrompt(entry, buildOutputLengthPrompt(tier)) }
+                                        )
+                                    }
+                                    AsterPillButton(
+                                        text = if (selectedTier == null && lengthRange != null) {
+                                            "自定义 (${lengthRange.first}–${lengthRange.second})"
+                                        } else "自定义",
+                                        compact = true,
+                                        selected = selectedTier == null,
+                                        onClick = { showCustomOutputLengthDialog = true }
+                                    )
+                                }
                             }
 
                             AnimatedVisibility(
@@ -592,6 +642,19 @@ fun PromptInjectionSheet(
                     }
                 }
             }
+        }
+    }
+
+    if (showCustomOutputLengthDialog) {
+        preset.entries.firstOrNull { it.id == PromptInjectionDefaults.NY_OUTPUT_LENGTH_ID }?.let { entry ->
+            CustomOutputLengthDialog(
+                initialRange = parseOutputLengthRange(entry.content),
+                onDismiss = { showCustomOutputLengthDialog = false },
+                onSave = { min, max ->
+                    applyOutputLengthPrompt(entry, buildOutputLengthPrompt(min, max))
+                    showCustomOutputLengthDialog = false
+                }
+            )
         }
     }
 
@@ -670,6 +733,71 @@ fun PromptInjectionSheet(
             onDismiss = { pendingDelete = null }
         )
     }
+}
+
+@Composable
+private fun CustomOutputLengthDialog(
+    initialRange: Pair<Int, Int>?,
+    onDismiss: () -> Unit,
+    onSave: (minChars: Int, maxChars: Int) -> Unit
+) {
+    var minDraft by remember { mutableStateOf((initialRange?.first ?: OutputLengthTier.Long.minChars).toString()) }
+    var maxDraft by remember { mutableStateOf((initialRange?.second ?: OutputLengthTier.Long.maxChars).toString()) }
+    val allowedChars = 500..20_000
+    val minChars = minDraft.toIntOrNull()?.takeIf { it in allowedChars }
+    val maxChars = maxDraft.toIntOrNull()?.takeIf { it in allowedChars }
+    val rangeIsReversed = minChars != null && maxChars != null && minChars > maxChars
+    val keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+
+    AdModalDialog(
+        title = "自定义输出字数区间",
+        onDismiss = onDismiss,
+        content = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AsterTextField(
+                    value = minDraft,
+                    onValueChange = { minDraft = it },
+                    label = "最少字数",
+                    isError = minDraft.isNotEmpty() && minChars == null,
+                    keyboardOptions = keyboardOptions,
+                    modifier = Modifier.weight(1f)
+                )
+                AsterTextField(
+                    value = maxDraft,
+                    onValueChange = { maxDraft = it },
+                    label = "最多字数",
+                    isError = (maxDraft.isNotEmpty() && maxChars == null) || rangeIsReversed,
+                    keyboardOptions = keyboardOptions,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = if (minChars != null) {
+                    "将按约 ${recommendedOutputBeats(minChars)} 个推进节拍展开（范围 500–20000 字）"
+                } else "请输入 500–20000 字之间的最少字数",
+                style = MaterialTheme.typography.labelMedium,
+                color = MutedInk
+            )
+            if (rangeIsReversed) {
+                Text("最多字数须大于或等于最少字数", style = MaterialTheme.typography.labelMedium, color = Danger)
+            }
+        },
+        actions = {
+            val cancel = rememberAdDialogDismissAction(onDismiss)
+            val save = rememberAdDialogDismissAction {
+                if (minChars != null && maxChars != null && !rangeIsReversed) onSave(minChars, maxChars)
+            }
+            AsterPillButton(text = "取消", compact = true, onClick = cancel)
+            AsterPillButton(
+                text = "保存",
+                compact = true,
+                primary = true,
+                enabled = minChars != null && maxChars != null && !rangeIsReversed,
+                onClick = save
+            )
+        }
+    )
 }
 
 @Composable

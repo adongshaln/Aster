@@ -388,6 +388,7 @@ private fun ChatComposer(
             apiMode = apiMode,
             customSystemPrompt = customSystemPrompt,
             hasAttachments = historyHasAttachments || attachments.isNotEmpty(),
+            configuredMaxOutputTokens = contextUsage.limits?.outputTokens,
             onEnabledChange = onPromptInjectionToggle,
             onToggleEntry = onToggleInjectionEntry,
             onUpdateEntry = onUpdateInjectionEntry,
