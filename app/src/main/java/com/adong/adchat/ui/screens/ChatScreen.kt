@@ -302,7 +302,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val questionIndices by remember(vm) {
         derivedStateOf { vm.messages.mapIndexedNotNull { index, message -> index.takeIf { message.role == "user" } } }
     }
-    val questionTargets by remember(listState) {
+    val questionNavigation by remember(listState) {
         derivedStateOf {
             val layoutInfo = listState.layoutInfo
             val visibleItems = layoutInfo.visibleItemsInfo
@@ -320,7 +320,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     .map { it.index }
                     .filter { it in questionIndices }
                     .toSet()
-            )
+            ) to currentQuestionNumber(questionIndices, anchorItemIndex)
         }
     }
     val regeneratableMessageId by remember(vm) {
@@ -438,22 +438,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         ChatHeader(
             vm, onOpenDrawer, onSwitchModel = { showSwitcher = true },
-            showNavigation = questionIndices.size > 1,
             canExportMarkdown = hasMessages && !vm.isChatLoading,
-            previousEnabled = questionTargets.previous != null,
-            nextEnabled = questionTargets.next != null,
-            onPrevious = {
-                questionTargets.previous?.let { target ->
-                    autoFollow = false
-                    scope.launch { listState.animateScrollToItem(target) }
-                }
-            },
-            onNext = {
-                questionTargets.next?.let { target ->
-                    autoFollow = false
-                    scope.launch { listState.animateScrollToItem(target) }
-                }
-            },
             onExportMarkdown = {
                 vm.buildConversationMarkdownExport()?.let { (filename, bytes) ->
                     val file = ChatFileAttachment(
@@ -582,6 +567,23 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     }
                 }
             }
+            val (questionTargets, questionNumber) = questionNavigation
+            QuestionNavCapsule(
+                visible = questionIndices.size > 1 && !composerFocused,
+                targets = questionTargets,
+                questionNumber = questionNumber,
+                questionCount = questionIndices.size,
+                bottomClearance = composerHeight + clawdExtraClearance + 76.dp,
+                onNavigate = { target ->
+                    val messageId = vm.messages.getOrNull(target)?.id
+                    autoFollow = false
+                    scope.launch {
+                        listState.animateScrollToItem(target)
+                        highlightedMessageId = messageId
+                    }
+                },
+                modifier = Modifier.matchParentSize()
+            )
             ConversationReadingVeil(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 28.dp)
             )
@@ -915,12 +917,7 @@ private fun ChatHeader(
     vm: MainViewModel,
     onOpenDrawer: () -> Unit,
     onSwitchModel: () -> Unit,
-    showNavigation: Boolean,
     canExportMarkdown: Boolean,
-    previousEnabled: Boolean,
-    nextEnabled: Boolean,
-    onPrevious: () -> Unit,
-    onNext: () -> Unit,
     onExportMarkdown: () -> Unit
 ) {
     var showActions by remember { mutableStateOf(false) }
@@ -937,7 +934,7 @@ private fun ChatHeader(
     ) {
         val motionEnabled = LocalAsterMotionEnabled.current
         AnimatedVisibility(
-            visible = showNavigation || canExportMarkdown,
+            visible = canExportMarkdown,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
             exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
         ) {
@@ -945,22 +942,14 @@ private fun ChatHeader(
         }
         AsterIconButton(Icons.Outlined.AddComment, "新建对话", { vm.newConversation() }, enabled = !vm.isChatLoading)
     }
-    if (showActions) AdActionSheet(
-        title = "对话操作", subtitle = "按提问定位，或导出整段对话",
-        actions = buildList {
-            if (showNavigation) {
-                add(AdActionOption("previous", "回到上一个提问", icon = Icons.Rounded.KeyboardArrowUp, enabled = previousEnabled))
-                add(AdActionOption("next", "前往下一个提问", icon = Icons.Rounded.KeyboardArrowDown, enabled = nextEnabled))
-            }
-            if (canExportMarkdown) {
-                add(AdActionOption("export_md", "导出为 Markdown", "保存包含思考过程与参考来源的完整问答记录", icon = Icons.Rounded.FileDownload))
-            }
-        },
+    if (showActions && canExportMarkdown) AdActionSheet(
+        title = "对话操作", subtitle = "导出当前对话记录",
+        actions = listOf(
+            AdActionOption("export_md", "导出为 Markdown", "保存包含思考过程与参考来源的完整问答记录", icon = Icons.Rounded.FileDownload)
+        ),
         onAction = {
             showActions = false
             when (it.id) {
-                "previous" -> onPrevious()
-                "next" -> onNext()
                 "export_md" -> onExportMarkdown()
             }
         },
