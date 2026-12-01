@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-4.3.5%20(build%2090)-D97757?style=flat-square&labelColor=262624" alt="Release 4.3.5" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-4.4.0%20(build%2091)-D97757?style=flat-square&labelColor=262624" alt="Release 4.4.0 (build 91)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -33,7 +33,7 @@ Aster 的所有界面遵循同一套物理与材质法则，不允许任何生�
     </td>
     <td width="34%" valign="top">
       <h4>03 · 文学衬线与纸面</h4>
-      <p>暖纸画布（<code>#F5F3EF</code>）、轻盈纸面（<code>#FFFDFA</code>）与墨色主操作，搭配衬线标题和分层正文排版；深色模式单独处理表面与文字层次。输入胶囊上的原生像素伙伴 <b>Clawd</b> 跟随你的敲击、停顿与模型吐字律动。</p>
+      <p>暖纸画布（<code>#F5F3EF</code>）、轻盈纸面（<code>#FFFDFA</code>）与墨色主操作，搭配衬线标题和零字距的无衬线正文。人物专名以陶土色底线呈现，深色模式单独处理表面与文字层次。输入胶囊上的原生像素伙伴 <b>Clawd</b> 跟随你的敲击、停顿与模型吐字律动。</p>
     </td>
   </tr>
 </table>
@@ -52,11 +52,13 @@ Aster 的所有界面遵循同一套物理与材质法则，不允许任何生�
 - **多协议自由路由**：原生支持 OpenAI **Responses API**、**Chat Completions** 与 **Anthropic Messages**（含原生联网搜索与委托搜索模型路由，完整保留信源引用）。
 - **全彩厂商艺术字标与错峰计费**：内置 26 家主流大模型厂商全彩徽标与定制艺术字组合（Combine Lockup）、48 条模型家族与档位中文简介、DeepSeek 错峰优惠时段实时倒计时，以及支持人民币（`¥`）/美元（`$`）切换与自定义单价表的精准计费系统。
 - **无干扰思考手风琴**：推理模型的思考链实时独立流式呈现，正文开始输出时自动平滑折叠，绝不混入历史上下文污染后续轮次；断流中断后支持原位安全续写。
+- **会话内查找**支持搜索正文和思考内容，跳转并高亮匹配消息。**无损分叉**可从已完成的消息创建新会话，保留截至该处的历史。
 - **弹性输入胶囊**：聚焦弹性展开，悬浮滑轨支持连续拖动调节模型思考强度（松手吸附受支持档位，最高档绽放有限时长星芒流光），并支持最多 1M 自定义上下文预算与独立快速模型的淡色内联输入预测。
 
 ### 3. 剧情 RP —— 角色卡与独立会话
 - **角色与上下文配置**：导入角色卡，选择开场白、用户人设、世界书和酒馆预设，按剧情会话保存配置。
 - **回复与会话管理**：支持重生成、回复切换、续写、代写、消息编辑和会话分支；会话按文件独立保存，生成中保存断点。
+- **侧边导航胶囊**可收回，支持在当前聊天的提问或当前剧情的回合间快速定位。剧情与聊天正文采用一致的页面边距。
 - **卡片呈现与权限**：支持剧情 HTML 状态栏、正则、模板及本地 helper 资源；卡片脚本需要明确授权，无脚本授权的状态栏仍能正常展开与测量高度。
 
 旧故事工作区已废弃，不再作为当前功能入口。剧情 RP 与其数据结构、交互流程分别维护。
