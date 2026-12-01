@@ -55,14 +55,21 @@ object DocumentImport {
         return result
     }
 
-    internal fun boundedBytes(input: InputStream, max: Int): ByteArray {
-        val out=ByteArrayOutputStream();val buffer=ByteArray(8192)
-        while(true) {
-            val n=input.read(buffer);if(n<0)break
-            require(out.size()+n<=max) { "文件过大，请拆分后导入（原文件最多 10 MB）" }
-            out.write(buffer,0,n)
+    internal fun boundedBytes(
+        input: InputStream,
+        max: Int,
+        overflowMessage: String = "文件过大，请拆分后导入（原文件最多 10 MB）"
+    ): ByteArray {
+        val output = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        while (true) {
+            val remaining = max - output.size()
+            val count = input.read(buffer, 0, if (remaining < buffer.size) remaining + 1 else buffer.size)
+            if (count < 0) break
+            require(count <= remaining) { overflowMessage }
+            output.write(buffer, 0, count)
         }
-        return out.toByteArray()
+        return output.toByteArray()
     }
 
     internal fun decodeText(bytes: ByteArray): String {

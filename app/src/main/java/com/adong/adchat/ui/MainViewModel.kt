@@ -2741,9 +2741,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (declaredSize != null && declaredSize!! > MAX_CHAT_RAW_BYTES) {
             throw IllegalArgumentException("单张对话图片不能超过 20 MB")
         }
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalArgumentException("无法读取对话图片")
-        if (bytes.size > MAX_CHAT_RAW_BYTES) throw IllegalArgumentException("单张对话图片不能超过 20 MB")
+        val bytes = resolver.openInputStream(uri)?.use {
+            DocumentImport.boundedBytes(it, MAX_CHAT_RAW_BYTES, "单张对话图片不能超过 20 MB")
+        } ?: throw IllegalArgumentException("无法读取对话图片")
         val mime = resolver.getType(uri).orEmpty().ifBlank { "image/jpeg" }
         if (!mime.startsWith("image/", ignoreCase = true)) throw IllegalArgumentException("所选文件不是图片")
 

@@ -86,6 +86,27 @@ class MainViewModelStateTest {
         assertEquals("data:image/jpeg;base64,AQID", requestedImageUrl())
     }
 
+    @Test fun unreportedImageSizeStopsReadingAtTheLimitAndReleasesTheComposer() {
+        val limit = 20 * 1024 * 1024
+        val uri = android.net.Uri.parse("content://chat-audit/unknown-size")
+        var consumed = 0
+        val stream = object : java.io.InputStream() {
+            override fun read(): Int = error("Expected a buffered read")
+            override fun read(bytes: ByteArray, offset: Int, length: Int): Int {
+                if (consumed >= limit * 2) return -1
+                consumed += length
+                return length
+            }
+        }
+        shadowOf(application.contentResolver).registerInputStream(uri, stream)
+        val vm = createViewModel()
+        vm.attachChatImages(listOf(uri))
+        await { !vm.isChatAttachmentLoading }
+        assertEquals(limit + 1, consumed)
+        assertTrue(vm.chatAttachments.isEmpty())
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun retryFailedImageOnlyTurnPreservesTheImage() {
         server.enqueue(completion("图片已收到"))
         val vm = createViewModel()
