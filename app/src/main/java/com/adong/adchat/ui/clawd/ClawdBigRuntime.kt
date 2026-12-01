@@ -213,8 +213,8 @@ class ClawdBigRuntime(
 
     private fun needsPhysicsLoop(): Boolean =
         dragging || held || ballisticSteps != null || walkActive ||
-            clipId == "compose" || clipId == "write" || clipId == "sitWrite" || clipId == "writeHeld" ||
-            rhythmDy != 0.0 || rhythmDx != 0.0 || writeRate != 1.0
+            (!isReducedMotion() && (clipId == "compose" || clipId == "write" ||
+                clipId == "sitWrite" || clipId == "writeHeld" || rhythmDy != 0.0 || rhythmDx != 0.0 || writeRate != 1.0))
 
     private fun syncPileBigState() {
         pile.setBigGrounded(isBigGrounded(), bigLeftInBand(), walking = isWalking())

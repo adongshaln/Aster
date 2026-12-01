@@ -141,6 +141,10 @@ fun ClawdBigOverlay(
     }
 
     ForegroundEffect(runtime, rig, palArgb, motionEnabled) {
+        if (!motionEnabled) {
+            frame = staticRestFrame(rig, spriteCache, win, symPivot)
+            return@ForegroundEffect
+        }
         var frameT = 0L
         var idleEnteredAtMs = -1L
         // Draw initial frame immediately on mount/theme change.
@@ -150,14 +154,10 @@ fun ClawdBigOverlay(
         if (initVisual.clipId == null && initVisual.rhythmDy == 0.0 && initVisual.rhythmDx == 0.0) {
             idleEnteredAtMs = initNow
         }
-        frame = if (!motionEnabled && initVisual.clipId == null) {
-            staticRestFrame(rig, spriteCache, win, symPivot)
-        } else {
-            computeFrame(
-                rig, spriteCache, win, symPivot, session, initVisual, initNow,
-                idleElapsedMs = if (idleEnteredAtMs >= 0L) 0L else IDLE_SETTLE_BREATH_MS,
-            )
-        }
+        frame = computeFrame(
+            rig, spriteCache, win, symPivot, session, initVisual, initNow,
+            idleElapsedMs = if (idleEnteredAtMs >= 0L) 0L else IDLE_SETTLE_BREATH_MS,
+        )
         while (true) {
             // Drain any stale wake signal before sampling current visual state so a concurrent
             // runtime.onChanged never gets missed by the wait below.
@@ -169,16 +169,7 @@ fun ClawdBigOverlay(
                 checkVisual.rhythmDx == 0.0 &&
                 ghosts.isEmpty()
             var wokeBySignal = false
-            if (!motionEnabled) {
-                if (isPureIdle) {
-                    frame = staticRestFrame(rig, spriteCache, win, symPivot)
-                    frameWake.receive()
-                    wokeBySignal = true
-                } else {
-                    idleEnteredAtMs = -1L
-                    withFrameNanos { }
-                }
-            } else if (isPureIdle) {
+            if (isPureIdle) {
                 if (idleEnteredAtMs < 0L) idleEnteredAtMs = checkNow
                 val idleElapsed = (checkNow - idleEnteredAtMs).coerceAtLeast(0L)
                 // 完成一次温和呼吸收尾后，空闲静置期间直接休眠到下一次眨眼关键帧或状态变化，
@@ -190,7 +181,7 @@ fun ClawdBigOverlay(
                 withFrameNanos { }
             }
             val nowMs = android.os.SystemClock.elapsedRealtime()
-            if (nowMs == frameT && motionEnabled && !wokeBySignal) {
+            if (nowMs == frameT && !wokeBySignal) {
                 yield()
                 continue
             }
@@ -203,19 +194,17 @@ fun ClawdBigOverlay(
             var s = session
             if (s.seq != v.seq || s.clipId != v.clipId) {
                 // 换剪辑：上一帧还在的道具层甩出去（原版 clawdRigDropProps 的 drop 动画）
-                if (motionEnabled) {
-                    val props = frame.parts.filter { it.part == "propA" || it.part == "propB" }
-                    if (props.isNotEmpty()) {
-                        ghosts = ghosts + props.map { p ->
-                            Ghost(
-                                part = p, bornAt = nowMs,
-                                dir = if (s.mirror) -1 else 1,
-                                id = ghostSpawn.incrementAndGet(),
-                            )
-                        }
+                val props = frame.parts.filter { it.part == "propA" || it.part == "propB" }
+                if (props.isNotEmpty()) {
+                    ghosts = ghosts + props.map { p ->
+                        Ghost(
+                            part = p, bornAt = nowMs,
+                            dir = if (s.mirror) -1 else 1,
+                            id = ghostSpawn.incrementAndGet(),
+                        )
                     }
-                    ghosts = ghosts.filter { nowMs - it.bornAt < GHOST_MS }
                 }
+                ghosts = ghosts.filter { nowMs - it.bornAt < GHOST_MS }
                 s = ClipSession(seq = v.seq, clipId = v.clipId, mirror = v.mirror, startMs = v.startMs, rate = v.rate)
                 session = s
                 idleEnteredAtMs = if (v.clipId == null && v.rhythmDy == 0.0 && v.rhythmDx == 0.0) nowMs else -1L
@@ -238,11 +227,7 @@ fun ClawdBigOverlay(
                 idleEnteredAtMs = -1L
             }
             val idleElapsed = if (idleEnteredAtMs >= 0L) (nowMs - idleEnteredAtMs).coerceAtLeast(0L) else IDLE_SETTLE_BREATH_MS
-            frame = if (!motionEnabled && s.clipId == null) {
-                staticRestFrame(rig, spriteCache, win, symPivot)
-            } else {
-                computeFrame(rig, spriteCache, win, symPivot, s, v, nowMs, idleElapsed)
-            }
+            frame = computeFrame(rig, spriteCache, win, symPivot, s, v, nowMs, idleElapsed)
         }
     }
 

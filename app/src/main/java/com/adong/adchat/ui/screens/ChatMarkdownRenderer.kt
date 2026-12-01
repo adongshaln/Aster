@@ -118,12 +118,15 @@ private fun rememberBufferedStreamingText(
                     val now = withFrameNanos { it }
                     val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                     lastNanos = now
-                    target = latestContent
-                    if (!target.startsWith(displayed)) {
-                        displayed = target
-                        charBudget = 0f
-                        if (target.isNotEmpty()) latestOnAdvanced()
-                        break
+                    val updated = latestContent
+                    if (updated !== target) {
+                        target = updated
+                        if (!target.startsWith(displayed)) {
+                            displayed = target
+                            charBudget = 0f
+                            if (target.isNotEmpty()) latestOnAdvanced()
+                            break
+                        }
                     }
                     val backlog = target.length - displayed.length
                     if (backlog <= 0) break
@@ -151,16 +154,20 @@ private fun rememberBufferedStreamingText(
                 return@LaunchedEffect
             }
             animating = true
+            var target = initialTarget
             var charBudget = 0f
             var lastNanos = withFrameNanos { it }
             while (displayed != latestContent) {
                 val now = withFrameNanos { it }
                 val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
                 lastNanos = now
-                val target = latestContent
-                if (!target.startsWith(displayed)) {
-                    displayed = target
-                    break
+                val updated = latestContent
+                if (updated !== target) {
+                    target = updated
+                    if (!target.startsWith(displayed)) {
+                        displayed = target
+                        break
+                    }
                 }
                 val backlog = target.length - displayed.length
                 if (backlog <= 0) break

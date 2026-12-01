@@ -2,6 +2,7 @@ package com.adong.adchat.ui.screens
 
 import android.app.Activity
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -11,6 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -41,6 +43,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -82,6 +85,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
@@ -139,7 +143,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var showSwitcher by remember { mutableStateOf(false) }
     var showIllustrationService by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
-    var pendingEditResend by remember { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
+    var pendingEditResend by remember(activeConversationId) { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
     var highlightedMessageId by remember(activeConversationId) { mutableStateOf<Long?>(null) }
     var searchOpen by remember(activeConversationId) { mutableStateOf(false) }
     var searchQuery by remember(activeConversationId) { mutableStateOf("") }
@@ -147,6 +151,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var searchNavigationStep by remember(activeConversationId) { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val contextModel = vm.chatProfile.chatModel
+    var browsingHistory by remember(activeConversationId) { mutableStateOf(false) }
     var autoFollow by remember(activeConversationId) { mutableStateOf(true) }
     val imageFrames = remember { mutableMapOf<String, Pair<Int, Int>>() }
     var composerFocused by remember { mutableStateOf(false) }
@@ -191,7 +196,20 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val chatImagePicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(4)) { uris ->
         if (uris.isNotEmpty()) vm.attachChatImages(uris)
     }
-    val jumpToBottomVisible = rememberTowardBottomScrollVisible(listState)
+    fun closeSearch() {
+        searchOpen = false
+        searchQuery = ""
+        selectedSearchMessageId = null
+        highlightedMessageId = null
+    }
+    fun followNewReply() {
+        if (searchOpen) closeSearch()
+        autoFollow = true
+    }
+    BackHandler(enabled = searchOpen) { closeSearch() }
+    val jumpToBottomVisible by remember(listState) {
+        derivedStateOf { browsingHistory && !searchOpen && !autoFollow && listState.canScrollForward }
+    }
     val hasMessages by remember(vm) {
         derivedStateOf { vm.messages.isNotEmpty() }
     }
@@ -211,7 +229,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         searchNavigationStep++
     }
     val questionIndices by remember(vm) {
-        derivedStateOf { vm.messages.mapIndexedNotNull { index, message -> index.takeIf { message.role == "user" } } }
+        derivedStateOf { vm.messages.mapIndexedNotNull { index, message -> index.takeIf { message.role == "user" && !message.isContinuation } } }
     }
     val questionNavigation by remember(listState) {
         derivedStateOf {
@@ -279,12 +297,13 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     LaunchedEffect(activeConversationId, listState, vm.pendingScrollToMessageId) {
         val targetId = vm.pendingScrollToMessageId ?: return@LaunchedEffect
         val targetIndex = vm.messages.indexOfFirst { it.id == targetId }
-        vm.pendingScrollToMessageId = null
         if (targetIndex >= 0) {
+            browsingHistory = true
             autoFollow = false
             listState.scrollToItem(targetIndex)
             highlightedMessageId = targetId
         }
+        vm.pendingScrollToMessageId = null
     }
 
     LaunchedEffect(listState, searchOpen, searchQuery, searchTarget, searchNavigationStep) {
@@ -292,6 +311,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         highlightedMessageId = null
         val match = searchTarget ?: return@LaunchedEffect
         selectedSearchMessageId = match.messageId
+        browsingHistory = true
         autoFollow = false
         withFrameNanos { }
         listState.animateScrollToItem(match.messageIndex)
@@ -308,9 +328,20 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         snapshotFlow {
             Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward)
         }.collect { (dragging, scrolling, canScrollForward) ->
-            if (dragging) autoFollow = false
-            // Reaching the end during a fling happens after drag release; observe the end too.
-            else if (!scrolling && !canScrollForward && !searchOpen) autoFollow = true
+            if (dragging) {
+                browsingHistory = true
+                autoFollow = false
+            } else if (!scrolling && !canScrollForward && !searchOpen) {
+                autoFollow = true
+                browsingHistory = false
+            }
+        }
+    }
+
+    LaunchedEffect(activeConversationId) {
+        // A final chunk can add a table and an action row after the last streaming frame.
+        snapshotFlow { vm.isChatLoading }.drop(1).collect { loading ->
+            if (!loading) streamScrollSignals.tryEmit(Unit)
         }
     }
 
@@ -388,17 +419,14 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             },
             matchIndex = searchMatchIndex,
             matchCount = searchMatches.size,
+            excerpt = searchTarget?.excerpt,
             onPrevious = { navigateSearch(-1) },
             onNext = { navigateSearch(1) },
-            onClose = {
-                searchOpen = false
-                searchQuery = ""
-                selectedSearchMessageId = null
-                highlightedMessageId = null
-            }
+            onClose = ::closeSearch
         )
         Box(Modifier.weight(1f).fillMaxWidth().imePadding()
             .onGloballyPositioned { chatAnchorState.value = it.boundsInWindow() }) {
+            val reserveQuestionNav = questionIndices.size > 1
             val hasPendingQuestion = vm.pendingQuestion != null
             val clawdExtraClearance = if (hasPendingQuestion) 0.dp else ClawdPileBandHeight
             Box(
@@ -447,14 +475,15 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                     ) { message ->
                                         ChatMessageItem(
                                             message = message,
+                                            reserveQuestionNav = reserveQuestionNav,
                                             canRegenerate = message.id == regeneratableMessageId,
                                             canRetry = message.id == retryableMessageId,
                                             canFork = !vm.isChatLoading && !message.isStreaming && !message.isError,
                                             highlighted = message.id == highlightedMessageId,
                                             billingCurrency = billingCurrency,
                                             customBillingRows = customBillingRows,
-                                            onRetry = { vm.retryMessage(message.id) },
-                                            onRegenerate = { vm.regenerateMessage(message.id) },
+                                            onRetry = { followNewReply(); vm.retryMessage(message.id) },
+                                            onRegenerate = { followNewReply(); vm.regenerateMessage(message.id) },
                                             onFork = { vm.forkConversationFromMessage(message.id) },
                                             onCancelIllustration = { vm.cancelChatIllustration(message.id) },
                                             onRetryIllustration = { vm.retryChatIllustration(message.id) },
@@ -488,7 +517,19 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                                 })
                                             },
                                             onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
+                                            onPreviousLaidOut = { top, height ->
+                                                val area = chatAnchorState.value
+                                                if (area != null) {
+                                                    val margin = with(density) { 16.dp.toPx() }
+                                                    val bottom = area.bottom - composerHeightPx -
+                                                        with(density) { clawdExtraClearance.toPx() } - margin
+                                                    val overflow = (top + height - bottom)
+                                                        .coerceAtMost(top - area.top - margin)
+                                                    if (overflow > 0f) scope.launch { listState.animateScrollBy(overflow) }
+                                                }
+                                            },
                                             onDetailsExpanded = {
+                                                browsingHistory = false
                                                 autoFollow = false
                                                 val index = vm.messages.indexOfFirst { it.id == message.id }
                                                 if (index >= 0) scope.launch {
@@ -516,6 +557,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 bottomClearance = composerHeight + clawdExtraClearance + 76.dp,
                 onNavigate = { target ->
                     val messageId = vm.messages.getOrNull(target)?.id
+                    browsingHistory = true
                     autoFollow = false
                     scope.launch {
                         listState.animateScrollToItem(target)
@@ -531,7 +573,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 vm = vm,
                 composerFocusRequester = composerFocusRequester,
                 onComposerHeightPx = { composerHeightPx = it },
-                onAutoFollow = { autoFollow = true },
+                onAutoFollow = ::followNewReply,
                 onShowSwitcher = { showSwitcher = true },
                 onShowIllustrationService = { showIllustrationService = true },
                 onShowContextDialog = { showContextDialog = true },
@@ -539,7 +581,10 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     chatImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 },
                 onPickDocument = { chatDocumentPicker.launch(com.adong.adchat.data.DocumentImport.mimeTypes) },
-                onFocusChange = { composerFocused = it },
+                onFocusChange = { focused ->
+                    composerFocused = focused
+                    if (focused && searchOpen) closeSearch()
+                },
                 onSurfaceBounds = { formAnchorState.value = it },
                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
             )
@@ -773,6 +818,7 @@ private fun InChatSearchBar(
     onQueryChange: (String) -> Unit,
     matchIndex: Int,
     matchCount: Int,
+    excerpt: String?,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit
@@ -782,6 +828,18 @@ private fun InChatSearchBar(
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     var searchFocused by remember { mutableStateOf(false) }
+    val ime = WindowInsets.ime
+    val density = LocalDensity.current
+    val currentOnClose by rememberUpdatedState(onClose)
+    LaunchedEffect(visible, searchFocused) {
+        if (!visible || !searchFocused) return@LaunchedEffect
+        // The IME can consume system Back before the activity's BackHandler on Android 14.
+        var wasVisible = false
+        snapshotFlow { ime.getBottom(density) > 0 }.collect { imeVisible ->
+            if (wasVisible && !imeVisible) currentOnClose()
+            wasVisible = imeVisible
+        }
+    }
     LaunchedEffect(visible) {
         if (visible) {
             withFrameNanos { }
@@ -805,50 +863,63 @@ private fun InChatSearchBar(
             color = Surface,
             border = BorderStroke(0.8.dp, Hairline)
         ) {
-            Row(
-                Modifier.padding(start = 12.dp, end = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(Icons.Rounded.Search, contentDescription = null, Modifier.size(18.dp), tint = MutedInk)
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(horizontal = 8.dp)
-                        .focusRequester(focusRequester)
-                        .onFocusChanged { searchFocused = it.isFocused }
-                        .semantics { contentDescription = "搜索关键词" },
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
-                    singleLine = true,
-                    cursorBrush = SolidColor(Accent),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
-                    decorationBox = { input ->
-                        Box(contentAlignment = Alignment.CenterStart) {
-                            if (query.isEmpty()) {
-                                Text(
-                                    "搜索关键词",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MutedInk,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+            Column {
+                Row(
+                    Modifier.padding(start = 12.dp, end = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, Modifier.size(18.dp), tint = MutedInk)
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                            .focusRequester(focusRequester)
+                            .onFocusChanged { searchFocused = it.isFocused }
+                            .semantics { contentDescription = "搜索关键词" },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
+                        singleLine = true,
+                        cursorBrush = SolidColor(Accent),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                        decorationBox = { input ->
+                            Box(contentAlignment = Alignment.CenterStart) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        "搜索关键词",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MutedInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                input()
                             }
-                            input()
                         }
-                    }
-                )
-                Text(
-                    "${matchIndex + 1}/$matchCount",
-                    color = MutedInk,
-                    style = MaterialTheme.typography.labelMedium.copy(
-                        fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"
                     )
+                    if (query.isNotBlank()) {
+                        Text(
+                            if (matchCount == 0) "无匹配" else "${matchIndex + 1}/$matchCount",
+                            color = MutedInk,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"
+                            )
+                        )
+                    }
+                    AsterIconButton(Icons.Rounded.ArrowUpward, "上一条命中", onPrevious, enabled = matchCount > 0)
+                    AsterIconButton(Icons.Rounded.ArrowDownward, "下一条命中", onNext, enabled = matchCount > 0)
+                    if (query.isNotEmpty()) {
+                        AsterIconButton(Icons.Rounded.Clear, "清空关键词", { onQueryChange("") })
+                    } else {
+                        AsterIconButton(Icons.Rounded.Close, "关闭查找", onClose)
+                    }
+                }
+                if (excerpt != null) Text(
+                    excerpt, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                    color = Ink, style = MaterialTheme.typography.bodySmall,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis
                 )
-                AsterIconButton(Icons.Rounded.ArrowUpward, "上一条命中", onPrevious, enabled = matchCount > 0)
-                AsterIconButton(Icons.Rounded.ArrowDownward, "下一条命中", onNext, enabled = matchCount > 0)
-                AsterIconButton(Icons.Rounded.Close, "关闭查找", onClose)
             }
         }
     }
@@ -1010,6 +1081,7 @@ internal fun EmptyChat(
 @Composable
 private fun ChatMessageItem(
     message: ChatMessage,
+    reserveQuestionNav: Boolean,
     canRegenerate: Boolean,
     canRetry: Boolean,
     canFork: Boolean,
@@ -1022,6 +1094,7 @@ private fun ChatMessageItem(
     onSaveFile: (ChatFileAttachment) -> Unit,
     onStreamingTextAdvanced: () -> Unit,
     onDetailsExpanded: () -> Unit,
+    onPreviousLaidOut: (Float, Int) -> Unit,
     onEditResend: () -> Unit = {},
     onConfigureContext: () -> Unit = {},
     onQuoteReply: () -> Unit = {},
@@ -1073,8 +1146,10 @@ private fun ChatMessageItem(
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
+        // The list already has an 18 dp end inset. Keep actions outside the draggable capsule at every height.
+        val actionInset = if (reserveQuestionNav) QuestionNavEndClearance - 18.dp else 0.dp
         val messageWidth = if (user) {
-            Modifier.widthIn(max = 520.dp)
+            Modifier.padding(end = actionInset).widthIn(max = 520.dp)
         } else {
             Modifier.weight(1f).widthIn(max = 680.dp)
         }
@@ -1213,7 +1288,7 @@ private fun ChatMessageItem(
                     exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(Modifier.padding(end = actionInset), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (message.content.isNotBlank()) {
                                 ConversationCopyAction(message.content)
                                 if (!message.isError) {
@@ -1239,7 +1314,7 @@ private fun ChatMessageItem(
                                 ConversationMessageAction(Icons.Rounded.Refresh, "重新生成", onRegenerate, accent = true)
                             }
                             if (canFork) ConversationMessageAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉", onFork)
-                            if (message.profileName.isNotBlank() || message.usage != null) {
+                            if (message.profileName.isNotBlank() || message.usage != null || message.previousContent.isNotBlank()) {
                                 ConversationMessageAction(
                                     Icons.Rounded.MoreHoriz,
                                     if (showDetails) "收起" else "详情",
@@ -1261,19 +1336,21 @@ private fun ChatMessageItem(
                                         Icons.Rounded.History, if (showPrevious) "收起上一版" else "查看上一版",
                                         { showPrevious = !showPrevious }, accent = showPrevious
                                     )
-                                    AnimatedVisibility(
-                                        visible = showPrevious,
-                                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                                        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-                                    ) {
+                                    if (showPrevious) {
+                                        var revealed by remember { mutableStateOf(false) }
                                         Surface(
                                             color = SurfaceInset.copy(alpha = .7f), contentColor = Ink,
                                             shape = AsterShape.control,
                                             modifier = Modifier.fillMaxWidth().padding(top = 7.dp)
                                         ) {
                                             Text(
-                                                message.previousContent,
-                                                Modifier.padding(11.dp),
+                                                remember(message.previousContent) { stripNameMarks(message.previousContent) },
+                                                Modifier.onGloballyPositioned { coordinates ->
+                                                    if (!revealed) {
+                                                        revealed = true
+                                                        onPreviousLaidOut(coordinates.positionInWindow().y, coordinates.size.height)
+                                                    }
+                                                }.padding(11.dp),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = MutedInk
                                             )

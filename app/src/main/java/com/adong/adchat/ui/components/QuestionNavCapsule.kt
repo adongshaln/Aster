@@ -77,6 +77,7 @@ private const val DefaultQuestionNavFraction = 0.62f
 private val TopClearance = 14.dp
 private val ExpandedInset = 10.dp
 private val ExpandedWidth = 42.dp
+internal val QuestionNavEndClearance = ExpandedInset + ExpandedWidth + 4.dp
 private val ExpandedHeight = 112.dp
 private val MinExpandedHeight = 84.dp
 private val EarWidth = 18.dp

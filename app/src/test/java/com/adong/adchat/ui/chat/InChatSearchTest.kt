@@ -33,7 +33,7 @@ class InChatSearchTest {
             ChatMessage(id = 2, role = "assistant", content = "已确认", reasoning = "核对<n>路线</n>方向")
         )
 
-        assertEquals(listOf(InChatSearchMatch(1, 2)), findInChatMatches(messages, "核对路线"))
+        assertEquals(listOf(InChatSearchMatch(1, 2, "思考 · 核对路线方向")), findInChatMatches(messages, "核对路线"))
         assertTrue(findInChatMatches(messages, "").isEmpty())
         assertTrue(findInChatMatches(messages, " \t\n").isEmpty())
     }
