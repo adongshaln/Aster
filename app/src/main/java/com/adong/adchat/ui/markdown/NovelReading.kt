@@ -246,8 +246,8 @@ internal fun readingSpans(text: String, streaming: Boolean = false): List<Readin
     return result
 }
 
-internal fun stripNameMarks(text: String): String = buildString(text.length) {
-    readingSpans(text).forEach { span ->
+internal fun stripNameMarks(text: String, streaming: Boolean = false): String = buildString(text.length) {
+    readingSpans(sanitizeDisplayText(text), streaming).forEach { span ->
         append(when (span) {
             is ReadingSpan.Text -> span.value
             is ReadingSpan.Name -> span.value

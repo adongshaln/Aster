@@ -80,7 +80,7 @@ class NovelReadingTest {
         val code = "`<n>foo</n>` 和 `` `*+-foo*+-` ``\r\n" +
             "````html\r\n<n>示例</n>\r\n```\r\n*+-示例*+-\r\n````\r\n" +
             "  ~~~kotlin\r\nval name = \"/..示例../\"\r\n  ~~~\r\n"
-        val original = "<N>沈青</N>、＜n＞秦川＜/N＞、*+-林晚*+-、/..顾宁../\r\n$code<n>柳白</n>，<n>未关闭"
+        val original = "<\u2060N>沈\u200b青</N>、＜n＞秦川＜/N＞、*+-林晚*+-、/..顾宁../\r\n$code<n>柳白</n>，<n>未关闭"
         assertEquals("沈青、秦川、林晚、顾宁\r\n${code}柳白，<n>未关闭", stripNameMarks(original))
         assertEquals("```\n<n>代码</n>", stripNameMarks("```\n<n>代码</n>"))
         val quotedCode = "说明 `\n> ```\n> `\n> <n>代码</n>\n> ```\n"
@@ -91,7 +91,7 @@ class NovelReadingTest {
     fun quoteReplyTruncatesOnlyAfterCleaningNameMarksAndWhitespace() {
         val opening = "门外是沈青 和林晚。"
         val tail = "风".repeat(96 - opening.length)
-        val source = " \n门外是<n>沈青</n>\n\t和*+-林晚*+-。$tail"
+        val source = " \n门外是<n>沈\u200b青</n>\n\t和*+-林晚*+-。$tail"
         assertEquals(opening + tail, quoteReplySnippet(source))
         assertEquals("$opening$tail…", quoteReplySnippet("${source}雨"))
     }
@@ -99,7 +99,7 @@ class NovelReadingTest {
     @Test
     fun tableCopyStripsNamesAndKeepsInlineCodeExamples() {
         val table = parseMarkdownTableAt(
-            listOf("| 人物 | 示例 |", "| --- | --- |", "| <n>沈青</n> | `<n>foo</n>` |"),
+            listOf("| 人物 | 示例 |", "| --- | --- |", "| <n>沈\u2060青</n> | `<n>foo</n>` |"),
             headerIndex = 0
         )!!.table
         assertEquals("人物\t示例\n沈青\t`<n>foo</n>`", markdownTableToTsv(table))

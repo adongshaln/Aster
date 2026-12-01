@@ -564,6 +564,7 @@ fun ConversationReasoningPanel(
     val context = LocalContext.current
     val motionEnabled = LocalAsterMotionEnabled.current
     val thinkingLive = streaming && !bodyStarted
+    val visibleReasoning = remember(reasoning, thinkingLive) { stripNameMarks(reasoning, streaming = thinkingLive) }
     var expanded by rememberSaveable { mutableStateOf(thinkingLive) }
     var wasLive by rememberSaveable { mutableStateOf(false) }
     var copied by remember(reasoning) { mutableStateOf(false) }
@@ -612,7 +613,7 @@ fun ConversationReasoningPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (thinkingLive) "正在思考…" else "已思考 · ${reasoning.length} 字",
+                    text = if (thinkingLive) "正在思考…" else "已思考 · ${visibleReasoning.length} 字",
                     style = MaterialTheme.typography.labelLarge.copy(
                         fontWeight = FontWeight.Medium,
                         fontSize = 13.sp
@@ -634,7 +635,7 @@ fun ConversationReasoningPanel(
                 Spacer(Modifier.weight(1f))
                 Surface(
                     onClick = rememberAsterClick({
-                        if (safeCopyText(context, "Aster 思考过程", reasoning)) copied = true
+                        if (safeCopyText(context, "Aster 思考过程", visibleReasoning)) copied = true
                     }),
                     interactionSource = copyInteraction,
                     color = Color.Transparent,
@@ -690,7 +691,7 @@ fun ConversationReasoningPanel(
             ) {
                 val reasoningText: @Composable () -> Unit = {
                     Text(
-                        text = reasoning,
+                        text = visibleReasoning,
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedInk.copy(alpha = 0.85f),
                         lineHeight = 20.sp

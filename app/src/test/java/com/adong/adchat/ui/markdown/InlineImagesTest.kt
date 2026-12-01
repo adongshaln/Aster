@@ -6,6 +6,15 @@ import org.junit.Test
 
 class InlineImagesTest {
     @Test
+    fun adjacentAndOverlappingImageSyntaxRetainsEachCaptionOnce() {
+        val urls = (1..120).map { "https://example.org/$it.png" }
+        val markdown = urls.joinToString("") { "![散步]($it)" }
+        assertEquals(urls.map { InlinePiece.RemoteImage(it, "散步") }, splitInlineImages(markdown))
+        assertEquals(listOf(InlinePiece.Prose("沿河散步")), splitInlineImages("沿河散步"))
+        assertTrue(splitInlineImages(" \n ").isEmpty())
+    }
+
+    @Test
     fun markdownImageAndBareLinkBecomeImages() {
         val pieces = splitInlineImages("封面如下\n![](https://example.com/a.jpg)\n直链 https://cdn.example.com/b.png")
         assertEquals(InlinePiece.Prose("封面如下\n"), pieces[0])

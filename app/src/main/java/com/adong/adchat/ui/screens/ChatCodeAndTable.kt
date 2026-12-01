@@ -35,15 +35,19 @@ import com.adong.adchat.ui.markdown.stripNameMarks
 import com.adong.adchat.ui.theme.*
 
 @Composable
-internal fun CodeBlock(language: String?, code: String, selectable: Boolean) {
+internal fun CodeBlock(language: String?, code: String, selectable: Boolean, showCursor: Boolean) {
     val context = LocalContext.current
     var copied by remember(code) { mutableStateOf(false) }
     var softWrap by remember { mutableStateOf(false) }
     val totalLines = remember(code) { code.count { it == '\n' } + 1 }
     val collapsible = selectable && totalLines > 28
     var collapsed by remember(collapsible) { mutableStateOf(collapsible) }
-    val displayedCode = remember(code, collapsed) {
-        if (collapsed) code.lineSequence().take(20).joinToString("\n") + "\n…" else code
+    val displayedCode = remember(code, collapsed, showCursor) {
+        when {
+            collapsed -> code.lineSequence().take(20).joinToString("\n") + "\n…"
+            showCursor -> "$code  ▍"
+            else -> code
+        }
     }
     LaunchedEffect(copied) {
         if (copied) {

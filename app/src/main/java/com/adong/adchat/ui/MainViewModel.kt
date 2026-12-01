@@ -1848,9 +1848,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!messages[index].isError) return
         val previousUser = messages.take(index).lastOrNull { it.role == "user" } ?: return
-        messages.removeAt(index)
+        val failedReply = messages.removeAt(index)
         messages.indexOfLast { it.id == previousUser.id }.takeIf { it >= 0 }?.let(messages::removeAt)
-        sendMessage(previousUser.content, systemNote = previousUser.isContinuation, attachmentsOverride = previousUser.attachments)
+        sendMessage(previousUser.content, assistantSeed = failedReply, systemNote = previousUser.isContinuation, attachmentsOverride = previousUser.attachments)
     }
 
     fun newConversation() {
@@ -1927,7 +1927,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Build a clean Markdown document for the active conversation. */
     fun buildConversationMarkdownExport(): Pair<String, ByteArray>? {
         if (messages.isEmpty()) return null
-        val title = conversations.firstOrNull { it.id == activeConversationId }?.title
+        val title = conversations.firstOrNull { it.id == activeConversationId }?.title?.let(::stripNameMarks)
             ?.takeIf { it.isNotBlank() } ?: "Aster-对话记录"
         val safeFileName = title.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").take(36).ifBlank { "Aster-对话记录" } + ".md"
         val md = buildString {
@@ -1937,13 +1937,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 append(roleHeader).append("\n\n")
                 if (msg.reasoning.isNotBlank()) {
                     append("<details><summary>思考过程</summary>\n\n")
-                    append(msg.reasoning.trim()).append("\n\n</details>\n\n")
+                    append(stripNameMarks(msg.reasoning.trim())).append("\n\n</details>\n\n")
                 }
                 append(stripNameMarks(msg.content.trim())).append("\n\n")
                 if (msg.citations.isNotEmpty()) {
                     append("**参考来源：**\n")
                     msg.citations.forEachIndexed { idx, c ->
-                        append("${idx + 1}. [${c.title}](${c.url})\n")
+                        append("${idx + 1}. [${stripNameMarks(c.title)}](${c.url})\n")
                     }
                     append("\n")
                 }

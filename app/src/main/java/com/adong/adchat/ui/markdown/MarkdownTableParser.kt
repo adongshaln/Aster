@@ -63,14 +63,6 @@ internal fun parseMarkdownTableAt(lines: List<String>, headerIndex: Int): Markdo
     )
 }
 
-internal fun containsMarkdownTable(text: String): Boolean {
-    val lines = text.lines()
-    for (index in 0 until lines.lastIndex) {
-        if (parseMarkdownTableAt(lines, index) != null) return true
-    }
-    return false
-}
-
 internal fun markdownTableToTsv(table: MarkdownTable): String = buildString {
     append(table.header.joinToString("\t", transform = ::tsvCell))
     table.rows.forEach { row ->

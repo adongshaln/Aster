@@ -417,6 +417,20 @@ class MainViewModelStateTest {
         assertNull(vm.pendingScrollToMessageId)
     }
 
+    @Test fun markdownExportCleansTitleReasoningAndBodyAndPreservesCodeAndEmoji() {
+        val original = savedConversationWithDraft().copy(title = "旧稿 · <n>沈青</n>", messages = listOf(
+            ChatMessage(role = "assistant", content = "*+-林\u2060晚*+- `<n>示例</n>` 👩‍💻",
+                reasoning = "请/..顾\u200b宁../核对", citations = listOf(ChatCitation("<n>来源</n>", "https://example.org")))
+        ))
+        ConversationStore(application).save(listOf(original))
+        val (filename, bytes) = requireNotNull(createViewModel().buildConversationMarkdownExport())
+        assertTrue(filename.contains("沈青"))
+        val markdown = bytes.toString(Charsets.UTF_8)
+        for (expected in listOf("# 旧稿 · 沈青", "请顾宁核对", "林晚 `<n>示例</n>` 👩‍💻", "[来源](https://example.org)")) {
+            assertTrue(markdown, expected in markdown)
+        }
+    }
+
     @Test fun forkTitleRemovesPreviousSuffixAndUsesFirstAvailableNumber() {
         assertEquals("旧标题 · 分支", buildForkedConversationTitle("旧标题", emptyList()))
         assertEquals("旧标题 · 分支", buildForkedConversationTitle("旧标题 · 分支 5", emptyList()))

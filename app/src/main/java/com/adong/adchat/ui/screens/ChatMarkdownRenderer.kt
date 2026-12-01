@@ -50,7 +50,6 @@ import com.adong.adchat.ui.markdown.MarkdownTable
 import com.adong.adchat.ui.markdown.ReadingSpan
 import com.adong.adchat.ui.markdown.backtickRunEnd
 import com.adong.adchat.ui.markdown.containsCjkOrFullwidth
-import com.adong.adchat.ui.markdown.containsMarkdownTable
 import com.adong.adchat.ui.markdown.emphasisSpanAllowed
 import com.adong.adchat.ui.markdown.inlineCodeSpanAt
 import com.adong.adchat.ui.markdown.isChapterHeading
@@ -223,19 +222,13 @@ internal fun RichMessageText(
     val visibleContent = buffered.text
     val writing = buffered.animating
 
-    if (writing && containsMarkdownTable(visibleContent)) {
-        StructuredMessageText(content = visibleContent, streaming = true, error = error)
-        return
-    }
-    if (writing && visibleContent.contains("```")) {
-        StructuredMessageText(content = visibleContent, streaming = true, error = error)
-        return
-    }
-    if (writing) {
+    // MarkdownTextBlock already parses tables. A second table parse here rescanned the
+    // entire answer on every reveal frame, including ordinary prose with no fence.
+    if (writing && !visibleContent.contains("```")) {
         MarkdownTextBlock(raw = visibleContent, showCursor = true, error = error)
-        return
+    } else {
+        StructuredMessageText(content = visibleContent, streaming = writing, error = error)
     }
-    StructuredMessageText(content = visibleContent, streaming = false, error = error)
 }
 
 internal fun splitFrozenFencePrefix(frozenPrefix: String): List<String> =
@@ -289,7 +282,8 @@ internal fun StructuredMessageText(
                             )
                         } else CodeBlock(
                             language = language,
-                            code = if (streaming && index == parts.lastIndex) "$code  ▍" else code,
+                            code = code,
+                            showCursor = streaming && index == parts.lastIndex,
                             selectable = !streaming
                         )
                     } else {
