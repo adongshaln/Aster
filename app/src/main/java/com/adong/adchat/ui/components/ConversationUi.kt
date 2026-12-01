@@ -894,7 +894,7 @@ private fun AttachmentImageLightbox(
                             translationY = offset.y + animatedDragY + startTy * (1f - p)
                             alpha = if (motionEnabled) (entryAlpha * 1.15f).coerceIn(0f, 1f) else 1f
                         }
-                        .transformable(transform)
+                        .transformable(state = transform, canPan = { scaleAnim.value > 1.02f })
                 )
                 AsterPillButton(
                     text = "关闭",

@@ -11,6 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.view.ViewCompat
@@ -233,6 +234,29 @@ class ChatAuditUiTest {
         }
     }
 
+    @Test fun sheetBodyFlingsAndModelSearchKeepThePanelOpen() {
+        chat(dark = true, history = history())
+        rule.onNodeWithContentDescription("输入选项").performClick()
+        rule.onNodeWithText("添加内容").performTouchInput { swipeDown() }
+        rule.onNodeWithText("提示词按需注入").performScrollTo().performClick()
+        val heading = rule.onNodeWithText("按需注入条目").performScrollTo().getUnclippedBoundsInRoot()
+        assertTrue((heading.right - heading.left) > (heading.bottom - heading.top) * 3)
+        rule.onNodeWithText("1500–2500 字").performScrollTo().performClick()
+        val custom = rule.onNodeWithText("自定义").performScrollTo()
+        capture("tiers-dark")
+        custom.performClick()
+        rule.onNodeWithText("自定义输出字数区间").assertIsDisplayed()
+        capture("length-dark")
+        rule.onNodeWithText("取消").performClick()
+        rule.onNodeWithContentDescription("关闭").performClick()
+        rule.onNodeWithTag("conversation-model-selector").performClick()
+        rule.onNodeWithText("可用模型").performTouchInput { swipeDown() }
+        rule.onNodeWithText("搜索模型 ID").performTextInput("audit-model-12")
+        rule.onNode(hasText("audit-model-12") and !hasSetTextAction()).assertIsDisplayed()
+        rule.onNodeWithText("选择对话模型").assertIsDisplayed()
+        capture("model-search-dark")
+    }
+
     @Test fun codeCopiesWithoutTheLiveCursorAndCompletedCodeCanWrapAndExpand() {
         val code = (1..31).joinToString("\n") { "val sample$it = $it" }
         val message = ChatMessage(role = "assistant", content = "```kotlin\n$code", isStreaming = true)
@@ -271,6 +295,45 @@ class ChatAuditUiTest {
             rule.waitUntil(10_000) { !vm.isChatLoading }
             rule.onNodeWithText("已按新预算回答。").assertIsDisplayed()
             assertEquals(1, server.requestCount)
+        }
+    }
+
+    @Test fun attachmentAndRemoteLightboxesZoomAndDismissFromTheReadingView() {
+        MockWebServer().use { server ->
+            val file = File(rule.activity.cacheDir, "river-path.png")
+            val bitmap = Bitmap.createBitmap(160, 120, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(android.graphics.Color.rgb(145, 165, 152))
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            try {
+                server.start()
+                repeat(2) {
+                    server.enqueue(MockResponse().setHeader("Content-Type", "image/png").setBody(okio.Buffer().write(file.readBytes())))
+                }
+                chat(history = listOf(
+                    ChatMessage(role = "user", content = "看看这条步道。", attachments = listOf(
+                        ChatImageAttachment(uri = Uri.fromFile(file).toString(), name = "步道照片", width = 160, height = 120))),
+                    ChatMessage(role = "assistant", content = "![河岸预览](${server.url("/river.png")})")
+                ))
+                for (name in listOf("步道照片", "河岸预览")) {
+                    rule.onNodeWithContentDescription(name).performScrollTo().performClick()
+                    rule.onNode(hasContentDescription(name) and hasAnyAncestor(isDialog())).assertIsDisplayed()
+                    val viewport = rule.onNode(isDialog())
+                    val close = rule.onNodeWithText("关闭").assertIsDisplayed()
+                    viewport.performTouchInput {
+                        val near = Offset(width * .08f, 0f)
+                        val far = Offset(width * .28f, 0f)
+                        pinch(center - near, center + near, center - far, center + far)
+                    }
+                    viewport.performTouchInput { swipe(center, Offset(center.x, height * .77f)) }
+                    close.assertIsDisplayed()
+                    viewport.performTouchInput { doubleClick() }
+                    viewport.performTouchInput { swipe(center, Offset(center.x, height * .77f)) }
+                    close.assertDoesNotExist()
+                }
+            } finally {
+                file.delete()
+            }
         }
     }
 

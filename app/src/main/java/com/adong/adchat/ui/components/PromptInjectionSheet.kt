@@ -448,19 +448,12 @@ fun PromptInjectionSheet(
             }
         }
 
-        // Header Row for Entries + Quick Actions
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth().padding(top = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+        Column(Modifier.fillMaxWidth().padding(top = 2.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("按需注入条目", style = MaterialTheme.typography.labelLarge, color = MutedInk)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    "按需注入条目",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MutedInk,
-                    modifier = Modifier.weight(1f)
-                )
                 AsterPillButton(
                     text = "新增",
                     icon = Icons.Rounded.Add,

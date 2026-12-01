@@ -14,6 +14,8 @@ import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
@@ -340,6 +342,7 @@ fun QuickModelSwitcher(
                                 shape = AsterShape.card,
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .semantics { contentDescription = model.id }
                                     .appleSpringPressable(
                                         pressedScale = 0.98f,
                                         enabled = modelSelectionEnabled,
