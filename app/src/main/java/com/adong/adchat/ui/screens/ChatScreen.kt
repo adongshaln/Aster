@@ -46,10 +46,14 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
@@ -66,9 +70,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
@@ -113,6 +119,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextAlign
@@ -145,7 +152,9 @@ import com.adong.adchat.ui.modelWorkingCaption
 import com.adong.adchat.ui.showModelWorkingFoot
 import com.adong.adchat.ui.waitingOnUser
 import com.adong.adchat.ui.ContextUsage
+import com.adong.adchat.ui.chat.findInChatMatches
 import com.adong.adchat.ui.chat.questionNavigationTargets
+import com.adong.adchat.ui.chat.stepInChatMatchIndex
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.components.AdChoiceOption
 import com.adong.adchat.ui.components.AdSelectionSheet
@@ -256,6 +265,10 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     var showContextDialog by remember { mutableStateOf(false) }
     var pendingEditResend by remember { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
     var highlightedMessageId by remember(activeConversationId) { mutableStateOf<Long?>(null) }
+    var searchOpen by remember(activeConversationId) { mutableStateOf(false) }
+    var searchQuery by remember(activeConversationId) { mutableStateOf("") }
+    var selectedSearchMessageId by remember(activeConversationId) { mutableStateOf<Long?>(null) }
+    var searchNavigationStep by remember(activeConversationId) { mutableIntStateOf(0) }
     val focusManager = LocalFocusManager.current
     val contextModel = vm.chatProfile.chatModel
     var autoFollow by remember(activeConversationId) { mutableStateOf(true) }
@@ -305,6 +318,21 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val jumpToBottomVisible = rememberTowardBottomScrollVisible(listState)
     val hasMessages by remember(vm) {
         derivedStateOf { vm.messages.isNotEmpty() }
+    }
+    val searchMatches by remember(vm, activeConversationId) {
+        derivedStateOf {
+            if (searchOpen && searchQuery.isNotBlank()) findInChatMatches(vm.messages.toList(), searchQuery)
+            else emptyList()
+        }
+    }
+    val searchMatchIndex = searchMatches.indexOfFirst { it.messageId == selectedSearchMessageId }
+        .takeIf { it >= 0 } ?: searchMatches.lastIndex
+    val searchTarget = searchMatches.getOrNull(searchMatchIndex)
+    fun navigateSearch(delta: Int) {
+        val next = stepInChatMatchIndex(searchMatchIndex, searchMatches.size, delta)
+        val match = searchMatches.getOrNull(next) ?: return
+        selectedSearchMessageId = match.messageId
+        searchNavigationStep++
     }
     val questionIndices by remember(vm) {
         derivedStateOf { vm.messages.mapIndexedNotNull { index, message -> index.takeIf { message.role == "user" } } }
@@ -365,7 +393,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 val wasEmpty = previousSize == 0
                 val grew = currentSize > previousSize
                 previousSize = currentSize
-                if (grew && vm.pendingScrollToMessageId == null && autoFollow && !userDragging) {
+                if (grew && vm.pendingScrollToMessageId == null && autoFollow && !userDragging && !searchOpen) {
                     if (wasEmpty) listState.scrollToItem(currentSize)
                     else listState.animateScrollToItem(currentSize)
                 }
@@ -383,6 +411,17 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         }
     }
 
+    LaunchedEffect(listState, searchOpen, searchQuery, searchTarget, searchNavigationStep) {
+        if (!searchOpen) return@LaunchedEffect
+        highlightedMessageId = null
+        val match = searchTarget ?: return@LaunchedEffect
+        selectedSearchMessageId = match.messageId
+        autoFollow = false
+        withFrameNanos { }
+        listState.animateScrollToItem(match.messageIndex)
+        highlightedMessageId = match.messageId
+    }
+
     LaunchedEffect(highlightedMessageId) {
         val current = highlightedMessageId ?: return@LaunchedEffect
         delay(1600L)
@@ -395,13 +434,13 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         }.collect { (dragging, scrolling, canScrollForward) ->
             if (dragging) autoFollow = false
             // Reaching the end during a fling happens after drag release; observe the end too.
-            else if (!scrolling && !canScrollForward) autoFollow = true
+            else if (!scrolling && !canScrollForward && !searchOpen) autoFollow = true
         }
     }
 
     LaunchedEffect(streamScrollSignals, activeConversationId, listState) {
         streamScrollSignals.conflate().collect {
-            if (vm.messages.isNotEmpty() && autoFollow && !userDragging && !composerFocused) {
+            if (vm.messages.isNotEmpty() && autoFollow && !userDragging && !composerFocused && !searchOpen) {
                 try {
                     withFrameNanos { }
                     val layoutInfo = listState.layoutInfo
@@ -434,7 +473,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
         }
             .distinctUntilChanged()
             .collect { (imeBottom, imeTargetBottom) ->
-                if (vm.messages.isNotEmpty() && autoFollow && !userDragging) {
+                if (vm.messages.isNotEmpty() && autoFollow && !userDragging && !searchOpen) {
                     // Preserve the accepted IME behaviour: the conversation follows every inset
                     // update so keyboard and content move together rather than serially.
                     listState.scrollToItem(vm.messages.size)
@@ -445,7 +484,9 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
         ChatHeader(
             vm, onOpenDrawer, onSwitchModel = { showSwitcher = true },
+            hasMessages = hasMessages,
             canExportMarkdown = hasMessages && !vm.isChatLoading,
+            onSearch = { searchOpen = true },
             onExportMarkdown = {
                 vm.buildConversationMarkdownExport()?.let { (filename, bytes) ->
                     val file = ChatFileAttachment(
@@ -460,6 +501,24 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                         putExtra(Intent.EXTRA_TITLE, filename)
                     })
                 }
+            }
+        )
+        InChatSearchBar(
+            visible = searchOpen,
+            query = searchQuery,
+            onQueryChange = {
+                searchQuery = it
+                selectedSearchMessageId = null
+            },
+            matchIndex = searchMatchIndex,
+            matchCount = searchMatches.size,
+            onPrevious = { navigateSearch(-1) },
+            onNext = { navigateSearch(1) },
+            onClose = {
+                searchOpen = false
+                searchQuery = ""
+                selectedSearchMessageId = null
+                highlightedMessageId = null
             }
         )
         Box(Modifier.weight(1f).fillMaxWidth().imePadding()
@@ -514,11 +573,13 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                             message = message,
                                             canRegenerate = message.id == regeneratableMessageId,
                                             canRetry = message.id == retryableMessageId,
+                                            canFork = !vm.isChatLoading && !message.isStreaming && !message.isError,
                                             highlighted = message.id == highlightedMessageId,
                                             billingCurrency = billingCurrency,
                                             customBillingRows = customBillingRows,
                                             onRetry = { vm.retryMessage(message.id) },
                                             onRegenerate = { vm.regenerateMessage(message.id) },
+                                            onFork = { vm.forkConversationFromMessage(message.id) },
                                             onCancelIllustration = { vm.cancelChatIllustration(message.id) },
                                             onRetryIllustration = { vm.retryChatIllustration(message.id) },
                                             onSaveIllustration = { vm.saveChatIllustration(message.id) },
@@ -572,7 +633,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             }
             val (questionTargets, questionNumber) = questionNavigation
             QuestionNavCapsule(
-                visible = questionIndices.size > 1 && !composerFocused,
+                visible = questionIndices.size > 1 && !composerFocused && !searchOpen,
                 targets = questionTargets,
                 questionNumber = questionNumber,
                 questionCount = questionIndices.size,
@@ -926,10 +987,13 @@ private fun ChatHeader(
     vm: MainViewModel,
     onOpenDrawer: () -> Unit,
     onSwitchModel: () -> Unit,
+    hasMessages: Boolean,
     canExportMarkdown: Boolean,
+    onSearch: () -> Unit,
     onExportMarkdown: () -> Unit
 ) {
-    var showActions by remember { mutableStateOf(false) }
+    var showActions by remember(vm.activeConversationId) { mutableStateOf(false) }
+    val canShowActions = hasMessages || canExportMarkdown
     val headerTitle by remember(vm) {
         derivedStateOf {
             if (vm.messages.isEmpty()) "Aster"
@@ -943,7 +1007,7 @@ private fun ChatHeader(
     ) {
         val motionEnabled = LocalAsterMotionEnabled.current
         AnimatedVisibility(
-            visible = canExportMarkdown,
+            visible = canShowActions,
             enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) else EnterTransition.None,
             exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None
         ) {
@@ -951,19 +1015,113 @@ private fun ChatHeader(
         }
         AsterIconButton(Icons.Outlined.AddComment, "新建对话", { vm.newConversation() }, enabled = !vm.isChatLoading)
     }
-    if (showActions && canExportMarkdown) AdActionSheet(
-        title = "对话操作", subtitle = "导出当前对话记录",
-        actions = listOf(
-            AdActionOption("export_md", "导出为 Markdown", "保存包含思考过程与参考来源的完整问答记录", icon = Icons.Rounded.FileDownload)
-        ),
+    if (showActions && canShowActions) AdActionSheet(
+        title = "对话操作", subtitle = "当前对话",
+        actions = buildList {
+            if (hasMessages) add(
+                AdActionOption("search", "会话内查找", "在当前对话中查找关键词并定位", icon = Icons.Rounded.Search)
+            )
+            if (canExportMarkdown) add(
+                AdActionOption("export_md", "导出为 Markdown", "保存包含思考过程与参考来源的完整问答记录", icon = Icons.Rounded.FileDownload)
+            )
+        },
         onAction = {
             showActions = false
             when (it.id) {
+                "search" -> onSearch()
                 "export_md" -> onExportMarkdown()
             }
         },
         onDismiss = { showActions = false }
     )
+}
+
+@Composable
+private fun InChatSearchBar(
+    visible: Boolean,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    matchIndex: Int,
+    matchCount: Int,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit
+) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val focusRequester = remember { FocusRequester() }
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    var searchFocused by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            withFrameNanos { }
+            focusRequester.requestFocus()
+            keyboard?.show()
+        } else if (searchFocused) {
+            focusManager.clearFocus()
+            keyboard?.hide()
+        }
+    }
+    AnimatedVisibility(
+        visible = visible,
+        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) +
+            expandVertically(AsterSpring.spatial(), expandFrom = Alignment.Top) else EnterTransition.None,
+        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) +
+            shrinkVertically(AsterSpring.snappy(), shrinkTowards = Alignment.Top) else ExitTransition.None
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(18.dp),
+            color = Surface,
+            border = BorderStroke(0.8.dp, Hairline)
+        ) {
+            Row(
+                Modifier.padding(start = 12.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(Icons.Rounded.Search, contentDescription = null, Modifier.size(18.dp), tint = MutedInk)
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 8.dp)
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { searchFocused = it.isFocused }
+                        .semantics { contentDescription = "搜索关键词" },
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = Ink),
+                    singleLine = true,
+                    cursorBrush = SolidColor(Accent),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                    decorationBox = { input ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (query.isEmpty()) {
+                                Text(
+                                    "搜索关键词",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MutedInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            input()
+                        }
+                    }
+                )
+                Text(
+                    "${matchIndex + 1}/$matchCount",
+                    color = MutedInk,
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontFamily = FontFamily.Monospace, fontFeatureSettings = "tnum"
+                    )
+                )
+                AsterIconButton(Icons.Rounded.ArrowUpward, "上一条命中", onPrevious, enabled = matchCount > 0)
+                AsterIconButton(Icons.Rounded.ArrowDownward, "下一条命中", onNext, enabled = matchCount > 0)
+                AsterIconButton(Icons.Rounded.Close, "关闭查找", onClose)
+            }
+        }
+    }
 }
 
 @Composable
@@ -1124,11 +1282,13 @@ private fun ChatMessageItem(
     message: ChatMessage,
     canRegenerate: Boolean,
     canRetry: Boolean,
+    canFork: Boolean,
     highlighted: Boolean = false,
     billingCurrency: String = com.adong.adchat.data.BILLING_CURRENCY_CNY,
     customBillingRows: List<com.adong.adchat.data.CustomBillingRow> = emptyList(),
     onRetry: () -> Unit,
     onRegenerate: () -> Unit,
+    onFork: () -> Unit,
     onSaveFile: (ChatFileAttachment) -> Unit,
     onStreamingTextAdvanced: () -> Unit,
     onDetailsExpanded: () -> Unit,
@@ -1208,6 +1368,7 @@ private fun ChatMessageItem(
                 Row(horizontalArrangement = Arrangement.End) {
                     if (message.content.isNotBlank()) ConversationCopyAction(message.content)
                     ConversationMessageAction(Icons.Rounded.Edit, "编辑重发", onEditResend)
+                    if (canFork) ConversationMessageAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉", onFork)
                 }
             } else {
                 if (!waitingForFirstToken) {
@@ -1315,7 +1476,8 @@ private fun ChatMessageItem(
                             message.reasoning.isNotBlank() ||
                             message.isError ||
                             message.isInterrupted ||
-                            message.isStopped
+                            message.isStopped ||
+                            canFork
                         ),
                     enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
                     exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
@@ -1346,6 +1508,7 @@ private fun ChatMessageItem(
                             } else if (canRegenerate) {
                                 ConversationMessageAction(Icons.Rounded.Refresh, "重新生成", onRegenerate, accent = true)
                             }
+                            if (canFork) ConversationMessageAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉", onFork)
                             if (message.profileName.isNotBlank() || message.usage != null) {
                                 ConversationMessageAction(
                                     Icons.Rounded.MoreHoriz,
