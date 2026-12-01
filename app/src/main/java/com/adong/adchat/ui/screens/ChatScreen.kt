@@ -69,6 +69,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -96,6 +97,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import com.adong.adchat.ui.markdown.linkAt
@@ -153,14 +155,18 @@ import com.adong.adchat.data.ASK_USER_CUSTOM_OPTION
 import com.adong.adchat.data.ASK_USER_TOOL
 import com.adong.adchat.data.AskUserPrompt
 import com.adong.adchat.ui.markdown.CodeSyntaxHighlighter
+import com.adong.adchat.ui.markdown.LEGACY_STAR_NAME_MARKS
 import com.adong.adchat.ui.markdown.MarkdownTable
 import com.adong.adchat.ui.markdown.MarkdownTableAlignment
+import com.adong.adchat.ui.markdown.backtickRunEnd
 import com.adong.adchat.ui.markdown.containsMarkdownTable
 import com.adong.adchat.ui.markdown.markdownTableToTsv
 import com.adong.adchat.ui.markdown.containsCjkOrFullwidth
 import com.adong.adchat.ui.markdown.emphasisSpanAllowed
 import com.adong.adchat.ui.markdown.isChapterHeading
+import com.adong.adchat.ui.markdown.isMarkdownHorizontalRule
 import com.adong.adchat.ui.markdown.isSceneBreak
+import com.adong.adchat.ui.markdown.inlineCodeSpanAt
 import com.adong.adchat.ui.markdown.isStarredProseLine
 import com.adong.adchat.ui.markdown.joinProseLine
 import com.adong.adchat.ui.markdown.parseListItemLine
@@ -169,6 +175,7 @@ import com.adong.adchat.ui.markdown.readingSpans
 import com.adong.adchat.ui.markdown.sanitizeDisplayText
 import com.adong.adchat.ui.markdown.shouldSplitProseLine
 import com.adong.adchat.ui.markdown.splitInlineImages
+import com.adong.adchat.ui.markdown.stripNameMarks
 import com.adong.adchat.ui.markdown.nextPlainEnd
 import com.adong.adchat.ui.markdown.InlinePiece
 import com.adong.adchat.ui.markdown.ReadingSpan
@@ -491,12 +498,12 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                         .nestedScroll(dismissImeOnScroll)
                                         .testTag("chat-messages"),
                                     contentPadding = PaddingValues(
-                                        start = 22.dp,
-                                        end = 22.dp,
+                                        start = 18.dp,
+                                        end = 18.dp,
                                         top = 24.dp,
                                         bottom = composerClearance + clawdExtraClearance + 20.dp
                                     ),
-                                    verticalArrangement = Arrangement.spacedBy(30.dp)
+                                    verticalArrangement = Arrangement.spacedBy(24.dp)
                                 ) {
                                     items(
                                         items = vm.messages,
@@ -526,11 +533,7 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                             },
                                             onConfigureContext = { showContextDialog = true },
                                             onQuoteReply = {
-                                                val snippet = message.content
-                                                    .replace(WHITESPACE_COLLAPSE_REGEX, " ")
-                                                    .trim()
-                                                    .take(96)
-                                                    .let { if (message.content.length > 96) "$it…" else it }
+                                                val snippet = quoteReplySnippet(message.content)
                                                 val prefix = "> $snippet\n\n"
                                                 val nextInput = if (vm.chatInput.isBlank()) prefix else "${vm.chatInput.trimEnd()}\n\n$prefix"
                                                 vm.updateChatInput(nextInput)
@@ -688,8 +691,14 @@ fun ChatScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
 private val WHITESPACE_COLLAPSE_REGEX = Regex("\\s+")
 private val CODE_LANGUAGE_REGEX = Regex("[A-Za-z0-9_+.#-]{1,20}")
 private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
-private val INLINE_MARKDOWN_TOKENS = listOf("***", "**", "__", "~~", "`", "*", "_")
+private val INLINE_MARKDOWN_TOKENS = LEGACY_STAR_NAME_MARKS + listOf("***", "**", "__", "~~", "`", "*", "_")
 private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
+
+internal fun quoteReplySnippet(content: String): String {
+    val cleaned = stripNameMarks(content).replace(WHITESPACE_COLLAPSE_REGEX, " ").trim()
+    val limit = 96
+    return if (cleaned.length > limit) "${cleaned.take(limit)}…" else cleaned
+}
 
 /**
  * Isolates per-keystroke draft & context-usage state reads from ChatScreen's root scope so typing
@@ -1185,11 +1194,9 @@ private fun ChatMessageItem(
         ) {
             if (user) {
                 Surface(
-                    // Claude 官方用户气泡语言：陶土淡染底、18dp 对称圆角、无边框
-                    // （逆向规范 --cds-message-bubble-radius 18px；Personal 模式即色染气泡）。
-                    color = Accent.copy(alpha = 0.08f), contentColor = Ink, shape = RoundedCornerShape(18.dp)
+                    color = Accent.copy(alpha = 0.08f), contentColor = Ink, shape = RoundedCornerShape(20.dp)
                 ) {
-                    Column(Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                    Column(Modifier.padding(horizontal = 15.dp, vertical = 10.dp)) {
                         if (message.attachments.isNotEmpty()) {
                             ConversationImages(message.attachments)
                         }
@@ -2106,40 +2113,10 @@ private fun RichMessageText(
         return
     }
     if (writing) {
-        StreamingProseText(content = visibleContent, error = error)
+        MarkdownTextBlock(raw = visibleContent, showCursor = true, error = error)
         return
     }
     StructuredMessageText(content = visibleContent, streaming = false, error = error)
-}
-
-@Composable
-private fun StreamingProseText(content: String, error: Boolean) {
-    streamingProseText(content, error)
-}
-
-@Composable
-private fun streamingProseText(content: String, error: Boolean) {
-    val normalized = content.replace("\r\n", "\n")
-    // 尾段单独渲染，不把整段重新分词：生成期间每个 token 都重排会让长回答明显掉帧，
-    // key(index, paragraph) 还会让尾段视图反复销毁重建。
-    val splitAt = normalized.lastIndexOf("\n\n")
-    val head = if (splitAt >= 0) normalized.substring(0, splitAt) else ""
-    val tail = if (splitAt >= 0) normalized.substring(splitAt + 2) else normalized
-    Column(verticalArrangement = Arrangement.spacedBy(READING_BLOCK_GAP_DP.dp)) {
-        if (head.isBlank() && tail.isBlank()) {
-            AsterWritingCursorLine(error)
-            return@Column
-        }
-        if (head.isNotBlank()) {
-            MarkdownTextBlock(raw = head, showCursor = false, error = error)
-        }
-        if (tail.isNotEmpty()) {
-            // 尾段也走同一套轻量块排版，避免流式结束时单换行段落/标题/列表发生跳变。
-            MarkdownTextBlock(raw = tail, showCursor = true, error = error)
-        } else {
-            AsterWritingCursorLine(error)
-        }
-    }
 }
 
 internal fun splitFrozenFencePrefix(frozenPrefix: String): List<String> =
@@ -2359,9 +2336,12 @@ internal data class MarkdownBlock(
     val level: Int = 0,
     val marker: String = "",
     val table: MarkdownTable? = null,
-    val indentLevel: Int = 0
+    val indentLevel: Int = 0,
+    val ordered: Boolean = false
 )
 
+private const val MARKDOWN_SCENE_BREAK = 5
+private const val MARKDOWN_HORIZONTAL_RULE = 6
 private val MARKDOWN_QUOTE_PREFIX = Regex("""^\s*>\s?""")
 
 private fun normalizeQuoteHeavyMarkdown(text: String): String {
@@ -2375,8 +2355,6 @@ private fun normalizeQuoteHeavyMarkdown(text: String): String {
         if (MARKDOWN_QUOTE_PREFIX.containsMatchIn(line)) line.replaceFirst(MARKDOWN_QUOTE_PREFIX, "") else line
     }
 }
-
-private fun isSceneBreakLine(line: String): Boolean = isSceneBreak(line)
 
 internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
     val result = mutableListOf<MarkdownBlock>()
@@ -2414,10 +2392,15 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                 flushParagraph()
                 flushQuote()
             }
-            isSceneBreakLine(line) -> {
+            isMarkdownHorizontalRule(line) -> {
                 flushParagraph()
                 flushQuote()
-                result += MarkdownBlock(5, "")
+                result += MarkdownBlock(MARKDOWN_HORIZONTAL_RULE, "")
+            }
+            isSceneBreak(line) -> {
+                flushParagraph()
+                flushQuote()
+                result += MarkdownBlock(MARKDOWN_SCENE_BREAK, "")
             }
             isChapterHeading(line.trim()) -> {
                 flushParagraph()
@@ -2438,7 +2421,8 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
                     kind = 2,
                     text = listItem.text,
                     marker = listItem.marker,
-                    indentLevel = listItem.indentLevel
+                    indentLevel = listItem.indentLevel,
+                    ordered = listItem.ordered
                 )
             }
             MARKDOWN_QUOTE_PREFIX.containsMatchIn(line) -> {
@@ -2476,7 +2460,7 @@ internal fun parseMarkdownBlocks(text: String): List<MarkdownBlock> {
 
 @Composable
 private fun MarkdownTextBlock(raw: String, showCursor: Boolean, error: Boolean) {
-    val pieces = remember(raw) { splitInlineImages(raw) }
+    val pieces = remember(raw) { splitInlineImages(raw.replace("\r\n", "\n")) }
     Column(verticalArrangement = Arrangement.spacedBy(READING_BLOCK_GAP_DP.dp)) {
         pieces.forEachIndexed { pieceIndex, piece ->
             when (piece) {
@@ -2489,6 +2473,7 @@ private fun MarkdownTextBlock(raw: String, showCursor: Boolean, error: Boolean) 
                 )
             }
         }
+        if (showCursor && pieces.lastOrNull() !is InlinePiece.Prose) AsterWritingCursorLine(error)
     }
 }
 
@@ -2722,6 +2707,7 @@ private fun ZoomedChatImage(
 
 @Composable
 private fun MarkdownProseBlock(raw: String, showCursor: Boolean, error: Boolean) {
+    val cursorOnNewParagraph = showCursor && raw.substringAfterLast("\n\n").isBlank()
     val blocks = if (!showCursor) {
         remember(raw) { parseMarkdownBlocks(raw) }
     } else {
@@ -2732,108 +2718,107 @@ private fun MarkdownProseBlock(raw: String, showCursor: Boolean, error: Boolean)
         val tailBlocks = remember(tail) { if (tail.isBlank()) emptyList() else parseMarkdownBlocks(tail) }
         remember(headBlocks, tailBlocks) { headBlocks + tailBlocks }
     }
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = READING_BODY_FONT_SP.sp,
-        lineHeight = READING_BODY_LINE_SP.sp,
-        letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
-    )
+    val bodyStyle = MaterialTheme.typography.bodyLarge
     Column {
-        if (blocks.isEmpty() && showCursor) {
-            AsterWritingCursorLine(error)
-        }
         blocks.forEachIndexed { index, block ->
             val prev = blocks.getOrNull(index - 1)
             val topGap = when {
                 index == 0 -> 0.dp
                 block.kind == 1 -> when (block.level) {
-                    1 -> 22.dp
-                    2 -> 18.dp
-                    else -> 14.dp
+                    1 -> 24.dp
+                    2 -> 20.dp
+                    3 -> 16.dp
+                    else -> 12.dp
                 }
-                prev?.kind == 1 -> 6.dp
+                prev?.kind == 1 -> when (prev.level) {
+                    1 -> 8.dp
+                    2 -> 7.dp
+                    else -> 5.dp
+                }
                 prev?.kind == 2 && block.kind == 2 -> READING_LIST_ITEM_GAP_DP.dp
-                block.kind == 5 || prev?.kind == 5 -> 10.dp
+                block.kind == MARKDOWN_SCENE_BREAK || prev?.kind == MARKDOWN_SCENE_BREAK ||
+                    block.kind == MARKDOWN_HORIZONTAL_RULE || prev?.kind == MARKDOWN_HORIZONTAL_RULE -> 12.dp
+                block.kind == 3 || prev?.kind == 3 -> 13.dp
+                block.kind == 2 || prev?.kind == 2 -> READING_LIST_GROUP_GAP_DP.dp
                 else -> READING_BLOCK_GAP_DP.dp
             }
             if (topGap > 0.dp) Spacer(Modifier.height(topGap))
-            val hasCursor = showCursor && index == blocks.lastIndex
+            val hasCursor = showCursor && !cursorOnNewParagraph && index == blocks.lastIndex
+            val streaming = hasCursor && !raw.endsWith('\n') && !raw.endsWith('\r')
             when (block.kind) {
                 1 -> ReadableText(
-                    text = inlineMarkdown(block.text),
+                    text = inlineMarkdown(block.text, streaming = streaming),
                     style = when (block.level) {
-                        1 -> MaterialTheme.typography.titleLarge.copy(
-                            fontSize = 20.5.sp,
-                            lineHeight = 29.sp,
-                            letterSpacing = 0.1.sp,
-                            fontWeight = FontWeight.Bold,
-                            lineBreak = LineBreak.Heading
+                        1 -> bodyStyle.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 21.sp,
+                            lineHeight = 30.sp
                         )
-                        2 -> MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            lineHeight = 26.5.sp,
-                            letterSpacing = 0.1.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineBreak = LineBreak.Heading
+                        2 -> bodyStyle.copy(
+                            fontFamily = FontFamily.Serif,
+                            fontSize = 18.5.sp,
+                            lineHeight = 27.sp
                         )
-                        3 -> bodyStyle.copy(
-                            fontSize = 16.5.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineBreak = LineBreak.Heading
-                        )
-                        else -> bodyStyle.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 25.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineBreak = LineBreak.Heading
-                        )
-                    },
-                    color = if (error) Danger else Ink,
-                    selectable = !showCursor,
-                    showWritingCursor = hasCursor
+                        3 -> bodyStyle.copy(fontSize = 16.5.sp, lineHeight = 25.sp)
+                        else -> bodyStyle.copy(fontSize = 15.5.sp, lineHeight = 24.sp)
+                    }.copy(fontWeight = FontWeight.SemiBold, lineBreak = LineBreak.Heading),
+                    color = if (error) Danger else Ink.copy(alpha = if (block.level >= 4) 0.90f else 1f),
+                    selectable = !hasCursor,
+                    showWritingCursor = hasCursor,
+                    error = error
                 )
                 2 -> MarkdownListRow(
                     marker = block.marker,
-                    text = block.text,
+                    text = inlineMarkdown(block.text, streaming = streaming),
                     indentLevel = block.indentLevel,
+                    ordered = block.ordered,
                     error = error,
-                    selectable = !showCursor,
+                    selectable = !hasCursor,
                     showCursor = hasCursor
                 )
                 3 -> Row(
-                    // 引用是引用，不是正文：只留左侧细竖线 + 柔和字色，留出充足版心宽度。
                     Modifier.fillMaxWidth().padding(start = 4.dp).height(IntrinsicSize.Min)
                 ) {
                     Box(
                         Modifier.width(2.5.dp).fillMaxHeight().clip(CircleShape)
-                            .background(if (error) Danger.copy(alpha = .5f) else Accent.copy(alpha = .55f))
+                            .background(if (error) Danger.copy(alpha = 0.48f) else Accent.copy(alpha = 0.48f))
                     )
                     Spacer(Modifier.width(12.dp))
                     ReadableText(
-                        inlineMarkdown(block.text),
+                        inlineMarkdown(block.text, streaming = streaming),
                         bodyStyle,
-                        if (error) Danger else Ink.copy(alpha = .82f),
-                        selectable = !showCursor,
+                        if (error) Danger else Ink.copy(alpha = 0.80f),
+                        selectable = !hasCursor,
                         showWritingCursor = hasCursor,
-                        modifier = Modifier.weight(1f).padding(vertical = 3.dp)
+                        modifier = Modifier.weight(1f).padding(vertical = 2.dp),
+                        error = error
                     )
                 }
                 4 -> block.table?.let {
-                    MarkdownTableBlock(table = it, selectable = !showCursor, error = error)
+                    MarkdownTableBlock(table = it, selectable = !hasCursor, error = error, streaming = streaming)
                     if (hasCursor) AsterWritingCursorLine(error)
                 }
-                5 -> {
+                MARKDOWN_SCENE_BREAK -> {
                     SceneBreak()
                     if (hasCursor) AsterWritingCursorLine(error)
                 }
+                MARKDOWN_HORIZONTAL_RULE -> {
+                    HorizontalDivider(thickness = 0.8.dp, color = Hairline)
+                    if (hasCursor) AsterWritingCursorLine(error)
+                }
                 else -> ReadableText(
-                    inlineMarkdown(block.text),
+                    inlineMarkdown(block.text, streaming = streaming),
                     bodyStyle,
                     if (error) Danger else Ink,
-                    selectable = !showCursor,
-                    showWritingCursor = hasCursor
+                    selectable = !hasCursor,
+                    showWritingCursor = hasCursor,
+                    error = error
                 )
             }
+        }
+        if (showCursor && (blocks.isEmpty() || cursorOnNewParagraph)) {
+            if (blocks.isNotEmpty()) Spacer(Modifier.height(READING_BLOCK_GAP_DP.dp))
+            AsterWritingCursorLine(error)
         }
     }
 }
@@ -2855,7 +2840,7 @@ private fun SceneBreak() {
 }
 
 @Composable
-private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error: Boolean) {
+private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error: Boolean, streaming: Boolean) {
     val context = LocalContext.current
     val scrollState = rememberScrollState()
     BoxWithConstraints(Modifier.fillMaxWidth()) {
@@ -2937,7 +2922,8 @@ private fun MarkdownTableBlock(table: MarkdownTable, selectable: Boolean, error:
                             header = false,
                             striped = rowIndex % 2 == 1,
                             selectable = selectable,
-                            error = error
+                            error = error,
+                            streaming = streaming && rowIndex == table.rows.lastIndex
                         )
                         if (rowIndex != table.rows.lastIndex) HorizontalDivider(color = Hairline.copy(alpha = .78f))
                     }
@@ -2955,8 +2941,10 @@ private fun MarkdownTableRow(
     header: Boolean,
     striped: Boolean,
     selectable: Boolean,
-    error: Boolean
+    error: Boolean,
+    streaming: Boolean = false
 ) {
+    val liveColumn = if (streaming) cells.indexOfLast { it.isNotBlank() } else -1
     Row(
         Modifier.background(
             when {
@@ -2981,24 +2969,22 @@ private fun MarkdownTableRow(
                     .padding(horizontal = 11.dp, vertical = if (header) 11.dp else 10.dp),
                 contentAlignment = Alignment.Center
             ) {
-                val cellText: @Composable () -> Unit = {
-                    Text(
-                        text = inlineMarkdown(display),
-                        modifier = Modifier.fillMaxWidth(),
-                        color = when {
-                            error -> Danger
-                            value.isBlank() -> MutedInk.copy(alpha = .72f)
-                            else -> Ink
-                        },
-                        style = if (header) {
-                            MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp)
-                        } else {
-                            MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp)
-                        },
-                        textAlign = textAlign
-                    )
-                }
-                if (selectable) SelectionContainer { cellText() } else cellText()
+                ReadableText(
+                    text = inlineMarkdown(display, streaming = columnIndex == liveColumn),
+                    modifier = Modifier.fillMaxWidth(),
+                    color = when {
+                        error -> Danger
+                        value.isBlank() -> MutedInk.copy(alpha = .72f)
+                        else -> Ink
+                    },
+                    style = if (header) {
+                        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, lineHeight = 20.sp, textAlign = textAlign)
+                    } else {
+                        MaterialTheme.typography.bodyMedium.copy(lineHeight = 21.sp, textAlign = textAlign)
+                    },
+                    selectable = selectable,
+                    error = error
+                )
             }
             if (columnIndex != widths.lastIndex) {
                 VerticalDivider(Modifier.fillMaxHeight(), color = Hairline.copy(alpha = .9f))
@@ -3016,7 +3002,7 @@ private fun estimateTableColumnWidths(table: MarkdownTable): List<Dp> = table.he
 }
 
 private fun tableTextVisualUnits(value: String): Float {
-    val plain = value
+    val plain = stripNameMarks(value)
         .replace(Regex("[*_~`]"), "")
         .lineSequence()
         .maxByOrNull { it.length }
@@ -3036,39 +3022,38 @@ private fun tableTextVisualUnits(value: String): Float {
 @Composable
 private fun MarkdownListRow(
     marker: String,
-    text: String,
+    text: AnnotatedString,
     indentLevel: Int,
+    ordered: Boolean,
     error: Boolean,
     selectable: Boolean,
     showCursor: Boolean
 ) {
-    val bodyStyle = MaterialTheme.typography.bodyLarge.copy(
-        fontSize = READING_BODY_FONT_SP.sp,
-        lineHeight = READING_BODY_LINE_SP.sp,
-        letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
-    )
+    val bodyStyle = MaterialTheme.typography.bodyLarge
     Row(
-        Modifier.fillMaxWidth().padding(start = (indentLevel * 16).dp),
+        Modifier.fillMaxWidth().padding(start = (indentLevel * 18).dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             marker,
-            color = if (error) Danger else MutedInk,
-            style = bodyStyle,
-            modifier = Modifier.widthIn(min = 22.dp).padding(end = 6.dp)
+            color = if (error) Danger else if (ordered) MutedInk else MutedInk.copy(alpha = 0.85f),
+            style = if (ordered) bodyStyle.copy(fontFeatureSettings = "tnum") else bodyStyle,
+            modifier = Modifier.padding(end = 6.dp).widthIn(min = 22.dp)
         )
         ReadableText(
-            inlineMarkdown(text),
+            text,
             bodyStyle,
             if (error) Danger else Ink,
             selectable,
             Modifier.weight(1f),
-            showWritingCursor = showCursor
+            showWritingCursor = showCursor,
+            error = error
         )
     }
 }
 
 private const val ASTER_CURSOR_TAG = "aster-writing-cursor"
+private const val PROPER_NAME_TAG = "aster-proper-name"
 
 @Composable
 private fun ReadableText(
@@ -3077,7 +3062,8 @@ private fun ReadableText(
     color: Color,
     selectable: Boolean,
     modifier: Modifier = Modifier,
-    showWritingCursor: Boolean = false
+    showWritingCursor: Boolean = false,
+    error: Boolean = false
 ) {
     val rendered = remember(text, showWritingCursor) {
         if (!showWritingCursor) text else buildAnnotatedString {
@@ -3103,27 +3089,65 @@ private fun ReadableText(
             emptyMap()
         }
     }
+    var textLayout by remember(rendered) { mutableStateOf<TextLayoutResult?>(null) }
+    val underlineText = if (rendered.hasLinkAnnotations(0, rendered.length)) {
+        // Compose adds link styles to the layout input, leaving character offsets intact.
+        textLayout?.layoutInput?.text?.takeIf { it.text == rendered.text } ?: rendered
+    } else {
+        rendered
+    }
+    val properNameLineColor = if (error) Danger.copy(alpha = 0.55f)
+        else Accent.copy(alpha = if (LocalThemeDark.current) 0.64f else 0.52f)
     val contentBlock: @Composable () -> Unit = {
         Text(
             text = rendered,
             style = style,
             color = color,
-            modifier = modifier,
-            inlineContent = inlineContent
+            modifier = modifier.drawProperNameUnderlines(underlineText, { textLayout }, properNameLineColor),
+            inlineContent = inlineContent,
+            onTextLayout = { textLayout = it }
         )
     }
     if (selectable) SelectionContainer { contentBlock() } else contentBlock()
+}
+
+private fun Modifier.drawProperNameUnderlines(
+    text: AnnotatedString,
+    layoutResultProvider: () -> TextLayoutResult?,
+    lineColor: Color
+): Modifier {
+    val names = text.getStringAnnotations(PROPER_NAME_TAG, 0, text.length)
+    if (names.isEmpty()) return this
+    return drawBehind {
+        val layout = layoutResultProvider() ?: return@drawBehind
+        if (layout.layoutInput.text != text) return@drawBehind
+        val inset = 0.5.dp.toPx()
+        names.forEach { name ->
+            if (name.start >= name.end || name.end > layout.layoutInput.text.length) return@forEach
+            val firstLine = layout.getLineForOffset(name.start)
+            val lastLine = layout.getLineForOffset(name.end - 1)
+            for (line in firstLine..lastLine) {
+                val segStart = maxOf(name.start, layout.getLineStart(line))
+                val segEnd = minOf(name.end, layout.getLineEnd(line, visibleEnd = true))
+                if (segStart >= segEnd) continue
+                val first = layout.getBoundingBox(segStart)
+                val last = layout.getBoundingBox(segEnd - 1)
+                val left = minOf(first.left, last.left) + inset
+                val right = maxOf(first.right, last.right) - inset
+                if (left >= right) continue
+                val y = (layout.getLineBaseline(line) + 3.dp.toPx())
+                    .coerceAtMost(layout.getLineBottom(line) - 1.dp.toPx())
+                drawLine(lineColor, Offset(left, y), Offset(right, y), 1.2.dp.toPx(), StrokeCap.Round)
+            }
+        }
+    }
 }
 
 @Composable
 private fun AsterWritingCursorLine(error: Boolean) {
     ReadableText(
         text = AnnotatedString(""),
-        style = MaterialTheme.typography.bodyLarge.copy(
-            fontSize = READING_BODY_FONT_SP.sp,
-            lineHeight = READING_BODY_LINE_SP.sp,
-            letterSpacing = READING_BODY_LETTER_SPACING_SP.sp
-        ),
+        style = MaterialTheme.typography.bodyLarge,
         color = if (error) Danger else Ink,
         selectable = false,
         showWritingCursor = true
@@ -3183,55 +3207,67 @@ private fun LinkConfirm(content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun inlineMarkdown(text: String): AnnotatedString {
+private fun inlineMarkdown(text: String, streaming: Boolean = false): AnnotatedString {
     val confirmLink = LocalConfirmLink.current ?: NoopConfirmLink
     val citations = LocalMessageCitations.current
     val nameInk = NameInk
     val accentInk = AccentInk
     val accentSoft = AccentSoft
     val emphasisInk = lerp(Ink, MutedInk, 0.34f)
-    val codeBg = SurfaceInset.copy(alpha = 0.85f)
-    return remember(text, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg, confirmLink) {
-        val cleanText = sanitizeDisplayText(text)
-        val base = buildAnnotatedString {
-            readingSpans(cleanText).forEach { span ->
-                when (span) {
-                    is ReadingSpan.Name -> {
-                        pushStyle(SpanStyle(color = nameInk, fontWeight = FontWeight.Medium))
-                        append(span.value)
-                        pop()
-                    }
-                    is ReadingSpan.Text -> append(
-                        buildBasicInlineMarkdown(
-                            span.value,
-                            confirmLink,
-                            citations,
-                            nameInk,
-                            accentInk,
-                            accentSoft,
-                            emphasisInk,
-                            codeBg
-                        )
-                    )
+    val codeBg = SurfaceInset.copy(alpha = 0.92f)
+    return remember(text, streaming, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg, confirmLink) {
+        buildReadingInlineMarkdown(text, confirmLink, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg, streaming)
+    }
+}
+
+internal fun buildReadingInlineMarkdown(
+    text: String,
+    confirmLink: (String) -> Unit,
+    citations: List<ChatCitation>,
+    nameInk: Color,
+    accentInk: Color,
+    accentSoft: Color,
+    emphasisInk: Color,
+    codeBg: Color,
+    streaming: Boolean = false
+): AnnotatedString {
+    val base = buildAnnotatedString {
+        readingSpans(sanitizeDisplayText(text), streaming = streaming).forEach { span ->
+            when (span) {
+                is ReadingSpan.Name -> {
+                    pushStringAnnotation(tag = PROPER_NAME_TAG, annotation = span.value)
+                    pushStyle(SpanStyle(fontWeight = FontWeight.Medium))
+                    append(span.value)
+                    pop()
+                    pop()
                 }
+                is ReadingSpan.Text -> append(
+                    buildBasicInlineMarkdown(
+                        span.value, confirmLink, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg
+                    )
+                )
             }
         }
-        val source = base.text
-        buildAnnotatedString {
-            append(base)
-            var cursor = 0
-            while (cursor < source.length) {
-                val start = source.indexOf('『', cursor)
-                if (start < 0) break
-                val end = source.indexOf('』', start + 1)
-                if (end < 0) break
-                addStyle(
-                    SpanStyle(color = accentInk),
-                    start = start,
-                    end = end + 1
-                )
-                cursor = end + 1
+    }
+    val source = base.text
+    if ('『' !in source) return base
+    return buildAnnotatedString {
+        append(base)
+        var cursor = 0
+        val bracketStyle = SpanStyle(color = accentInk)
+        while (cursor < source.length) {
+            val start = source.indexOf('『', cursor)
+            if (start < 0) break
+            val close = source.indexOf('』', start + 1)
+            if (close < 0) break
+            val end = close + 1
+            var from = start
+            base.getStringAnnotations(PROPER_NAME_TAG, start, end).forEach { name ->
+                if (from < name.start) addStyle(bracketStyle, from, name.start)
+                from = maxOf(from, name.end)
             }
+            if (from < end) addStyle(bracketStyle, from, end)
+            cursor = end
         }
     }
 }
@@ -3258,6 +3294,19 @@ internal fun buildBasicInlineMarkdown(
     )
     val tokens = INLINE_MARKDOWN_TOKENS
     while (index < text.length) {
+        if (text[index] == '`') {
+            val runEnd = backtickRunEnd(text, index)
+            val code = inlineCodeSpanAt(text, index, runEnd)
+            if (code != null) {
+                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = accentInk, background = codeBg))
+                append(text, code.contentStart, code.contentEnd)
+                pop()
+            } else {
+                append(text, index, runEnd)
+            }
+            index = code?.end ?: runEnd
+            continue
+        }
         val link = linkAt(text, index)
         if (link != null) {
             pushLink(LinkAnnotation.Clickable(link.url, linkStyle) { _ -> confirmLink(link.url) })
@@ -3280,7 +3329,7 @@ internal fun buildBasicInlineMarkdown(
         }
         val token = tokens.firstOrNull { text.startsWith(it, index) }
         if (token != null) {
-            val end = text.indexOf(token, index + token.length)
+            val end = if (token in LEGACY_STAR_NAME_MARKS) -1 else text.indexOf(token, index + token.length)
             val inner = if (end > index + token.length) text.substring(index + token.length, end) else null
             val allowed = inner != null && (token !in INLINE_EMPHASIS_TOKENS || emphasisSpanAllowed(inner))
             if (inner != null && allowed) {
@@ -3293,12 +3342,6 @@ internal fun buildBasicInlineMarkdown(
                     }
                     "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
                     "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    "`" -> SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 14.sp,
-                        color = accentInk,
-                        background = codeBg
-                    )
                     else -> if (hasCjk) {
                         // Avoid Android's faux-oblique CJK shear (`textSkewX = -0.25f`), which
                         // physically collides with trailing punctuation marks (`，。：”』`).

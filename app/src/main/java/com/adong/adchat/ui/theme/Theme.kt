@@ -31,6 +31,9 @@ import androidx.compose.ui.unit.sp
 import com.adong.adchat.data.THEME_MODE_ASTER
 import com.adong.adchat.data.THEME_MODE_DARK
 import com.adong.adchat.data.THEME_MODE_SYSTEM
+import com.adong.adchat.ui.components.READING_BODY_FONT_SP
+import com.adong.adchat.ui.components.READING_BODY_LETTER_SPACING_SP
+import com.adong.adchat.ui.components.READING_BODY_LINE_SP
 
 /** Warm semantic colours, serif reading text and compact sans-serif controls. */
 @Immutable
@@ -220,18 +223,11 @@ internal fun AsterPalette.toColorScheme(dark: Boolean) = (if (dark) darkColorSch
     scrim = Color.Black
 )
 
-/**
- * Aster editorial CJK+Latin typography:
- * - Unified crisp system Sans-Serif (`FontFamily.SansSerif`) so Android OEM CJK variable fonts
- *   render true Regular/Medium/SemiBold/Bold weights without NotoSerif/NotoSerifCJK fallback
- *   mismatches, synthetic-bold bleed, or punctuation overlap.
- * - Zero negative letter-spacing on CJK text; explicit `zh-Hans-CN` locale + disabled `chws/palt/halt`
- *   compression for clean GB/T 15834 punctuation clearance; high-quality paragraph & heading line breaks.
- */
+/** Serif headings and sans-serif prose with zero tracking and CJK punctuation shaping. */
 private val ClaudeEditorialTypography = Typography(
     displaySmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Normal,
         fontSize = 30.sp,
         lineHeight = 40.sp,
         letterSpacing = 0.sp,
@@ -240,8 +236,8 @@ private val ClaudeEditorialTypography = Typography(
         lineBreak = LineBreak.Heading
     ),
     headlineMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Normal,
         fontSize = 25.sp,
         lineHeight = 34.sp,
         letterSpacing = 0.sp,
@@ -250,8 +246,8 @@ private val ClaudeEditorialTypography = Typography(
         lineBreak = LineBreak.Heading
     ),
     headlineSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Medium,
         fontSize = 20.sp,
         lineHeight = 28.sp,
         letterSpacing = 0.sp,
@@ -260,8 +256,8 @@ private val ClaudeEditorialTypography = Typography(
         lineBreak = LineBreak.Heading
     ),
     titleLarge = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = FontFamily.Serif,
+        fontWeight = FontWeight.Medium,
         fontSize = 20.sp,
         lineHeight = 28.sp,
         letterSpacing = 0.sp,
@@ -291,9 +287,9 @@ private val ClaudeEditorialTypography = Typography(
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 16.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.2.sp,
+        fontSize = READING_BODY_FONT_SP.sp,
+        lineHeight = READING_BODY_LINE_SP.sp,
+        letterSpacing = READING_BODY_LETTER_SPACING_SP.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
         lineBreak = LineBreak.Paragraph,
@@ -304,8 +300,8 @@ private val ClaudeEditorialTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 14.5.sp,
-        lineHeight = 23.sp,
-        letterSpacing = 0.1.sp,
+        lineHeight = 22.5.sp,
+        letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
         lineBreak = LineBreak.Paragraph,
@@ -316,8 +312,8 @@ private val ClaudeEditorialTypography = Typography(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
         fontSize = 12.5.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.1.sp,
+        lineHeight = 19.sp,
+        letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
         lineBreak = LineBreak.Paragraph,

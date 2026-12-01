@@ -9,6 +9,7 @@ import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import com.adong.adchat.ui.components.safeCopyText
+import com.adong.adchat.ui.markdown.stripNameMarks
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
@@ -643,7 +644,7 @@ class IslandService : Service(), IslandView.Callbacks {
     }
 
     override fun onCopyRequested() {
-        currentTask?.output?.takeIf { it.isNotBlank() }?.let { copyText(it, "结果已复制") }
+        currentTask?.output?.takeIf { it.isNotBlank() }?.let { copyText(stripNameMarks(it), "结果已复制") }
     }
 
     private fun copyText(text: String, confirmation: String) {
@@ -927,7 +928,7 @@ class IslandService : Service(), IslandView.Callbacks {
     }
 
     override fun onScreenAnswerCopyRequested() {
-        screenSession?.task?.output?.takeIf(String::isNotBlank)?.let { copyText(it, "回答已复制") }
+        screenSession?.task?.output?.takeIf(String::isNotBlank)?.let { copyText(stripNameMarks(it), "回答已复制") }
     }
 
     override fun onScreenContinueInChatRequested() {

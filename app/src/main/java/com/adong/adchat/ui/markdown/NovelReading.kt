@@ -1,10 +1,10 @@
 package com.adong.adchat.ui.markdown
 
-internal const val NAME_MARK_OPEN = "*+-"
-internal const val NAME_MARK_CLOSE = "*+-"
+internal const val NAME_MARK_OPEN = "<n>"
+internal const val NAME_MARK_CLOSE = "</n>"
 
 internal const val NARRATIVE_NAME_MARK_INSTRUCTION =
-    "写小说、故事或叙事正文时，人物姓名用 *+-姓名*+- 包住，只包名字本身。普通问答、代码和标题不要使用这组符号。"
+    "写小说、故事或叙事正文时，人物姓名用 <n>姓名</n> 包住，只包名字本身（例如 <n>林晚</n>）。普通问答、代码、HTML 和标题不要使用这组标签。"
 
 internal const val COVER_IMAGE_INSTRUCTION =
     "当用户在找书籍、番号、视频或漫画时，只有你确实找到了作品，并且检索到了封面的图片直链，才在说明后单独一行放 ![](https://真实地址)。不要编造图片地址；找不到封面就不要放图。"
@@ -23,8 +23,12 @@ internal fun isChapterHeading(line: String): Boolean {
 internal fun isSceneBreak(line: String): Boolean {
     val value = line.filterNot(Char::isWhitespace)
     if (value in setOf("***", "——", "……", "...", "◇", "◆", "※")) return true
-    if (value.length >= 3 && value.all { it == '-' || it == '*' || it == '_' || it == '＊' || it == '※' || it == '·' || it == '•' }) return true
-    return false
+    return value.length >= 3 && value.all { it == '*' || it == '＊' || it == '※' || it == '·' || it == '•' }
+}
+
+internal fun isMarkdownHorizontalRule(line: String): Boolean {
+    val value = line.filterNot(Char::isWhitespace)
+    return value.length >= 3 && (value.all { it == '-' } || value.all { it == '_' })
 }
 
 /** `* 他低声说*` is emphasis, not a Markdown bullet. */
@@ -48,10 +52,11 @@ internal fun joinProseLine(paragraph: StringBuilder, line: String) {
     if (paragraph.isNotEmpty()) {
         val previous = paragraph.last()
         val start = next.first()
-        if (previous.isWhitespace() || start.isWhitespace()) {
-            // already separated
-        } else if (paragraphBreakNeedsSpace(previous, start)) {
-            paragraph.append(' ')
+        val separator = if (paragraphBreakNeedsSpace(previous, start)) " " else ""
+        if (reflowWouldJoinNameMark(paragraph, separator, next)) {
+            paragraph.append('\n')
+        } else if (!previous.isWhitespace() && !start.isWhitespace()) {
+            paragraph.append(separator)
         }
     }
     paragraph.append(next)
@@ -167,34 +172,150 @@ internal sealed class ReadingSpan {
     data class Name(val value: String) : ReadingSpan()
 }
 
-private val NAME_MARKS = listOf("*+-" to "*+-", "/.." to "../")
+private const val MAX_NAME_LENGTH = 24
+private const val MAX_NAME_MARK_WIDTH = MAX_NAME_LENGTH * 2 + 7 // UTF-16 plus both delimiters.
+internal val LEGACY_STAR_NAME_MARKS = listOf("*+-", "＊+-", "﹡+-")
+private val NAME_MARKS = listOf(
+    NameMark(NAME_MARK_OPEN, NAME_MARK_CLOSE, allowStreaming = true),
+    NameMark("＜n＞", "＜/n＞", allowStreaming = true),
+    NameMark("/..", "../")
+) + LEGACY_STAR_NAME_MARKS.map { NameMark(it, it) }
+private const val FENCE_INDENT = "(?:[ \\t]*>)*[ \\t]*"
+private val CODE_FENCE = Regex("""($FENCE_INDENT)(`{3,}|~{3,})([^\r\n]*)""")
+private val INLINE_CODE_BLOCK_BOUNDARY = Regex("""(?:\r\n|\r|\n)(?:[ \t]*(?:\r\n|\r|\n)|$FENCE_INDENT(?:`{3,}|~{3,}))""")
 
-/** Hides name marks and keeps the name as its own span. An unclosed mark stays literal. */
-internal fun readingSpans(text: String): List<ReadingSpan> {
-    val normalized = text.replace('＊', '*').replace('﹡', '*')
-    if (NAME_MARKS.none { normalized.contains(it.first) }) return listOf(ReadingSpan.Text(normalized))
-    val result = mutableListOf<ReadingSpan>()
-    var index = 0
-    while (index < normalized.length) {
-        val opening = NAME_MARKS.mapNotNull { mark ->
-            val at = normalized.indexOf(mark.first, index)
-            if (at < 0) null else Triple(mark.first, mark.second, at)
-        }.minByOrNull { it.third }
-        if (opening == null) {
-            result += ReadingSpan.Text(normalized.substring(index))
-            break
-        }
-        val (open, close, start) = opening
-        if (start > index) result += ReadingSpan.Text(normalized.substring(index, start))
-        val end = normalized.indexOf(close, start + open.length)
-        if (end < 0) {
-            result += ReadingSpan.Text(normalized.substring(start))
-            break
-        }
-        val name = normalized.substring(start + open.length, end)
-        if (name.isBlank()) result += ReadingSpan.Text(normalized.substring(start, end + close.length))
-        else result += ReadingSpan.Name(name)
-        index = end + close.length
+private data class NameMark(val open: String, val close: String, val allowStreaming: Boolean = false)
+private data class ParsedName(val value: String, val end: Int)
+
+internal data class InlineCodeSpan(val contentStart: Int, val contentEnd: Int, val end: Int)
+
+/** Matches a complete backtick run, allowing shorter or longer runs inside the code. */
+internal fun inlineCodeSpanAt(text: String, start: Int, contentStart: Int): InlineCodeSpan? {
+    val tickCount = contentStart - start
+    var cursor = contentStart
+    while (cursor < text.length) {
+        val closingStart = text.indexOf('`', cursor)
+        if (closingStart == -1) return null
+        val closingEnd = backtickRunEnd(text, closingStart)
+        if (INLINE_CODE_BLOCK_BOUNDARY.containsMatchIn(text.subSequence(cursor, closingEnd))) return null
+        if (closingEnd - closingStart == tickCount) return InlineCodeSpan(contentStart, closingStart, closingEnd)
+        cursor = closingEnd
     }
+    return null
+}
+
+internal fun backtickRunEnd(text: String, start: Int): Int {
+    var end = start
+    while (end < text.length && text[end] == '`') end++
+    return end
+}
+
+/** Reads name marks in prose, preserving the original text of code and malformed marks. */
+internal fun readingSpans(text: String, streaming: Boolean = false): List<ReadingSpan> {
+    val result = mutableListOf<ReadingSpan>()
+    var plainStart = 0
+    var index = 0
+    while (index < text.length) {
+        if (index == 0 || text[index - 1] == '\n' || text[index - 1] == '\r') {
+            val openingFence = CODE_FENCE.matchAt(text, index)
+            if (openingFence != null) {
+                val (indent, fence, info) = openingFence.destructured
+                if (fence.first() == '~' || '`' !in info) {
+                    index = fencedCodeEnd(text, index, fence, indent.count { it == '>' })
+                    continue
+                }
+            }
+        }
+        if (text[index] == '`') {
+            val runEnd = backtickRunEnd(text, index)
+            val code = inlineCodeSpanAt(text, index, runEnd)
+            index = code?.end ?: if (streaming) text.length else runEnd
+            continue
+        }
+        val mark = nameSpanAt(text, index, streaming)
+        if (mark == null) {
+            index++
+            continue
+        }
+        if (plainStart < index) result += ReadingSpan.Text(text.substring(plainStart, index))
+        if (mark.value.isNotBlank()) result += ReadingSpan.Name(mark.value)
+        index = mark.end
+        plainStart = index
+    }
+    if (plainStart < text.length || text.isEmpty()) result += ReadingSpan.Text(text.substring(plainStart))
     return result
+}
+
+internal fun stripNameMarks(text: String): String = buildString(text.length) {
+    readingSpans(text).forEach { span ->
+        append(when (span) {
+            is ReadingSpan.Text -> span.value
+            is ReadingSpan.Name -> span.value
+        })
+    }
+}
+
+private fun nameSpanAt(text: String, start: Int, streaming: Boolean): ParsedName? {
+    if (text[start] !in "<＜*＊﹡/") return null
+    val mark = NAME_MARKS.firstOrNull { text.startsWith(it.open, start, ignoreCase = true) }
+    if (mark == null) {
+        val partialOpen = streaming && NAME_MARKS.any {
+            it.allowStreaming && text.hasTrailingPrefix(start, it.open)
+        }
+        return if (partialOpen) ParsedName("", text.length) else null
+    }
+
+    val nameStart = start + mark.open.length
+    var end = nameStart
+    var length = 0
+    while (length <= MAX_NAME_LENGTH) {
+        if (text.startsWith(mark.close, end, ignoreCase = true)) {
+            val name = text.substring(nameStart, end)
+            return if (name.isBlank()) null else ParsedName(name, end + mark.close.length)
+        }
+        if (end == text.length ||
+            (streaming && mark.allowStreaming && text.hasTrailingPrefix(end, mark.close))
+        ) {
+            return if (streaming && mark.allowStreaming) ParsedName(text.substring(nameStart, end), text.length) else null
+        }
+        if (text[end] in "<>＜＞\r\n") return null
+        if (text[end] == '`' && inlineCodeSpanAt(text, end, backtickRunEnd(text, end)) != null) return null
+        end += Character.charCount(text.codePointAt(end))
+        length++
+    }
+    return null
+}
+
+private fun String.hasTrailingPrefix(start: Int, delimiter: String): Boolean {
+    val remaining = length - start
+    return remaining in 1 until delimiter.length && regionMatches(start, delimiter, 0, remaining, ignoreCase = true)
+}
+
+private fun fencedCodeEnd(text: String, start: Int, fence: String, quoteDepth: Int): Int {
+    val quote = Regex("""(?:[ \t]*>){$quoteDepth}""")
+    val closing = Regex("""[ \t]*${fence.first()}{${fence.length},}[ \t]*""")
+    var cursor = lineEnd(text, start)
+    while (cursor < text.length) {
+        cursor += if (text.startsWith("\r\n", cursor)) 2 else 1
+        val prefix = quote.matchAt(text, cursor) ?: return cursor
+        val end = lineEnd(text, cursor)
+        if (closing.matches(text.subSequence(cursor + prefix.value.length, end))) return end
+        cursor = end
+    }
+    return text.length
+}
+
+private fun lineEnd(text: String, start: Int): Int {
+    var end = start
+    while (end < text.length && text[end] != '\n' && text[end] != '\r') end++
+    return end
+}
+
+/** Keep a source newline when removing it would turn a malformed name mark into a valid one. */
+private fun reflowWouldJoinNameMark(paragraph: CharSequence, separator: String, next: String): Boolean {
+    val left = paragraph.takeLast(MAX_NAME_MARK_WIDTH)
+    val joined = left.toString() + separator + next.take(MAX_NAME_MARK_WIDTH)
+    return left.indices.any { start ->
+        (nameSpanAt(joined, start, streaming = false)?.end ?: 0) > left.length + separator.length
+    }
 }

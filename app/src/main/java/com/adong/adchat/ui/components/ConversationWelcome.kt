@@ -193,7 +193,7 @@ fun ConversationWelcome(
 @Composable
 fun ConversationAuthor(error: Boolean = false, name: String = "Aster", badge: String? = null) {
     Row(
-        modifier = Modifier.padding(bottom = 10.dp),
+        modifier = Modifier.padding(bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -203,8 +203,8 @@ fun ConversationAuthor(error: Boolean = false, name: String = "Aster", badge: St
         ) {
             AsterMark(
                 modifier = Modifier
-                    .padding(4.5.dp)
-                    .size(15.dp),
+                    .padding(4.dp)
+                    .size(13.5.dp),
                 tint = if (error) Danger else Accent
             )
         }

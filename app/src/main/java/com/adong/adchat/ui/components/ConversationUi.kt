@@ -68,6 +68,7 @@ import androidx.core.view.WindowCompat
 import coil.compose.AsyncImage
 import com.adong.adchat.data.ChatImageAttachment
 import com.adong.adchat.ui.fittedImageDp
+import com.adong.adchat.ui.markdown.stripNameMarks
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -1154,7 +1155,7 @@ fun ConversationCopyAction(content: String) {
         if (copied) "已复制" else "复制",
         accent = copied,
         onClick = {
-            if (safeCopyText(context, "Aster", content)) {
+            if (safeCopyText(context, "Aster", stripNameMarks(content))) {
                 copied = true
             }
         }

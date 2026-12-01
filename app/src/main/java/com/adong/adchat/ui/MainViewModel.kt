@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.*
 import com.adong.adchat.ui.markdown.COVER_IMAGE_INSTRUCTION
 import com.adong.adchat.ui.markdown.NARRATIVE_NAME_MARK_INSTRUCTION
+import com.adong.adchat.ui.markdown.stripNameMarks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1920,7 +1921,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     append("<details><summary>思考过程</summary>\n\n")
                     append(msg.reasoning.trim()).append("\n\n</details>\n\n")
                 }
-                append(msg.content.trim()).append("\n\n")
+                append(stripNameMarks(msg.content.trim())).append("\n\n")
                 if (msg.citations.isNotEmpty()) {
                     append("**参考来源：**\n")
                     msg.citations.forEachIndexed { idx, c ->

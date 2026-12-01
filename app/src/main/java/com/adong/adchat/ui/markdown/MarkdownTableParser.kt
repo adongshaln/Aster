@@ -72,12 +72,14 @@ internal fun containsMarkdownTable(text: String): Boolean {
 }
 
 internal fun markdownTableToTsv(table: MarkdownTable): String = buildString {
-    append(table.header.joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') })
+    append(table.header.joinToString("\t", transform = ::tsvCell))
     table.rows.forEach { row ->
         append('\n')
-        append(row.joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') })
+        append(row.joinToString("\t", transform = ::tsvCell))
     }
 }
+
+private fun tsvCell(value: String): String = stripNameMarks(value).replace('\t', ' ').replace('\n', ' ')
 
 internal fun splitMarkdownTableRow(line: String): List<String>? {
     val source = line.trim()

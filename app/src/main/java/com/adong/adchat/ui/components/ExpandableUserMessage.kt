@@ -33,6 +33,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.adong.adchat.ui.theme.AccentInk
 import com.adong.adchat.ui.theme.AsterShape
 import com.adong.adchat.ui.theme.AsterSpring
@@ -55,7 +56,11 @@ internal fun ExpandableUserMessage(messageId: Long, text: String) {
         SelectionContainer {
             Text(
                 text = text,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontSize = 15.5.sp,
+                    lineHeight = 24.5.sp,
+                    letterSpacing = 0.sp
+                ),
                 maxLines = if (expanded) Int.MAX_VALUE else 12,
                 overflow = TextOverflow.Ellipsis,
                 onTextLayout = { if (!expanded) overflowed = it.hasVisualOverflow }

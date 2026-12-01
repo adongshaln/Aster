@@ -11,10 +11,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.ViewModelProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -24,7 +27,10 @@ import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.Conversation
 import com.adong.adchat.data.THEME_MODE_ASTER
 import com.adong.adchat.data.THEME_MODE_DARK
+import com.adong.adchat.island.IslandMarkdownView
+import com.adong.adchat.island.IslandPalette
 import com.adong.adchat.ui.MainViewModel
+import com.adong.adchat.ui.components.ConversationAuthor
 import com.adong.adchat.ui.components.ConversationComposer
 import com.adong.adchat.ui.components.ConversationHeader
 import com.adong.adchat.ui.screens.SettingsScreen
@@ -33,6 +39,7 @@ import com.adong.adchat.ui.theme.AsterTheme
 import com.adong.adchat.ui.theme.Canvas
 import com.adong.adchat.ui.theme.Ink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -163,6 +170,89 @@ class ExperiencePolishUiTest {
         content(dark = true) { ReadingFixture({}) }
         rule.onNodeWithText("一个可以慢慢展开的想法").assertExists()
         screenshot("chat-dark")
+    }
+
+    @Test fun proseTypographyAndNameUnderlinesInLightMode() = verifyProseTypography(dark = false)
+
+    @Test fun proseTypographyAndNameUnderlinesInDarkMode() = verifyProseTypography(dark = true)
+
+    @Test fun streamingNameKeepsTheWritingCursorAndFinishesCleanly() {
+        var markdown by mutableStateOf("门外是<n")
+        var streaming by mutableStateOf(true)
+        content {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(18.dp)) {
+                StructuredMessageText(markdown, streaming, error = false)
+            }
+        }
+        rule.onNodeWithText("门外是 ✦").assertIsDisplayed()
+        rule.runOnIdle { markdown = "门外是<n>沈青</n" }
+        val intermediate = rule.onNodeWithText("门外是沈青 ✦").assertIsDisplayed()
+        val layouts = mutableListOf<TextLayoutResult>()
+        intermediate.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val rendered = layouts.single().layoutInput.text
+        val name = rendered.getStringAnnotations("aster-proper-name", 0, rendered.length).single()
+        assertEquals("沈青", rendered.text.substring(name.start, name.end))
+        rule.runOnIdle {
+            markdown = "门外是<n>沈青</n>。"
+            streaming = false
+        }
+        rule.onNodeWithText("门外是沈青。").assertIsDisplayed()
+    }
+
+    private fun verifyProseTypography(dark: Boolean) {
+        val longName = "阿尔芒德维尔特雷斯卡蒙"
+        content(dark = dark) {
+            Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(18.dp)) {
+                ConversationAuthor()
+                StructuredMessageText(
+                    """
+                    # 雨后的街灯 · The Night Market
+
+                    <n>沈青</n> 把伞递给 *+-林晚*+-。雨停后，[旧街](https://example.com)的招牌还在滴水，玻璃窗映出温暖的灯光。
+
+                    ## 第一章 归途
+
+                    1. 先到钟楼，把钥匙交给 /..顾宁../，再沿着河岸往东走到第一座石桥。
+                      - 带上地图和笔记。
+                    2. 对照 [夜市地图](https://example.com) 上的路线。
+
+                    > 雨停之后，石板路会比天空先亮起来。
+
+                    ---
+
+                    ### 旅店的记录
+
+                    用 `<n>示例</n>` 检查行内代码。
+
+                    ```text
+                    <n>代码示例</n>
+                    ```
+
+                    ***
+                    """.trimIndent(),
+                    streaming = false,
+                    error = false
+                )
+                Box(Modifier.width(130.dp)) {
+                    StructuredMessageText("<n>$longName</n>", streaming = false, error = false)
+                }
+                AndroidView(
+                    factory = { context ->
+                        IslandMarkdownView(context, IslandPalette.forNightMode(dark)).apply {
+                            setMarkdown("星岛阅读 · <n>柳白</n> 和 [地图](https://example.com)")
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth().padding(top = 13.dp)
+                )
+            }
+        }
+        rule.onNodeWithText("沈青", substring = true).assertIsDisplayed()
+        rule.onNodeWithText("<n>代码示例</n>").assertExists()
+        val layouts = mutableListOf<TextLayoutResult>()
+        rule.onNodeWithText(longName).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertTrue("The proper name wraps onto a second line", layout.lineCount > 1)
+        screenshot(if (dark) "prose-dark" else "prose-light")
     }
 
     @Composable private fun ReadingFixture(onModelClick: () -> Unit) {
