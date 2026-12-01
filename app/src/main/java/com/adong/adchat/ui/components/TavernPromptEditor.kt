@@ -38,7 +38,11 @@ internal fun TavernPromptEditor(prompt: TavernPromptSetting, busy: Boolean, erro
     )
     val dirty = draft != prompt.content
     val tooLong = draft.length > MAX_TAVERN_PROMPT_CHARS
-    fun close() { if (!busy && !saving) { if (dirty) discard = true else onDismiss() } }
+    val close = {
+        if (!busy && !saving) {
+            if (draft != prompt.content) discard = true else onDismiss()
+        }
+    }
     LaunchedEffect(saving, busy, prompt.content, error) {
         if (saving && !busy) {
             saving = false
@@ -46,7 +50,7 @@ internal fun TavernPromptEditor(prompt: TavernPromptSetting, busy: Boolean, erro
             else saveError = error ?: "内容未保存，请重试"
         }
     }
-    Dialog(onDismissRequest = ::close,
+    Dialog(onDismissRequest = close,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         Surface(
             color = Canvas,
@@ -60,7 +64,7 @@ internal fun TavernPromptEditor(prompt: TavernPromptSetting, busy: Boolean, erro
                     AsterIconButton(
                         icon = Icons.Rounded.Close,
                         contentDescription = "关闭条目编辑",
-                        onClick = ::close,
+                        onClick = close,
                         enabled = !busy && !saving,
                         tint = MutedInk
                     )

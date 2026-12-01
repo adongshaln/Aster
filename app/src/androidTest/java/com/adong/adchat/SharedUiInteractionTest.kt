@@ -156,7 +156,8 @@ class SharedUiInteractionTest {
             rule.onNodeWithText("自定义写作要求").performClick()
             rule.onNodeWithTag("tavern-prompt-content").assertTextContains(edited)
             rule.onNodeWithTag("tavern-prompt-content").performTextReplacement("不保存这一段")
-            rule.onNodeWithContentDescription("关闭条目编辑").performClick()
+            rule.onNodeWithText("保存").assertIsEnabled()
+            rule.onNodeWithContentDescription("关闭条目编辑").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
             rule.onNodeWithText("放弃修改", substring = false).performClick()
             rule.runOnIdle { assertEquals(edited, store.configuration(preset.id)!!.prompts.single().content) }
             rule.onNodeWithText("自定义写作要求").performClick()
