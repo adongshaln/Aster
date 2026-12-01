@@ -159,7 +159,11 @@ internal fun QuestionNavCapsule(
     questionCount: Int,
     bottomClearance: Dp,
     onNavigate: (Int) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    previousDescription: String = "回到上一个提问",
+    nextDescription: String = "前往下一个提问",
+    tuckDescription: String = "收起提问导航",
+    expandDescription: String = "展开提问导航"
 ) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { QuestionNavCapsuleStore(context) }
@@ -277,7 +281,7 @@ internal fun QuestionNavCapsule(
                         ) {
                             CapsuleButton(
                                 icon = Icons.Rounded.KeyboardArrowUp,
-                                description = "回到上一个提问",
+                                description = previousDescription,
                                 active = active,
                                 enabled = targets.previous != null,
                                 modifier = Modifier.weight(1f),
@@ -299,7 +303,7 @@ internal fun QuestionNavCapsule(
                             }
                             CapsuleButton(
                                 icon = Icons.Rounded.KeyboardArrowDown,
-                                description = "前往下一个提问",
+                                description = nextDescription,
                                 active = active,
                                 enabled = targets.next != null,
                                 modifier = Modifier.weight(1f),
@@ -312,7 +316,7 @@ internal fun QuestionNavCapsule(
                             )
                             CapsuleButton(
                                 icon = Icons.Rounded.ChevronRight,
-                                description = "收起提问导航",
+                                description = tuckDescription,
                                 active = active,
                                 modifier = Modifier.height(if (expandedHeight == ExpandedHeight) 22.dp else 18.dp),
                                 iconSize = 14.dp,
@@ -338,7 +342,7 @@ internal fun QuestionNavCapsule(
                         ) {
                             CapsuleButton(
                                 icon = Icons.Rounded.ChevronLeft,
-                                description = "展开提问导航",
+                                description = expandDescription,
                                 active = active,
                                 enabled = canExpand,
                                 modifier = Modifier.fillMaxSize(),

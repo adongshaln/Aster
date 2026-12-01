@@ -7,12 +7,17 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.AppConfig
+import com.adong.adchat.data.ArtworkStore
+import com.adong.adchat.data.ChatCitation
+import com.adong.adchat.data.ChatFileAttachment
+import com.adong.adchat.data.ChatIllustration
 import com.adong.adchat.data.ChatImageAttachment
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.ChatSessionStore
 import com.adong.adchat.data.ConfigStore
 import com.adong.adchat.data.Conversation
 import com.adong.adchat.data.ConversationStore
+import com.adong.adchat.data.IllustrationStatus
 import com.adong.adchat.data.InputSuggester
 import kotlinx.coroutines.Job
 import okhttp3.mockwebserver.MockResponse
@@ -30,6 +35,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import java.io.File
 import java.time.Duration
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -409,6 +415,155 @@ class MainViewModelStateTest {
         vm.openConversationAtMessage("non-existent", 999L)
         assertEquals("conv-b", vm.activeConversationId)
         assertNull(vm.pendingScrollToMessageId)
+    }
+
+    @Test fun forkTitleRemovesPreviousSuffixAndUsesFirstAvailableNumber() {
+        assertEquals("旧标题 · 分支", buildForkedConversationTitle("旧标题", emptyList()))
+        assertEquals("旧标题 · 分支", buildForkedConversationTitle("旧标题 · 分支 5", emptyList()))
+        assertEquals(
+            "旧标题 · 分支 3",
+            buildForkedConversationTitle("旧标题 · 分支", listOf("旧标题 · 分支", "旧标题 · 分支 2", "旧标题 · 分支 4"))
+        )
+    }
+
+    @Test fun forkingFromUserMessageKeepsOriginalAndDraftAndInheritsHistoricalRoute() {
+        val config = ConfigStore(application).load()
+        val historicalProfile = config.chatProfile().copy(id = "historical-profile", chatModel = "default-historical-model")
+        ConfigStore(application).save(config.copy(profiles = config.profiles + historicalProfile))
+        val original = savedConversationWithDraft().copy(
+            profileId = historicalProfile.id,
+            pinned = true,
+            archived = true,
+            favorite = true,
+            tags = listOf("研究"),
+            illustrationsEnabled = true
+        )
+        ConversationStore(application).save(listOf(original))
+        val vm = createViewModel()
+        vm.updateChatInput("未发送的后续草稿")
+        vm.chatAttachments += ChatImageAttachment(uri = "file:///draft.jpg", name = "draft.jpg")
+        vm.pendingScrollToMessageId = original.messages.last().id
+
+        val forkId = requireNotNull(vm.forkConversationFromMessage(original.messages.first().id))
+        val fork = vm.conversations.first { it.id == forkId }
+
+        assertEquals(forkId, vm.activeConversationId)
+        assertEquals(original.title + " · 分支", fork.title)
+        assertTrue(fork.titleSummarized)
+        assertFalse(fork.pinned)
+        assertFalse(fork.archived)
+        assertFalse(fork.favorite)
+        assertEquals(original.tags, fork.tags)
+        assertTrue(fork.illustrationsEnabled)
+        assertEquals(original.profileId, fork.profileId)
+        assertEquals(original.model, fork.model)
+        assertEquals(original.profileId, vm.chatProfile.id)
+        assertEquals(original.model, vm.chatProfile.chatModel)
+        assertEquals(fork.messages, vm.messages.toList())
+        assertEquals(original.messages.first(), fork.messages.single().copy(id = original.messages.first().id))
+        assertFalse(original.messages.any { it.id == fork.messages.single().id })
+        assertEquals(original, vm.conversations.first { it.id == original.id })
+        assertNull(vm.pendingScrollToMessageId)
+        assertTrue(vm.chatAttachments.isEmpty())
+        assertEquals("", vm.chatInput)
+        assertEquals("已从此处分叉新对话", vm.notice)
+        await { idle(vm) }
+        assertEquals(setOf(original, fork), ConversationStore(application).load().toSet())
+        assertEquals(forkId, ChatSessionStore(application).load().lastActiveKey)
+
+        vm.selectConversation(original.id)
+        assertEquals(original.messages, vm.messages.toList())
+        assertEquals("未发送的后续草稿", vm.chatInput)
+    }
+
+    @Test fun forkingFromAssistantPersistsUnsavedSourceAndResetsTransientMessageState() {
+        val vm = createViewModel()
+        val attachment = ChatImageAttachment(uri = "file:///past.jpg", name = "past.jpg", bytes = byteArrayOf(1, 2, 3))
+        val running = ChatIllustration(
+            sourceRevision = "original-revision", textProfileId = "test", textModel = "gemini-test",
+            imageProfileId = "drawing", status = IllustrationStatus.Generating
+        )
+        val original = listOf(
+            ChatMessage(role = "user", content = "开场", attachments = listOf(attachment)),
+            ChatMessage(role = "assistant", content = "生成中的插图对应回复", isRecovering = true, illustration = running),
+            ChatMessage(role = "user", content = "请继续", isContinuation = true),
+            ChatMessage(
+                role = "assistant", content = "保留此回复", reasoning = "思考记录",
+                citations = listOf(ChatCitation("资料", "https://example.com")),
+                generatedFiles = listOf(ChatFileAttachment(name = "note.txt", mimeType = "text/plain", content = "笔记"))
+            ),
+            ChatMessage(role = "user", content = "后续提问")
+        )
+        vm.messages.addAll(original)
+        assertNull(vm.activeConversationId)
+        assertNull(vm.forkConversationFromMessage(original[2].id))
+
+        val forkId = requireNotNull(vm.forkConversationFromMessage(original[3].id))
+        val fork = vm.conversations.first { it.id == forkId }
+        val source = vm.conversations.single { it.id != forkId }
+
+        assertEquals(original, source.messages)
+        assertEquals(original.take(4).map { it.content }, fork.messages.map { it.content })
+        assertEquals(original[2], fork.messages[2].copy(id = original[2].id))
+        assertEquals(original[3], fork.messages.last().copy(id = original[3].id))
+        assertEquals(4, fork.messages.map { it.id }.toSet().size)
+        assertTrue(fork.messages.none { forkMessage -> original.any { it.id == forkMessage.id } })
+        assertTrue(fork.messages.none { it.isStreaming || it.isRecovering })
+        assertNull(fork.messages[1].illustration)
+        val copiedAttachment = fork.messages.first().attachments.single()
+        assertEquals(attachment.copy(bytes = null), copiedAttachment.copy(bytes = null))
+        assertArrayEquals(attachment.bytes, copiedAttachment.bytes)
+        assertNotSame(attachment.bytes, copiedAttachment.bytes)
+        await { idle(vm) }
+        val saved = ConversationStore(application).load().associateBy { it.id }
+        assertEquals(original.map { it.id }, saved.getValue(source.id).messages.map { it.id })
+        assertEquals(fork.messages.map { it.id }, saved.getValue(forkId).messages.map { it.id })
+    }
+
+    @Test fun removingAForkedIllustrationDeletesTheFileOnlyAfterItsLastReferenceIsRemoved() {
+        val localSource = ArtworkStore(application, "chat-illustrations").cacheSource("data:image/png;base64,AQID")
+        val file = File(localSource.removePrefix("file://"))
+        val illustration = ChatIllustration(
+            sourceRevision = "revision", textProfileId = "test", textModel = "gemini-test", imageProfileId = "drawing",
+            status = IllustrationStatus.Complete, source = localSource
+        )
+        val original = Conversation(
+            title = "带插图的对话", profileId = "test", model = "gemini-test",
+            messages = listOf(
+                ChatMessage(role = "user", content = "写一段故事"),
+                ChatMessage(role = "assistant", content = "从前有座山", illustration = illustration)
+            )
+        )
+        ConversationStore(application).save(listOf(original))
+        val vm = createViewModel()
+        requireNotNull(vm.forkConversationFromMessage(original.messages.last().id))
+        assertEquals(illustration, vm.messages.last().illustration)
+
+        vm.editUserMessage(vm.messages.first().id)
+        await { idle(vm) }
+        assertTrue(file.isFile)
+        assertEquals(original, vm.conversations.first { it.id == original.id })
+
+        vm.selectConversation(original.id)
+        vm.editUserMessage(original.messages.first().id)
+        await { idle(vm) }
+        assertFalse(file.exists())
+    }
+
+    @Test fun forkingWhileReplyIsLoadingLeavesTheCurrentConversationActive() {
+        val original = savedConversationWithDraft()
+        val vm = createViewModel()
+        server.enqueue(completion("新回复"))
+        vm.sendMessage("新的问题")
+        assertTrue(vm.isChatLoading)
+        val beforeFork = vm.conversations.toList()
+
+        assertNull(vm.forkConversationFromMessage(original.messages.first().id))
+
+        assertEquals(original.id, vm.activeConversationId)
+        assertEquals(beforeFork, vm.conversations.toList())
+        assertEquals("请等待当前回复或附件读取完成后再分叉", vm.notice)
+        await { !vm.isChatLoading && idle(vm) }
     }
 
     @Test fun stoppingEmptyContinuationRemovesDanglingPillAndRestoresStoppedState() {

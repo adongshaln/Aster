@@ -1723,9 +1723,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun discardChatIllustrations(discarded: List<ChatMessage>) {
-        discarded.mapNotNull { it.illustration }.forEach { image ->
+        val discardedImages = discarded.mapNotNull { it.illustration }
+        if (discardedImages.isEmpty()) return
+        val retainedSources = sequence {
+            yieldAll(messages)
+            for (conversation in conversations) {
+                // The active conversation's stored snapshot still contains the removed messages.
+                if (conversation.id != activeConversationId) yieldAll(conversation.messages)
+            }
+            recentlyDeletedConversation?.first?.let { yieldAll(it.messages) }
+        }.mapNotNull { it.illustration?.source }.toSet()
+        discardedImages.forEach { image ->
             illustrationJobs.remove(image.id)?.job?.cancel()
-            if (image.source.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+            if (image.source.startsWith("file://") && image.source !in retainedSources) viewModelScope.launch(Dispatchers.IO) {
                 chatIllustrationStore.delete(GeneratedImage(prompt = image.prompt, source = image.source))
             }
         }
@@ -1778,9 +1788,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val user = messages[userIndex]
         // 旧回复整体带进新消息，详情里可回看，避免「重试更差」时无从比较。
         val stash = assistant.copy(previousContent = assistant.content, previousReasoning = assistant.reasoning)
-        discardChatIllustrations(listOf(assistant))
         messages.removeAt(assistantIndex)
         messages.removeAt(userIndex)
+        discardChatIllustrations(listOf(assistant))
         persistCurrentConversation()
         sendMessage(user.content, assistantSeed = stash, systemNote = user.isContinuation, attachmentsOverride = user.attachments)
     }
@@ -1797,8 +1807,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val images = messages[index].attachments
         stashCurrentDraft()
         clearInputSuggestion()
-        discardChatIllustrations(messages.drop(index))
+        val discarded = messages.drop(index)
         messages.removeRange(index, messages.size)
+        discardChatIllustrations(discarded)
         updateChatInput(content)
         // 编辑历史消息时恢复该消息的附件，避免混入当前未发送草稿的图片。
         chatAttachments.clear()
@@ -1962,6 +1973,65 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 notice = "\u5df2\u5207\u6362\u5230\u201c${conversation.title}\u201d\uff0c\u672a\u53d1\u9001\u7684 $droppedAttachments \u5f20\u56fe\u7247\u5df2\u79fb\u9664"
             }
         }
+    }
+
+    fun forkConversationFromMessage(messageId: Long): String? {
+        if (isChatLoading || isChatAttachmentLoading) {
+            notice = "请等待当前回复或附件读取完成后再分叉"
+            return null
+        }
+        val index = messages.indexOfFirst { it.id == messageId }
+        val target = messages.getOrNull(index) ?: return null
+        if (target.isContinuation || target.isStreaming) return null
+
+        if (conversations.none { it.id == activeConversationId }) persistCurrentConversation()
+        val source = conversations.firstOrNull { it.id == activeConversationId }
+        val profile = chatProfile
+        messages.forEach { ChatMessageIds.observe(it.id) }
+        val history = messages.take(index + 1).map { message ->
+            message.copy(
+                id = ChatMessageIds.next(),
+                attachments = message.attachments.map { it.copy(bytes = it.bytes?.copyOf()) },
+                citations = message.citations.toList(),
+                generatedFiles = message.generatedFiles.toList(),
+                toolActivities = message.toolActivities.toList(),
+                isStreaming = false,
+                isRecovering = false,
+                illustration = message.illustration?.takeUnless { it.isRunning }
+            )
+        }
+        val fork = Conversation(
+            title = buildForkedConversationTitle(
+                source?.title ?: automaticConversationTitle(messages),
+                conversations.map { it.title }
+            ),
+            messages = history,
+            profileId = source?.profileId ?: profile.id,
+            model = source?.model ?: profile.chatModel,
+            titleSummarized = true,
+            tags = source?.tags.orEmpty().toList(),
+            illustrationsEnabled = source?.illustrationsEnabled ?: chatIllustrationsEnabled
+        )
+        source?.let {
+            val skills = SkillRuntime.persistent(getApplication())
+            val selection = skills.selection("adchat-${it.id}")
+            if (selection.isNotEmpty()) skills.select("adchat-${fork.id}", selection)
+        }
+
+        stashCurrentDraft()
+        clearInputSuggestion()
+        pendingScrollToMessageId = null
+        chatAttachments.clear()
+        conversations.add(fork)
+        sortAndSaveConversations()
+        activeConversationId = fork.id
+        lastActiveChatKey = fork.id
+        messages.clear()
+        messages.addAll(history)
+        chatInput = ""
+        scheduleSessionSave(immediate = true)
+        notice = "已从此处分叉新对话"
+        return fork.id
     }
 
     /** Switch to (or stay on) [conversationId] and ask ChatScreen to scroll directly to [messageId]. */
@@ -3187,6 +3257,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setOf("default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "off", "on")
         const val REASONING_DEFAULT = "default"
     }
+}
+
+private val FORK_TITLE_SUFFIX = Regex(""" · 分支(?: \d+)?$""")
+
+internal fun buildForkedConversationTitle(baseTitle: String, existingTitles: Collection<String>): String {
+    val cleanTitle = baseTitle.replace(FORK_TITLE_SUFFIX, "")
+    val base = "$cleanTitle · 分支"
+    val taken = existingTitles.toHashSet()
+    var candidate = base
+    var suffix = 2
+    while (candidate in taken) {
+        candidate = "$base ${suffix++}"
+    }
+    return candidate
 }
 
 /** 输入框上下文按钮背后的估算快照；全部是客户端本地估算，不等于供应商真实计费。 */

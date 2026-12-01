@@ -3,9 +3,6 @@ package com.adong.adchat.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -20,16 +17,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.ApiModel
 import com.adong.adchat.data.ModelCatalogCopy
@@ -59,14 +51,6 @@ fun isImageLikeModel(id: String): Boolean {
     val normalized = id.trim().lowercase(Locale.ROOT)
     if (normalized.isEmpty()) return false
     return IMAGE_LIKE_MODEL_KEYWORDS.any(normalized::contains)
-}
-
-internal fun sheetBodyNestedScrollBlocker(): NestedScrollConnection = object : NestedScrollConnection {
-    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-        Offset(0f, available.y)
-
-    override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-        Velocity(0f, available.y)
 }
 
 internal fun modelListMaxHeight(screenHeight: Dp): Dp = (screenHeight * 0.56f).coerceIn(280.dp, 520.dp)
@@ -191,13 +175,10 @@ fun QuickModelSwitcher(
                 onDismiss = { dismissAnimated() }
             )
         }
-        // The lists consume their own gestures first. The body absorbs vertical leftovers and drags
-        // that start outside a scrollable, while the header and handle can still drag the sheet.
         Column(
             Modifier
                 .fillMaxWidth()
-                .nestedScroll(remember { sheetBodyNestedScrollBlocker() })
-                .draggable(state = rememberDraggableState {}, orientation = Orientation.Vertical)
+                .asterSheetBodyGestures()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 20.dp)
