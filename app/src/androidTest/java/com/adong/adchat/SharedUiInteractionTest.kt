@@ -128,9 +128,9 @@ class SharedUiInteractionTest {
             }
         }
 
-        rule.onNodeWithText("重新生成", substring = false).assertIsDisplayed().performClick()
+        rule.onNodeWithContentDescription("重新生成").assertIsDisplayed().performClick()
         rule.runOnIdle { assertEquals(1, regenerateClicks) }
-        rule.onNodeWithText("删除消息").assertIsDisplayed().performClick()
+        rule.onNodeWithContentDescription("删除消息").assertIsDisplayed().performClick()
         rule.runOnIdle { assertEquals(1, deleteClicks) }
     }
 
@@ -178,13 +178,13 @@ class SharedUiInteractionTest {
             }
         }
         rule.onNodeWithText("最终正文").assertIsDisplayed()
-        rule.onNodeWithText("思考文本").performClick()
+        rule.onNodeWithText("思考").performClick()
         rule.onNodeWithText("分析\n```\n试写").assertIsDisplayed()
         rule.onNodeWithText("最终规划").assertDoesNotExist()
-        rule.onNodeWithText("思考过程").performClick()
+        rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("最终规划").assertIsDisplayed()
         screenshot("story-thought-sections")
-        rule.onNodeWithText("思考文本").performClick()
+        rule.onNodeWithText("思考").performClick()
         rule.onNodeWithText("分析\n```\n试写").assertDoesNotExist()
         rule.onNodeWithText("最终规划").assertIsDisplayed()
         rule.onNodeWithText("最终正文").assertIsDisplayed()
@@ -202,7 +202,7 @@ class SharedUiInteractionTest {
                 StoryProseContent(display, false)
             }
         }
-        rule.onNodeWithText("思考过程").performClick()
+        rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("核对人物关系与地点").assertExists()
         rule.onNodeWithText("剧情摘要").performClick()
         rule.onNodeWithText("主角抵达新城").assertExists()
@@ -211,7 +211,7 @@ class SharedUiInteractionTest {
             (view is android.view.ViewGroup && (0 until view.childCount).any { hasWebView(view.getChildAt(it)) })
         rule.runOnUiThread { assertFalse(hasWebView(rule.activity.window.decorView)) }
         screenshot("story-native-prose")
-        rule.onNodeWithText("思考过程").performClick()
+        rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("核对人物关系与地点").assertDoesNotExist()
         rule.onNodeWithText("原始回复").assertDoesNotExist()
     }
@@ -234,7 +234,7 @@ class SharedUiInteractionTest {
         rule.onNodeWithText("正文已经开始。", substring = true).assertExists().performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("规划完成").assertDoesNotExist()
         screenshot("story-thought-auto-collapsed")
-        rule.onNodeWithText("思考过程").performClick()
+        rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("规划完成").assertIsDisplayed()
         rule.onNodeWithText("原始回复").assertDoesNotExist()
     }
@@ -292,7 +292,6 @@ class SharedUiInteractionTest {
         }
         val skill = runtime.installZip(output.toByteArray())
         val tag = "skill-select-${skill.sourceUrl}"
-        var open by mutableStateOf(true)
         fun awaitSelection() {
             rule.waitUntil(10_000) { rule.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
             rule.waitUntil(10_000) {
@@ -305,17 +304,16 @@ class SharedUiInteractionTest {
             assertEquals("Imported manifest name", "native-writing-test", skill.name)
             assertTrue("Installed package must be visible to a newly opened library",
                 com.adong.adchat.data.SkillRuntime.persistent(context).listInstalled().any { it.sourceUrl == skill.sourceUrl })
-            content { if (open) SkillLibrarySheet("native-discussion", { open = false }) }
+            content { SkillLibrarySheet("native-discussion", onDismiss = {}) }
             awaitSelection()
             rule.onNodeWithTag(tag).performScrollTo().performClick()
             rule.waitUntil(10_000) { runtime.selected("native-discussion").isNotEmpty() }
             rule.onNodeWithTag(tag).assertIsOn()
             screenshot("skill-library-selection")
             assertTrue(runtime.selected("native-prose").isEmpty())
-            // Reopen through the same modal state, as a user would, to verify persisted selection.
-            rule.onNodeWithContentDescription("关闭").performScrollTo().performClick()
-            rule.onNodeWithTag(tag).assertDoesNotExist()
-            rule.runOnIdle { open = true }
+            // Recreate the host to verify the selection outlives the sheet and activity.
+            rule.activityRule.scenario.recreate()
+            content { SkillLibrarySheet("native-discussion", onDismiss = {}) }
             awaitSelection()
             rule.onNodeWithTag(tag).performScrollTo().assertIsOn()
             rule.onNodeWithText("停用", substring = false).performScrollTo().performClick()
@@ -562,8 +560,8 @@ class SharedUiInteractionTest {
                 AsterSegmentedControl(listOf("讨论", "正文"), 0, { switches++ })
             }
         }
-        rule.onNodeWithText("复制").performClick()
-        rule.onNodeWithText("已复制").assertIsDisplayed()
+        rule.onNodeWithContentDescription("复制").performClick()
+        rule.onNodeWithContentDescription("已复制").assertIsDisplayed()
         rule.onNodeWithText("讨论").performClick()
         rule.runOnIdle { assertEquals(0, switches) }
         rule.onNodeWithText("正文").performClick()
@@ -699,7 +697,7 @@ class SharedUiInteractionTest {
             assertEquals("gemini-a",saved.chatModel)
         }
         screenshot("quick-context-presets")
-        rule.onNodeWithText("gemini-a").performScrollTo().performClick()
+        rule.onNodeWithContentDescription("gemini-a").performScrollTo().performClick()
         rule.runOnIdle { assertEquals("context-picker-test/gemini-a",picked);assertTrue(dismissed) }
     }
 

@@ -2106,7 +2106,7 @@ private fun ProfileEditor(
             Spacer(Modifier.width(4.dp))
         }
         LazyColumn(
-            Modifier.weight(1f).imePadding(),
+            Modifier.weight(1f).imePadding().testTag("profile-editor-list"),
             contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(18.dp)
         ) {

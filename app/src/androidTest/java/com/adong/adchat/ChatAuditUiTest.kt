@@ -146,6 +146,11 @@ class ChatAuditUiTest {
             server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
                 .setBody(chunk + event("再看一段。").repeat(100)).throttleBody(chunk.toByteArray().size.toLong(), 350, TimeUnit.MILLISECONDS))
             chat(url = server.url("/").toString())
+            val mascot = rule.onNodeWithContentDescription("Aster 迎宾吉祥物 Clawd")
+            val wardrobe = com.adong.adchat.ui.clawd.ClawdGreetingLookStore(rule.activity)
+            val previous = wardrobe.loadPinnedLook()
+            mascot.performTouchInput { swipeRight() }
+            rule.waitUntil(5_000) { wardrobe.loadPinnedLook() != previous }
             capture("welcome-light")
             input.performClick().performTextInput("请帮我安排散步路线。")
             rule.onNodeWithContentDescription("发送").assertIsEnabled().performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
