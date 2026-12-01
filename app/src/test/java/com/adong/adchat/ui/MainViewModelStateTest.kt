@@ -471,9 +471,41 @@ class MainViewModelStateTest {
         assertEquals(setOf(original, fork), ConversationStore(application).load().toSet())
         assertEquals(forkId, ChatSessionStore(application).load().lastActiveKey)
 
+        assertNull(vm.forkConversationFromMessage(original.messages.first().id))
+        vm.deleteConversation(forkId)
         vm.selectConversation(original.id)
+        assertEquals("file:///draft.jpg", vm.chatAttachments.single().uri)
+        vm.removeChatImage(vm.chatAttachments.single().id)
+        assertTrue(ChatSessionStore(application).draftImages(original.id).isEmpty())
         assertEquals(original.messages, vm.messages.toList())
         assertEquals("未发送的后续草稿", vm.chatInput)
+    }
+
+    @Test fun rapidBranchSwitchesAndRestartRestoreOnlyTheLastSelectedDraft() {
+        val source = savedConversationWithDraft()
+        val vm = createViewModel()
+        val image = ChatImageAttachment(uri = "file:///source.png", name = "source.png")
+        vm.chatAttachments.add(image)
+        val fork = requireNotNull(vm.forkConversationFromMessage(source.messages.last().id))
+        vm.updateChatInput("分支草稿")
+        repeat(20) {
+            vm.selectConversation(source.id)
+            assertEquals(listOf(image), vm.chatAttachments.toList())
+            vm.selectConversation(fork)
+            assertTrue(vm.chatAttachments.isEmpty())
+        }
+        stores.last().clear()
+        val restored = createViewModel()
+        assertEquals(fork, restored.activeConversationId)
+        assertEquals("分支草稿", restored.chatInput)
+        assertTrue(restored.chatAttachments.isEmpty())
+        restored.selectConversation(source.id)
+        assertEquals(listOf(image), restored.chatAttachments.toList())
+        assertEquals("历史会话的未发送草稿", restored.chatInput)
+        restored.deleteConversation(source.id)
+        restored.undoDeleteConversation()
+        restored.selectConversation(source.id)
+        assertEquals(listOf(image), restored.chatAttachments.toList())
     }
 
     @Test fun forkingFromAssistantPersistsUnsavedSourceAndResetsTransientMessageState() {

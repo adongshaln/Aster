@@ -696,36 +696,6 @@ class ConversationStore internal constructor(
             }
         })
 
-    private fun encodeAttachments(attachments: List<ChatImageAttachment>): JSONArray = JSONArray().apply {
-        attachments.forEach { attachment ->
-            put(JSONObject()
-                .put("id", attachment.id)
-                .put("uri", attachment.uri)
-                .put("name", attachment.name)
-                .put("mimeType", attachment.mimeType)
-                .put("size", attachment.size)
-                .put("width", attachment.width)
-                .put("height", attachment.height))
-        }
-    }
-
-    private fun decodeAttachments(array: JSONArray?): List<ChatImageAttachment> = buildList {
-        if (array == null) return@buildList
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
-            val uri = item.optString("uri").takeIf { it.isNotBlank() } ?: continue
-            add(ChatImageAttachment(
-                id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
-                uri = uri,
-                name = item.optString("name").ifBlank { "image" },
-                mimeType = item.optString("mimeType").ifBlank { "image/jpeg" },
-                size = item.optLong("size"),
-                width = item.optInt("width"),
-                height = item.optInt("height")
-            ))
-        }
-    }
-
     private fun encodeCitations(citations: List<ChatCitation>): JSONArray = JSONArray().apply {
         citations.forEach { citation ->
             put(JSONObject()

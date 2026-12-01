@@ -92,6 +92,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var artworksLoadJob: Job? = null
     private val chatImageCacheDir by lazy { File(getApplication<Application>().cacheDir, CHAT_IMAGE_CACHE_DIR) }
     private val chatImageCacheLock = Any()
+    private val sessionSaveLock = Any()
     private val conversationSaveLock = Any()
     private val artworkSaveLock = Any()
     private val conversationSaveRevision = AtomicLong(0L)
@@ -203,6 +204,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         lastActiveChatKey = activeConversationId ?: ChatSessionStore.NEW_CONVERSATION_KEY
         chatInput = chatDrafts[lastActiveChatKey].orEmpty()
+        chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
         artworksLoadJob = viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) { artworkStore.load() }
             mergeLoadedArtworks(loaded)
@@ -1122,6 +1124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistReadPermission(attachment.uri)
                 chatAttachments += attachment
             }
+            chatSessionStore.saveDraftImages(currentChatKey(), chatAttachments)
             isChatAttachmentLoading = false
             notice = when {
                 loaded.isNotEmpty() && failures > 0 -> "已添加 ${loaded.size} 张图片，$failures 张读取失败"
@@ -1135,7 +1138,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeChatImage(id: String) {
         chatAttachments.indexOfFirst { it.id == id }
             .takeIf { it >= 0 }
-            ?.let(chatAttachments::removeAt)
+            ?.let { index ->
+                chatAttachments.removeAt(index)
+                chatSessionStore.saveDraftImages(currentChatKey(), chatAttachments)
+            }
     }
 
     fun sendMessage(
@@ -1815,6 +1821,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         chatAttachments.clear()
         val restoring = images.take(MAX_CHAT_IMAGES)
         chatAttachments.addAll(restoring)
+        chatSessionStore.saveDraftImages(currentChatKey(), restoring)
         val droppedImages = images.size - restoring.size
         scheduleSessionSave(immediate = true)
         persistCurrentConversation()
@@ -1862,19 +1869,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         activeConversationId = null
         lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
         messages.clear()
-        // 附件跟着草稿走，不跟着输入框留着：否则上个对话选的图会混进新对话一起发出去。
-        val droppedAttachments = chatAttachments.size
         chatAttachments.clear()
         if (alreadyOnNewConversation) {
             chatDrafts.remove(lastActiveChatKey)
+            chatSessionStore.saveDraftImages(lastActiveChatKey, emptyList())
             chatInput = ""
         } else {
+            chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
             chatInput = chatDrafts[lastActiveChatKey].orEmpty()
         }
         scheduleSessionSave(immediate = true)
         notice = when {
-            droppedAttachments > 0 -> "已开始新对话，未发送的 $droppedAttachments 张图片已移除"
-            chatInput.isBlank() -> "已开始新对话"
+            chatInput.isBlank() && chatAttachments.isEmpty() -> "已开始新对话"
             else -> "已恢复新对话草稿"
         }
     }
@@ -1886,7 +1892,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * main-app conversation so the user can continue asking follow-up questions in depth.
      */
     fun startConversationFromStarIsland(source: String, result: String, actionLabel: String) {
-        if (isChatLoading) return
+        if (isChatLoading || isChatAttachmentLoading) return
         stashCurrentDraft()
         clearInputSuggestion()
         pendingScrollToMessageId = null
@@ -1912,6 +1918,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatInput = ""
             notice = "已从星岛带入对话，可继续深入追问"
         } else if (trimmedSource.isNotBlank()) {
+            chatSessionStore.saveDraftImages(lastActiveChatKey, emptyList())
             updateChatInput(trimmedSource)
             notice = "已将星岛内容填入输入框"
         }
@@ -1965,13 +1972,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             messages.clear()
             messages.addAll(conversation.messages)
             chatInput = chatDrafts[id].orEmpty()
-            // 与 newConversation 同一条理由：图片属于还没发出去的那个草稿，不属于新会话。
-            val droppedAttachments = chatAttachments.size
             chatAttachments.clear()
+            chatAttachments.addAll(chatSessionStore.draftImages(id))
             scheduleSessionSave(immediate = true)
-            if (droppedAttachments > 0) {
-                notice = "\u5df2\u5207\u6362\u5230\u201c${conversation.title}\u201d\uff0c\u672a\u53d1\u9001\u7684 $droppedAttachments \u5f20\u56fe\u7247\u5df2\u79fb\u9664"
-            }
         }
     }
 
@@ -1982,7 +1985,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val index = messages.indexOfFirst { it.id == messageId }
         val target = messages.getOrNull(index) ?: return null
-        if (target.isContinuation || target.isStreaming) return null
+        if (target.isContinuation || target.isStreaming || target.isError) return null
 
         if (conversations.none { it.id == activeConversationId }) persistCurrentConversation()
         val source = conversations.firstOrNull { it.id == activeConversationId }
@@ -2060,6 +2063,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else message
         })
         recentlyDeletedDraft = chatDrafts[id].orEmpty()
+        recentlyDeletedImages = if (id == activeConversationId) chatAttachments.toList() else chatSessionStore.draftImages(id)
+        chatSessionStore.saveDraftImages(id, emptyList())
         recentlyDeletedConversation = conversations.removeAt(index) to index
         chatDrafts.remove(id)
         if (activeConversationId == id) {
@@ -2068,6 +2073,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             pendingScrollToMessageId = null
             messages.clear()
             chatAttachments.clear()
+            chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
             chatInput = chatDrafts[lastActiveChatKey].orEmpty()
             clearInputSuggestion()
         }
@@ -2085,6 +2091,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var recentlyDeletedConversation by mutableStateOf<Pair<Conversation, Int>?>(null)
         private set
     private var recentlyDeletedDraft: String = ""
+    private var recentlyDeletedImages: List<ChatImageAttachment> = emptyList()
 
     fun undoDeleteConversation() {
         val (conversation, index) = recentlyDeletedConversation ?: return
@@ -2092,6 +2099,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         conversations.add(index.coerceAtMost(conversations.size), conversation)
         if (recentlyDeletedDraft.isNotBlank()) chatDrafts[conversation.id] = recentlyDeletedDraft
         recentlyDeletedDraft = ""
+        chatSessionStore.saveDraftImages(conversation.id, recentlyDeletedImages)
+        recentlyDeletedImages = emptyList()
         scheduleConversationSave(conversations.toList())
         notice = "已恢复对话"
     }
@@ -2949,6 +2958,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (wasNewConversation) {
             lastActiveChatKey = id
             chatDrafts.remove(ChatSessionStore.NEW_CONVERSATION_KEY)
+            chatSessionStore.saveDraftImages(ChatSessionStore.NEW_CONVERSATION_KEY, emptyList())
         }
         val index = conversations.indexOfFirst { it.id == id }
         val existing = conversations.getOrNull(index)
@@ -3083,12 +3093,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun stashCurrentDraft() {
         val key = currentChatKey()
+        chatSessionStore.saveDraftImages(key, chatAttachments)
         if (chatInput.isBlank()) chatDrafts.remove(key) else chatDrafts[key] = chatInput
     }
 
     private fun clearCurrentDraft() {
         chatInput = ""
         chatDrafts.remove(currentChatKey())
+        chatSessionStore.saveDraftImages(currentChatKey(), emptyList())
         scheduleSessionSave(immediate = true)
     }
 
@@ -3100,13 +3112,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val illustrationsSnapshot = newConversationIllustrationsEnabled
         sessionSaveJob = viewModelScope.launch(Dispatchers.IO) {
             if (!immediate) delay(220)
-            chatSessionStore.save(draftsSnapshot, activeKeySnapshot, illustrationsSnapshot)
+            synchronized(sessionSaveLock) {
+                ensureActive()
+                chatSessionStore.save(draftsSnapshot, activeKeySnapshot, illustrationsSnapshot)
+            }
         }
     }
 
     override fun onCleared() {
         stashCurrentDraft()
-        chatSessionStore.save(chatDrafts.toMap(), currentChatKey(), newConversationIllustrationsEnabled)
+        sessionSaveJob?.cancel()
+        synchronized(sessionSaveLock) {
+            chatSessionStore.save(chatDrafts.toMap(), currentChatKey(), newConversationIllustrationsEnabled)
+        }
         if (systemPromptSaveJob?.isActive == true) {
             systemPromptSaveJob?.cancel()
             store.save(appConfig)
