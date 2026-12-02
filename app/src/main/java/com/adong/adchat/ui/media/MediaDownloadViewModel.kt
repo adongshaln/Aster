@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.Intent
+import androidx.annotation.VisibleForTesting
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
@@ -27,6 +29,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -42,6 +45,7 @@ enum class MediaWorkspacePhase {
     Error
 }
 
+@Immutable
 data class MediaDownloadUiState(
     val input: String = "",
     val detectedPlatform: MediaPlatform? = null,
@@ -59,13 +63,16 @@ data class MediaDownloadUiState(
 )
 
 class MediaDownloadViewModel(application: Application) : AndroidViewModel(application) {
-    private val store = MediaDownloadStore(application)
-    private val biliAuthStore = BilibiliTvAuthStore(application)
-    private val downloader = MediaFileDownloader(application)
-    private val gallerySaver = MediaGallerySaver(application)
-    private val remoteResolver = RemoteMediaResolver(
-        biliAuthProvider = { BilibiliTvAuthStore.currentSession(application) }
-    )
+    private val store by lazy { MediaDownloadStore(application) }
+    private val biliAuthStore by lazy { BilibiliTvAuthStore(application) }
+    private val downloaderLazy = lazy { MediaFileDownloader(application) }
+    private val downloader: MediaFileDownloader get() = downloaderLazy.value
+    private val gallerySaver by lazy { MediaGallerySaver(application) }
+    private val remoteResolver by lazy {
+        RemoteMediaResolver(
+            biliAuthProvider = { BilibiliTvAuthStore.currentSession(application) }
+        )
+    }
     private val historyWriteMutex = Mutex()
     private var historyMutationSequence = 0L
     private var requestSequence = 0L
@@ -73,15 +80,28 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     private var downloadJob: Job? = null
     private var pendingAutoDownload = false
     private var automaticRefreshAttempts = 0
+    private var loaded = false
+    private var pendingSharedText: String? = null
 
     var state = mutableStateOf(MediaDownloadUiState())
         private set
 
-    init {
+    internal val queuedSharedTextForTesting: String? get() = pendingSharedText
+
+    @VisibleForTesting
+    internal fun setStateForTesting(transform: MediaDownloadUiState.() -> MediaDownloadUiState) {
+        update(transform)
+    }
+
+    /** Idempotent entry point called when opening MediaDownloadScreen or accepting shared links. */
+    fun ensureLoaded() {
+        if (loaded) return
+        loaded = true
         refreshHistory()
     }
 
     fun refreshHistory() {
+        loaded = true
         val snapshotVersion = historyMutationSequence
         viewModelScope.launch {
             val (records, biliSession) = withContext(Dispatchers.IO) {
@@ -148,13 +168,24 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun acceptSharedText(value: String) {
-        if (value.isBlank()) return
-        updateInput(value.trim())
+        val trimmed = value.trim()
+        if (trimmed.isBlank()) return
+        ensureLoaded()
+        if (state.value.phase == MediaWorkspacePhase.Downloading) {
+            pendingSharedText = trimmed
+            update { copy(notice = "当前正在下载，完成后将自动解析新链接") }
+            return
+        }
+        pendingSharedText = null
+        updateInput(trimmed)
         resolve()
     }
 
     fun resolve() {
-        if (state.value.phase == MediaWorkspacePhase.Downloading) return
+        if (state.value.phase == MediaWorkspacePhase.Downloading) {
+            update { copy(notice = "当前正在下载，请等待完成或取消后再解析") }
+            return
+        }
         if (!pendingAutoDownload) automaticRefreshAttempts = 0
         // Invalidate the previous page/HTTP callbacks even when the new input is invalid.
         requestSequence += 1L
@@ -326,31 +357,34 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                 val record = downloader.download(media) { progress ->
                     withContext(Dispatchers.Main.immediate) { update { copy(downloadProgress = progress) } }
                 }
-                update {
-                    copy(
-                        savingToGallery = true,
-                        downloadProgress = MediaDownloadProgress(record.fileSize, record.fileSize, 0L)
-                    )
-                }
-                val galleryResult = gallerySaver.save(record)
-                val storedRecord = when (galleryResult) {
-                    is MediaGallerySaveResult.Saved -> record.copy(galleryUri = galleryResult.uri)
-                    else -> record
-                }
-                writeRecord(storedRecord)
-                automaticRefreshAttempts = 0
-                update {
-                    copy(
-                        phase = MediaWorkspacePhase.Ready,
-                        downloadProgress = MediaDownloadProgress(record.fileSize, record.fileSize, 0L),
-                        savingToGallery = false,
-                        galleryPermissionRecordId = if (galleryResult is MediaGallerySaveResult.PermissionRequired) record.id else null,
-                        notice = when (galleryResult) {
-                            is MediaGallerySaveResult.Saved -> if (record.watermarkFree) "无水印视频已保存到相册" else "视频已保存到相册"
-                            is MediaGallerySaveResult.PermissionRequired -> "视频已下载，请允许写入相册"
-                            is MediaGallerySaveResult.Failed -> "视频已下载，相册保存失败"
-                        }
-                    )
+                withContext(NonCancellable) {
+                    update {
+                        copy(
+                            savingToGallery = true,
+                            downloadProgress = MediaDownloadProgress(record.fileSize, record.fileSize, 0L)
+                        )
+                    }
+                    val galleryResult = runCatching { gallerySaver.save(record) }
+                        .getOrElse { MediaGallerySaveResult.Failed(it.message ?: "无法写入系统相册") }
+                    val storedRecord = when (galleryResult) {
+                        is MediaGallerySaveResult.Saved -> record.copy(galleryUri = galleryResult.uri)
+                        else -> record
+                    }
+                    writeRecord(storedRecord)
+                    automaticRefreshAttempts = 0
+                    update {
+                        copy(
+                            phase = MediaWorkspacePhase.Ready,
+                            downloadProgress = MediaDownloadProgress(record.fileSize, record.fileSize, 0L),
+                            savingToGallery = false,
+                            galleryPermissionRecordId = if (galleryResult is MediaGallerySaveResult.PermissionRequired) record.id else null,
+                            notice = when (galleryResult) {
+                                is MediaGallerySaveResult.Saved -> if (record.watermarkFree) "无水印视频已保存到相册" else "视频已保存到相册"
+                                is MediaGallerySaveResult.PermissionRequired -> "视频已下载，请允许写入相册"
+                                is MediaGallerySaveResult.Failed -> "视频已下载，相册保存失败"
+                            }
+                        )
+                    }
                 }
             } catch (_: CancellationException) {
                 update {
@@ -373,6 +407,13 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                 }
             } catch (error: Exception) {
                 update { copy(phase = MediaWorkspacePhase.Error, savingToGallery = false, errorMessage = error.message ?: "下载失败，请检查网络") }
+            } finally {
+                val queued = pendingSharedText
+                if (queued != null && state.value.phase != MediaWorkspacePhase.Downloading) {
+                    pendingSharedText = null
+                    updateInput(queued)
+                    resolve()
+                }
             }
         }
     }
@@ -433,8 +474,35 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun cancelDownload() {
+        if (state.value.savingToGallery) {
+            update { copy(notice = "正在写入系统相册，请稍候") }
+            return
+        }
         downloadJob?.cancel(CancellationException("User cancelled media download"))
-        downloader.cancel()
+        if (downloaderLazy.isInitialized()) downloader.cancel()
+    }
+
+    fun saveRecordToGallery(record: MediaDownloadRecord) {
+        viewModelScope.launch {
+            val file = File(record.filePath)
+            if (!file.exists()) {
+                update { copy(notice = "本地文件不存在") }
+                return@launch
+            }
+            when (val result = gallerySaver.save(record)) {
+                is MediaGallerySaveResult.Saved -> {
+                    val updated = record.copy(galleryUri = result.uri)
+                    writeRecord(updated)
+                    update { copy(notice = if (record.isGif()) "GIF 已保存到相册" else "视频已保存到相册") }
+                }
+                MediaGallerySaveResult.PermissionRequired -> {
+                    update { copy(galleryPermissionRecordId = record.id, notice = "请允许写入相册权限") }
+                }
+                is MediaGallerySaveResult.Failed -> {
+                    update { copy(notice = result.reason.ifBlank { "相册保存失败" }) }
+                }
+            }
+        }
     }
 
     fun removeDownload(id: String, deleteFile: Boolean = true) {
@@ -455,6 +523,32 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    fun removeDownloads(ids: Set<String>, deleteFiles: Boolean = true) {
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                historyMutationSequence++
+                historyWriteMutex.withLock {
+                    val next = withContext(Dispatchers.IO) {
+                        var current = store.load()
+                        ids.forEach { id -> current = store.remove(id, deleteFiles) }
+                        current
+                    }
+                    update {
+                        copy(
+                            downloads = next,
+                            notice = if (deleteFiles) "已删除 ${ids.size} 个文件" else "已移除 ${ids.size} 条记录"
+                        )
+                    }
+                }
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                update { copy(notice = error.message ?: "批量删除失败") }
+            }
+        }
+    }
+
     fun openDownload(record: MediaDownloadRecord) {
         val context = getApplication<Application>()
         val file = File(record.filePath)
@@ -462,15 +556,20 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
             update { copy(notice = "本地文件不存在") }
             return
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, record.mimeType)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-        try {
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, record.mimeType)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
             context.startActivity(intent)
-        } catch (_: ActivityNotFoundException) {
-            update { copy(notice = "没有可播放该格式的应用") }
+        }.onFailure { error ->
+            val message = when (error) {
+                is ActivityNotFoundException -> "没有可播放该格式的应用"
+                is IllegalArgumentException -> "无法打开该路径的文件"
+                else -> error.message?.takeIf(String::isNotBlank) ?: "无法打开文件"
+            }
+            update { copy(notice = message) }
         }
     }
 
@@ -481,19 +580,28 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
             update { copy(notice = "本地文件不存在") }
             return
         }
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
-        val send = Intent(Intent.ACTION_SEND).apply {
-            type = record.mimeType
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_TITLE, record.title)
-            clipData = ClipData.newUri(context.contentResolver, record.title, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+            val send = Intent(Intent.ACTION_SEND).apply {
+                type = record.mimeType
+                putExtra(Intent.EXTRA_STREAM, uri)
+                putExtra(Intent.EXTRA_TITLE, record.title)
+                clipData = ClipData.newUri(context.contentResolver, record.title, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            val chooser = Intent.createChooser(send, if (record.isGif()) "分享 GIF" else "分享视频").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                clipData = send.clipData
+            }
+            context.startActivity(chooser)
+        }.onFailure { error ->
+            val message = when (error) {
+                is ActivityNotFoundException -> "没有可分享该文件的应用"
+                is IllegalArgumentException -> "无法分享该路径的文件"
+                else -> error.message?.takeIf(String::isNotBlank) ?: "分享失败，请重试"
+            }
+            update { copy(notice = message) }
         }
-        val chooser = Intent.createChooser(send, if (record.isGif()) "分享 GIF" else "分享视频").apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = send.clipData
-        }
-        context.startActivity(chooser)
     }
 
     fun consumeNotice() {
@@ -509,7 +617,7 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
 
     override fun onCleared() {
         resolveJob?.cancel()
-        downloader.cancel()
+        if (downloaderLazy.isInitialized()) downloader.cancel()
         super.onCleared()
     }
 

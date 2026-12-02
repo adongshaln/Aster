@@ -8,6 +8,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.database.ContentObserver
 import android.graphics.PixelFormat
 import android.graphics.Point
 import android.graphics.Canvas
@@ -28,7 +29,9 @@ import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.provider.Settings
 import android.text.TextUtils
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -76,6 +79,7 @@ class IslandView(
         fun onBackRequested() {}
         fun onCopyRequested() {}
         fun onConfigureRequested() {}
+        fun onOpenMediaHistoryRequested() {}
         fun onRingTapped(): Boolean = false
         fun onScreenCaptureRequested() {}
         fun onScreenQuestionRequested(question: String) {}
@@ -83,6 +87,7 @@ class IslandView(
         fun onScreenQuestionStopped() {}
         fun onScreenQuestionClosed() {}
         fun onScreenAnswerCopyRequested() {}
+        fun onScreenContinueInChatRequested() {}
         fun onImmersiveModeChanged(hidden: Boolean) {}
     }
 
@@ -91,7 +96,8 @@ class IslandView(
         private const val CUTOUT_CENTER_Y_DP = 25.5f
         private const val WINDOW_SIZE_DP = 64f
         private const val CARD_TIMEOUT_MS = 12_000L
-        private const val BREATH_PERIOD_MS = 5_000L
+        private const val DOWNLOAD_COMPLETE_TIMEOUT_MS = 4_500L
+        private const val BREATH_PERIOD_MS = 2_800L
         private const val MIN_TAP_HOLD_MS = 150L
         /** The open tag's top edge sits this far above the lens centre, clearing the ink ring. */
         private const val TAG_TOP_INSET_DP = 22.5f
@@ -115,7 +121,7 @@ class IslandView(
     }
 
     private val windowManager = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
-    private val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    private val clipboard = runCatching { context.getSystemService(ClipboardManager::class.java) }.getOrNull()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val density = resources.displayMetrics.density
     private val screenSize = Point().also {
@@ -185,6 +191,7 @@ class IslandView(
     private val clipboardCard: LinearLayout
     private var screenPanel: ScreenQuestionPanel? = null
     private var screenKeyboardInset = 0
+    private var waitingForImeHideAfterBack = false
     private val platformIcon: ImageView
     private val cardTitle: TextView
     private val cardBadge: TextView
@@ -198,6 +205,7 @@ class IslandView(
     private var renderedActions: String? = null
     private var breathAnimator: ValueAnimator? = null
     private var ringTransitionAnimator: ValueAnimator? = null
+    private var animatorScaleObserver: ContentObserver? = null
     private var temporarilySuppressed = false
     private var temporaryHideEnd: (() -> Unit)? = null
 
@@ -274,6 +282,7 @@ class IslandView(
                 val bottom = insets.getInsets(WindowInsets.Type.ime()).bottom
                 if (bottom != screenKeyboardInset) {
                     screenKeyboardInset = bottom
+                    waitingForImeHideAfterBack = false
                     prepareExpandedViewport()
                 }
             }
@@ -343,7 +352,7 @@ class IslandView(
             prepareExpandedViewport()
         }
         if (task.action == StarIslandAction.Download && task.phase == StarIslandPhase.Complete) {
-            mainHandler.postDelayed(hideRunnable, 2_400L)
+            scheduleReadyTimeout()
         }
     }
 
@@ -358,6 +367,8 @@ class IslandView(
 
     fun collapse(): Unit = onMain {
         cancelTemporaryHide()
+        mediaProgressBar.stopPulse()
+        waitingForImeHideAfterBack = false
         hideKeyboard()
         setWindowFocusable(false)
         if (state == State.Hidden) return@onMain
@@ -381,8 +392,10 @@ class IslandView(
         alpha = 1f
         val alreadyOpen = state is State.Screen && surface.body.opened
         state = State.Screen(session)
+        waitingForImeHideAfterBack = false
         clipboardCard.visibility = GONE
         val panel = screenPanel ?: ScreenQuestionPanel(context, callbacks, ::collapse) {
+            waitingForImeHideAfterBack = false
             setWindowFocusable(true)
         }.also {
             screenPanel = it
@@ -433,6 +446,7 @@ class IslandView(
         }
         temporarilySuppressed = true
         cancelIdleFeedback()
+        mediaProgressBar.stopPulse()
         hideKeyboard()
         setWindowFocusable(false)
         setWindowTouchable(false)
@@ -452,6 +466,7 @@ class IslandView(
         temporarilySuppressed = true
         temporaryHideEnd = null
         cancelIdleFeedback()
+        mediaProgressBar.stopPulse()
         ringTransitionAnimator?.let { current ->
             ringTransitionAnimator = null
             current.cancel()
@@ -625,7 +640,13 @@ class IslandView(
             if (!ValueAnimator.areAnimatorsEnabled()) {
                 ringView.inkAlpha = 0f
                 visibility = INVISIBLE
-                if (continuation.isActive) continuation.resume(Unit)
+                if (isAttachedToWindow) {
+                    postOnAnimation {
+                        if (continuation.isActive) continuation.resume(Unit)
+                    }
+                } else if (continuation.isActive) {
+                    continuation.resume(Unit)
+                }
                 return@onMain
             }
             val startInk = ringView.ink
@@ -736,6 +757,11 @@ class IslandView(
         state = State.Hidden
         mainHandler.removeCallbacksAndMessages(null)
         breathAnimator?.cancel()
+        mediaProgressBar.stopPulse()
+        animatorScaleObserver?.let { observer ->
+            animatorScaleObserver = null
+            runCatching { context.contentResolver.unregisterContentObserver(observer) }
+        }
         temporaryHideEnd = null
         ringTransitionAnimator?.let { current ->
             ringTransitionAnimator = null
@@ -806,14 +832,14 @@ class IslandView(
         }
         val badge = TextView(context).apply {
             textSize = 11f
-            typeface = IslandTypefaces.regular
-            setTextColor(palette.clay)
+            typeface = IslandTypefaces.uiMedium
+            setTextColor(palette.accentInk)
             includeFontPadding = false
             gravity = Gravity.CENTER
             setPadding(dp(8), dp(3), dp(8), dp(3))
             background = GradientDrawable().apply {
-                setColor(IslandMarkdown.blendColor(palette.well, palette.clay, 0.14f))
-                setStroke(max(1, dp(1)), IslandMarkdown.blendColor(palette.edge, palette.clay, 0.35f))
+                setColor(palette.accentSoft)
+                setStroke(max(1, dp(1)), IslandMarkdown.blendColor(palette.edge, palette.clay, 0.30f))
                 cornerRadius = dpF(11f)
             }
         }
@@ -823,7 +849,7 @@ class IslandView(
         })
         val summary = TextView(context).apply {
             textSize = 13f
-            typeface = IslandTypefaces.regular
+            typeface = IslandTypefaces.uiRegular
             setTextColor(palette.muted)
             includeFontPadding = false
             maxLines = 2
@@ -892,10 +918,10 @@ class IslandView(
         surface.setPalette(next)
         ringView.inkColor = next.clay
         cardTitle.setTextColor(next.ink)
-        cardBadge.setTextColor(next.clay)
+        cardBadge.setTextColor(next.accentInk)
         cardBadge.background = GradientDrawable().apply {
-            setColor(IslandMarkdown.blendColor(next.well, next.clay, 0.14f))
-            setStroke(max(1, dp(1)), IslandMarkdown.blendColor(next.edge, next.clay, 0.35f))
+            setColor(next.accentSoft)
+            setStroke(max(1, dp(1)), IslandMarkdown.blendColor(next.edge, next.clay, 0.30f))
             cornerRadius = dpF(11f)
         }
         cardSummary.setTextColor(next.muted)
@@ -932,9 +958,9 @@ class IslandView(
             }
         }
         actionButtons.forEach { ref ->
-            ref.view.setTextColor(if (ref.primary) next.onClay else next.ink)
+            ref.view.setTextColor(if (ref.primary) next.onInk else next.ink)
             ref.view.background = GradientDrawable().apply {
-                setColor(if (ref.primary) next.clay else next.well)
+                setColor(if (ref.primary) next.ink else next.well)
                 if (!ref.primary) setStroke(max(1, dp(1)), next.edge)
                 cornerRadius = dpF(22f)
             }
@@ -954,17 +980,17 @@ class IslandView(
         text = action.label
         contentDescription = action.label
         textSize = 14f
-        typeface = IslandTypefaces.regular
+        typeface = IslandTypefaces.uiMedium
         includeFontPadding = false
         gravity = Gravity.CENTER
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
         minimumHeight = dp(48)
         setPadding(dp(5), dp(8), dp(5), dp(8))
-        setTextColor(if (action.primary) palette.onClay else palette.ink)
+        setTextColor(if (action.primary) palette.onInk else palette.ink)
         alpha = if (action.enabled) 1f else 0.45f
         background = GradientDrawable().apply {
-            setColor(if (action.primary) palette.clay else palette.well)
+            setColor(if (action.primary) palette.ink else palette.well)
             if (!action.primary) setStroke(max(1, dp(1)), palette.edge)
             cornerRadius = dpF(22f)
         }
@@ -986,7 +1012,10 @@ class IslandView(
         actionGrid.removeAllViews()
         val rows = actions.chunked(2)
         val rowCount = if (reserveTwoRows) 2 else rows.size
-        val rowHeight = max(dp(48), (resources.displayMetrics.scaledDensity * 18 + dp(20)).roundToInt())
+        val rowHeight = max(
+            dp(48),
+            (TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 18f, resources.displayMetrics) + dp(20)).roundToInt()
+        )
         repeat(rowCount) { index ->
             val row = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
             rows.getOrNull(index).orEmpty().forEachIndexed { column, action ->
@@ -1011,8 +1040,13 @@ class IslandView(
 
     private fun animateButton(view: View, target: Float) {
         view.animate().cancel()
+        if (!ValueAnimator.areAnimatorsEnabled()) {
+            view.scaleX = 1f
+            view.scaleY = 1f
+            return
+        }
         view.animate().scaleX(target).scaleY(target)
-            .setDuration(if (ValueAnimator.areAnimatorsEnabled()) IslandSpring.BUTTON_MS else 0L)
+            .setDuration(IslandSpring.BUTTON_MS)
             .setInterpolator(SPRING_INTERPOLATOR).start()
     }
 
@@ -1110,7 +1144,11 @@ class IslandView(
             }
             if (outputMarkdown.rawMarkdown != body) {
                 outputMarkdown.setMarkdown(body, placeholder = isPlaceholder)
-                if (nearEnd && task.phase == StarIslandPhase.Working) outputScroll.post { outputScroll.fullScroll(FOCUS_DOWN) }
+                if (nearEnd && task.phase == StarIslandPhase.Working) {
+                    outputScroll.post {
+                        outputScroll.scrollTo(0, (outputMarkdown.bottom - outputScroll.height).coerceAtLeast(0))
+                    }
+                }
             }
         }
         val actionKey = "${content.kind}:${content.textInsight.scene}:${content.textInsight.extractedCode}:${task?.action}:${task?.phase}:${task?.needsConfiguration}:${task?.output?.isBlank()}"
@@ -1150,7 +1188,7 @@ class IslandView(
         } else if (isMediaDownload) when (task.phase) {
             StarIslandPhase.Working -> listOf(CardAction("停止", true) { callbacks.onStopRequested() }, dismiss)
             StarIslandPhase.Complete -> listOf(
-                CardAction("查看下载", true) { content.mediaLink?.let(callbacks::onParseRequested) },
+                CardAction("查看下载", true) { callbacks.onOpenMediaHistoryRequested() },
                 dismiss
             )
             StarIslandPhase.Stopped -> listOf(
@@ -1159,7 +1197,7 @@ class IslandView(
             )
             StarIslandPhase.Error -> listOf(
                 if (task.needsConfiguration) {
-                    CardAction("打开 Aster 验证", true) { content.mediaLink?.let(callbacks::onParseRequested) }
+                    CardAction("点击前往验证", true) { content.mediaLink?.let(callbacks::onParseRequested) }
                 } else {
                     CardAction("重试", true) { callbacks.onActionRequested(content, StarIslandAction.Download) }
                 },
@@ -1287,9 +1325,19 @@ class IslandView(
         override fun getIntrinsicHeight() = 24
     }
 
+    private fun isDownloadCompleteCard(): Boolean =
+        (state as? State.Card)?.task?.let {
+            it.action == StarIslandAction.Download && it.phase == StarIslandPhase.Complete
+        } == true
+
     private fun scheduleReadyTimeout() {
         mainHandler.removeCallbacks(hideRunnable)
-        if (state is State.Card && displayedTask == null) mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+        when {
+            state is State.Card && displayedTask == null ->
+                mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+            isDownloadCompleteCard() ->
+                mainHandler.postDelayed(hideRunnable, DOWNLOAD_COMPLETE_TIMEOUT_MS)
+        }
     }
 
     // ---------- Touch, clipboard and focus ----------
@@ -1319,7 +1367,8 @@ class IslandView(
                 outputLocation[0] + outputScroll.width, outputLocation[1] + outputScroll.height)
             gestureInOutput = outputScroll.visibility == VISIBLE &&
                 outputBounds.contains(event.rawX.roundToInt(), event.rawY.roundToInt())
-            scheduleReadyTimeout()
+            // Pause auto-dismiss while the user is actively interacting with the card.
+            mainHandler.removeCallbacks(hideRunnable)
             if (state is State.Card && !surface.containsPoint(event.x, event.y)) {
                 collapse()
                 return true
@@ -1339,7 +1388,13 @@ class IslandView(
             return true
         }
         if (swipeDismissed) return true
-        return super.dispatchTouchEvent(event)
+        val handled = super.dispatchTouchEvent(event)
+        if ((event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) &&
+            state is State.Card && !swipeDismissed
+        ) {
+            scheduleReadyTimeout()
+        }
+        return handled
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean =
@@ -1347,7 +1402,15 @@ class IslandView(
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (state is State.Screen && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) collapse()
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (screenKeyboardInset > 0 && !waitingForImeHideAfterBack) {
+                    waitingForImeHideAfterBack = true
+                    hideKeyboard()
+                } else {
+                    waitingForImeHideAfterBack = false
+                    collapse()
+                }
+            }
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -1431,7 +1494,7 @@ class IslandView(
     }
 
     private fun currentClipText(): String? = runCatching {
-        val item = clipboard.primaryClip?.getItemAt(0) ?: return@runCatching null
+        val item = clipboard?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0) ?: return@runCatching null
         // coerceToText may open/read an arbitrary content provider synchronously on the UI thread.
         // Read actual text or the URI only. The parser rejects oversized input explicitly;
         // truncating here would silently send a different selection to the model.
@@ -1467,10 +1530,11 @@ class IslandView(
         }
         val startAlpha = ringView.inkAlpha
         var entering = true
+        // One gentle settle breath after attach/close/wake, then rest at 100% opacity so LTPO
+        // displays can drop to idle refresh rate instead of waking the GPU 60-120 times/sec forever.
         breathAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = BREATH_PERIOD_MS
-            repeatMode = ValueAnimator.RESTART
-            repeatCount = ValueAnimator.INFINITE
+            repeatCount = 0
             interpolator = LinearInterpolator()
             addUpdateListener {
                 val p = it.animatedFraction
@@ -1483,6 +1547,16 @@ class IslandView(
                     wave
                 }
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (breathAnimator === animation) {
+                        breathAnimator = null
+                        if (!destroyed && !temporarilySuppressed && state == State.Hidden && !expandedViewport) {
+                            ringView.inkAlpha = 1f
+                        }
+                    }
+                }
+            })
             start()
         }
     }
@@ -1723,8 +1797,28 @@ class IslandView(
 
     // ---------- Stable screen anchor / two window resizes, never a resize per frame ----------
 
+    private fun cutoutCenterYPx(): Float {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                rootWindowInsets?.displayCutout
+                    ?: runCatching { windowManager.currentWindowMetrics.windowInsets.displayCutout }.getOrNull()
+            } else {
+                rootWindowInsets?.displayCutout
+            }
+            val topRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cutout?.boundingRectTop
+            } else {
+                cutout?.boundingRects?.firstOrNull { it.top <= dp(12) && it.height() > 0 }
+            }
+            if (topRect != null && topRect.height() > 0 && topRect.top >= 0) {
+                return (topRect.top + topRect.bottom) / 2f
+            }
+        }
+        return dpF(CUTOUT_CENTER_Y_DP)
+    }
+
     private fun calcWindowY(): Int =
-        (dpF(CUTOUT_CENTER_Y_DP) - dpF(WINDOW_SIZE_DP) / 2f).roundToInt() -
+        (cutoutCenterYPx() - dpF(WINDOW_SIZE_DP) / 2f).roundToInt() -
             if (accessibilityOverlay) 0 else statusBarHeight()
 
     private fun ensureAttached(): Boolean {
@@ -1760,6 +1854,25 @@ class IslandView(
         windowParams = params
         attached = true
         ringView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        if (animatorScaleObserver == null) {
+            val observer = object : ContentObserver(mainHandler) {
+                override fun onChange(selfChange: Boolean) {
+                    if (!destroyed && !ValueAnimator.areAnimatorsEnabled()) {
+                        breathAnimator?.cancel()
+                        mediaProgressBar.stopPulse()
+                        finishMotionWithoutAnimation(now())
+                    }
+                }
+            }
+            runCatching {
+                context.contentResolver.registerContentObserver(
+                    Settings.Global.getUriFor(Settings.Global.ANIMATOR_DURATION_SCALE),
+                    false,
+                    observer
+                )
+                animatorScaleObserver = observer
+            }
+        }
         startBreathing()
         return true
     }
@@ -1883,9 +1996,13 @@ class IslandView(
             surface.active = false
             syncInkOwnership()
         }
-        val start = pendingMorph
-        pendingMorph = null
-        start?.invoke()
+        val params = windowParams
+        val viewportReady = !expandedViewport || params == null || (width == params.width && height == params.height)
+        if (viewportReady) {
+            val start = pendingMorph
+            pendingMorph = null
+            start?.invoke()
+        }
     }
 
     private fun applyIdleViewport() {
@@ -1904,6 +2021,7 @@ class IslandView(
         params.width = size
         params.height = size
         screenKeyboardInset = 0
+        waitingForImeHideAfterBack = false
         params.y = calcWindowY()
         runCatching { windowManager.updateViewLayout(this, params) }
     }
@@ -1924,8 +2042,12 @@ class IslandView(
     override fun onWindowVisibilityChanged(visibility: Int) {
         super.onWindowVisibilityChanged(visibility)
         // This callback may arrive from addView; all child fields are already initialised then.
-        if (visibility != VISIBLE) breathAnimator?.cancel()
-        else if (attached && !temporarilySuppressed && !idleFeedbackRunning && !expandedViewport) startBreathing()
+        if (visibility != VISIBLE) {
+            breathAnimator?.cancel()
+            mediaProgressBar.stopPulse()
+        } else if (attached && !temporarilySuppressed && !idleFeedbackRunning && !expandedViewport) {
+            startBreathing()
+        }
     }
 
     private fun statusBarHeight(): Int {
@@ -1962,23 +2084,26 @@ class IslandView(
     }
 
     private fun hapticClick() {
-        runCatching {
-            ringView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+        val vibrator = getVibrator()?.takeIf { it.hasVibrator() }
+        if (vibrator == null) {
+            runCatching {
+                ringView.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY, HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING)
+            }
+            return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val composed = runCatching {
-                val v = getVibrator() ?: return@runCatching false
-                if (v.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)) {
+                if (vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)) {
                     dispatchVibration(VibrationEffect.startComposition()
-                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1f).compose())
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.9f).compose())
                     true
                 } else false
             }.getOrDefault(false)
             if (composed) return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            dispatchVibration(VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
-        } else dispatchVibration(VibrationEffect.createOneShot(22L, 240))
+            dispatchVibration(VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK))
+        } else dispatchVibration(VibrationEffect.createOneShot(18L, 210))
     }
 
     private fun hapticTick() {

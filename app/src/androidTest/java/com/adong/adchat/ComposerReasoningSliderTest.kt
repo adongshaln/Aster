@@ -52,7 +52,7 @@ class ComposerReasoningSliderTest {
         }
 
         val slider = rule.onNodeWithTag("reasoning-slider")
-        val thumbBounds = rule.onNodeWithTag("reasoning-thumb").fetchSemanticsNode().boundsInRoot
+        val thumbBounds = rule.onNodeWithTag("reasoning-thumb", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
         val sliderBounds = slider.fetchSemanticsNode().boundsInRoot
         val decorLocation = IntArray(2)
         rule.activity.window.decorView.getLocationOnScreen(decorLocation)

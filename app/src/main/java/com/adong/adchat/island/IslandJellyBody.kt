@@ -131,11 +131,15 @@ internal class IslandJellyBody {
     }
 
     fun open(now: Double) {
-        if (opened && contentAlpha >= 0.95f) contentFloor = 1f
+        val wasOpen = opened
+        if (wasOpen && contentAlpha >= 0.95f) contentFloor = 1f
         opened = true
         width.set(expandedRight - expandedLeft, now, 0.0, openWidthResponse, openWidthDamping)
-        height.set(expandedBottom - expandedTop, now, HEIGHT_DELAY, openHeightResponse, openHeightDamping)
-        content.set(1f, now, if (contentFloor > 0f) 0.0 else CONTENT_DELAY, 0.40f, 0.82f)
+        // Stagger height behind width only when unfolding from the closed lens. Live reshapes of an
+        // already-open card (IME insets, LayoutTransition, streaming growth) retarget immediately so
+        // rapid onLayout passes cannot repeatedly push out the delayed height spring.
+        height.set(expandedBottom - expandedTop, now, if (wasOpen) 0.0 else HEIGHT_DELAY, openHeightResponse, openHeightDamping)
+        content.set(1f, now, if (contentFloor > 0f || wasOpen) 0.0 else CONTENT_DELAY, 0.40f, 0.82f)
     }
 
     /** Height retracts first, width follows: the tag slips back into the core along its own path. */

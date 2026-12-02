@@ -4,13 +4,39 @@ package com.adong.adchat.ui.rp
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AddComment
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -31,7 +57,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -40,33 +67,44 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.TavernPreset
 import com.adong.adchat.data.TavernPresetSummary
+import com.adong.adchat.data.contextLimits
+import com.adong.adchat.data.usesAnthropicMessages
+import com.adong.adchat.data.usesResponses
 import com.adong.adchat.data.rp.RpCardExtensions
 import com.adong.adchat.data.rp.RpConfig
 import com.adong.adchat.data.rp.RpPresentation
 import com.adong.adchat.data.rp.RpSession
 import com.adong.adchat.data.rp.RpSource
 import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.ui.chat.questionNavigationTargets
 import com.adong.adchat.ui.components.AdConfirmDialog
+import com.adong.adchat.ui.components.AsterCheckCircle
 import com.adong.adchat.ui.components.AsterEmptyState
 import com.adong.adchat.ui.components.AsterIconButton
 import com.adong.adchat.ui.components.AsterOptionsSheet
+import com.adong.adchat.ui.components.AsterPaperSnackbar
 import com.adong.adchat.ui.components.AsterPillButton
 import com.adong.adchat.ui.components.AsterPrimaryButton
+import com.adong.adchat.ui.components.AsterSectionLabel
 import com.adong.adchat.ui.components.AsterSegmentedControl
+import com.adong.adchat.ui.components.AsterTextField
 import com.adong.adchat.ui.components.ComposerToolToggle
 import com.adong.adchat.ui.components.ConversationComposer
 import com.adong.adchat.ui.components.ConversationCopyAction
 import com.adong.adchat.ui.components.ConversationMessageAction
 import com.adong.adchat.ui.components.ConversationSheetAction
 import com.adong.adchat.ui.components.OfflineArtifactView
+import com.adong.adchat.ui.components.QuestionNavCapsule
 import com.adong.adchat.ui.components.StoryProseContent
 import com.adong.adchat.ui.components.TavernHelperAssets
+import com.adong.adchat.ui.components.currentQuestionNumber
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -90,13 +128,12 @@ import com.adong.adchat.data.rp.prompt.RpMacroContext
 import com.adong.adchat.ui.components.HtmlPreviewDocument
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import androidx.compose.material.icons.rounded.AddComment
 import androidx.compose.material.icons.rounded.CallSplit
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material.icons.rounded.TheaterComedy
 import androidx.compose.material.icons.rounded.Undo
@@ -112,13 +149,19 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import com.adong.adchat.ui.theme.*
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private val OPENING_HTML = Regex("<(?:div|span|style|html|body|details|section|article|table|img|iframe)\\b", RegexOption.IGNORE_CASE)
+
+/** Session-scoped cache key so branched sessions sharing message ids never collide in [HtmlHeightCache]. */
+internal fun rpMessageHeightKey(sessionId: String, messageId: Long, swipeIndex: Int): String =
+    "$sessionId:$messageId:$swipeIndex"
 
 /**
  * Unified RP surface: one session = a config panel (card import or plain-text setup) plus a chat.
@@ -131,6 +174,7 @@ fun RpScreen(
     onOpenDrawer: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
+    LaunchedEffect(Unit) { vm.ensureLoaded() }
     val session = vm.activeSession
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -142,6 +186,7 @@ fun RpScreen(
     var actionsOpen by remember { mutableStateOf(false) }
     var worldOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
+    var injectionOpen by remember { mutableStateOf(false) }
     var reasoningExpanded by remember { mutableStateOf(false) }
     var editResendCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var renameTarget by remember { mutableStateOf<RpSession?>(null) }
@@ -150,10 +195,19 @@ fun RpScreen(
     var editTarget by remember { mutableStateOf<RpMessage?>(null) }
     var menuTarget by remember { mutableStateOf<RpMessage?>(null) }
     var deleteMessageCandidate by remember { mutableStateOf<RpMessage?>(null) }
+    var rewriteCandidate by remember { mutableStateOf<RpMessage?>(null) }
+    var deleteSwipeConfirm by remember { mutableStateOf(false) }
     var consentDismissed by remember(session?.id, session?.cardKey) { mutableStateOf(false) }
+    val rpSnackbarState = remember { SnackbarHostState() }
+    fun showRpNotice(message: String) {
+        scope.launch {
+            rpSnackbarState.currentSnackbarData?.dismiss()
+            rpSnackbarState.showSnackbar(message)
+        }
+    }
     val userName = vm.cachedUserName
     val helper = session?.let { s -> remember(s.id) { vm.helperFor(s) } }
-    val listState = rememberLazyListState()
+    val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
     val cardPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
@@ -163,7 +217,7 @@ fun RpScreen(
                 } ?: error("无法读取所选文件")
                 draftConfig = vm.parseCardAsync(bytes)
             }.onFailure {
-                android.widget.Toast.makeText(context, "角色卡导入失败：${it.message ?: "未知错误"}", android.widget.Toast.LENGTH_LONG).show()
+                showRpNotice("角色卡导入失败：${it.message ?: "未知错误"}")
             }
         }
     }
@@ -177,9 +231,9 @@ fun RpScreen(
                 } ?: error("无法读取所选文件")
                 val preset = vm.importPreset(bytes, name)
                 draftConfig = draftConfig?.copy(presetId = preset.id)
-                android.widget.Toast.makeText(context, "已导入并选用预设「${preset.name}」", android.widget.Toast.LENGTH_SHORT).show()
+                showRpNotice("已导入并选用预设「${preset.name}」")
             }.onFailure {
-                android.widget.Toast.makeText(context, "预设导入失败：${it.message ?: "不是有效的酒馆预设"}", android.widget.Toast.LENGTH_LONG).show()
+                showRpNotice("预设导入失败：${it.message ?: "不是有效的酒馆预设"}")
             }
         }
     }
@@ -194,65 +248,9 @@ fun RpScreen(
     }
 
     LaunchedEffect(vm.setupRequest) { if (vm.setupRequest > 0) openConfig() }
-    // Scrolling follows the chat page: follow while the reader is at the bottom, pause on drag,
-    // resume at the end; the keyboard only drags the list along when already at the bottom.
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val userDragging by listState.interactionSource.collectIsDraggedAsState()
-    var autoFollow by remember { mutableStateOf(true) }
-    var composerFocused by remember { mutableStateOf(false) }
-    var composerHeightPx by remember { mutableIntStateOf(0) }
-    val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
-    val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
-    val composerClearance = composerHeight + 18.dp
-    val hasReplyFooter = if (vm.generating) {
-        vm.generationType !in setOf(RpGenerationType.Swipe, RpGenerationType.Continue, RpGenerationType.Impersonate)
-    } else session?.messages?.lastOrNull()?.isUser == true
-    val tailIndex = (session?.messages?.size ?: 0) + if (hasReplyFooter) 1 else 0
-    val latestTailIndex by rememberUpdatedState(tailIndex)
-    val hasMessages by rememberUpdatedState(session?.messages?.isNotEmpty() == true)
-    val listScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
-    LaunchedEffect(session?.id) {
-        autoFollow = true
-        if (hasMessages) listState.scrollToItem(latestTailIndex)
-    }
-    LaunchedEffect(listState) {
-        snapshotFlow { Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward) }
-            .collect { (dragging, scrolling, canScrollForward) ->
-                if (dragging) autoFollow = false
-                else if (!scrolling && !canScrollForward) autoFollow = true
-            }
-    }
-    LaunchedEffect(session?.messages?.size, vm.generating) {
-        if (hasMessages && autoFollow && !userDragging) listState.animateScrollToItem(latestTailIndex)
-    }
-    // Observe tokens in the coroutine, not as an effect key: only the live reply should recompose.
-    // Coalesce bursts at frame boundaries instead of jumping once every 120 characters.
-    LaunchedEffect(vm, listState, session?.id) {
-        snapshotFlow {
-            vm.streamingContent.length to vm.streamingReasoning.length
-        }.conflate().collect {
-            if (vm.generating && hasMessages && autoFollow && !userDragging && !composerFocused) {
-                try {
-                    withFrameNanos { }
-                    if (autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
-                } catch (cancelled: CancellationException) {
-                    currentCoroutineContext().ensureActive()
-                }
-            }
-        }
-    }
-    val imeInsets = WindowInsets.ime
-    LaunchedEffect(composerFocused, session?.id) {
-        if (!composerFocused) return@LaunchedEffect
-        autoFollow = listState.isCloseToBottom()
-        snapshotFlow { imeInsets.getBottom(density) }.distinctUntilChanged().collect {
-            if (hasMessages && autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
-        }
-    }
     LaunchedEffect(vm.error) {
-        // Errors without an inline floor (swipe/continue/import…) surface as a toast, not a banner.
         vm.error?.let { message ->
-            android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+            showRpNotice(message)
             vm.clearError()
         }
     }
@@ -260,7 +258,9 @@ fun RpScreen(
         if (vm.draftFocusRequest > 0) runCatching { composerFocusRequester.requestFocus() }
     }
 
-    Surface(color = Canvas, modifier = Modifier.fillMaxSize()) {
+    val screenBackground = MaterialTheme.colorScheme.background
+    Surface(color = screenBackground, modifier = Modifier.fillMaxSize().background(screenBackground)) {
+        Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             com.adong.adchat.ui.components.ConversationHeader(
                 title = session?.title?.ifBlank { session.config.card.name.ifBlank { "剧情" } } ?: "剧情",
@@ -269,20 +269,159 @@ fun RpScreen(
                 onModelClick = { if (session != null) modelPickerOpen = true else newSession() }
             ) {
                 if (session != null) AsterIconButton(Icons.Rounded.MoreHoriz, "剧情操作", { actionsOpen = true })
-                AsterIconButton(Icons.Rounded.AddComment, "新建剧情", { newSession() }, enabled = !vm.generating)
+                AsterIconButton(Icons.Outlined.AddComment, "新建剧情", { newSession() }, enabled = !vm.generating)
             }
 
             if (session == null) {
                 RpEmpty(onNew = { newSession() }, modifier = Modifier.weight(1f).fillMaxWidth())
-            } else {
+            } else key(session.id) {
+                val motionEnabled = LocalAsterMotionEnabled.current
+                val conversationScope = rememberCoroutineScope()
+                val isGeneratingSession = vm.generating && vm.generatingSessionId == session.id
                 val scripts = remember(session.config.card, session.cardScriptsAllowed) { vm.helperScripts(session) }
-                if (helper != null && scripts.any { it.enabled }) RpHelperEngine(helper, scripts)
-                val regexScripts = remember(session.config.card, session.config.presetId, session.cardRegexAllowed, vm.tavernRegexEnabled) {
+                if (helper != null && scripts.any { it.enabled }) {
+                    key(session.id) { RpHelperEngine(helper, scripts) }
+                }
+                val regexScripts = remember(session.config.card, session.config.presetId, session.cardRegexAllowed, vm.tavernRegexEnabled, vm.presetConfiguration) {
                     vm.regexScripts(session)
                 }
                 val allowed = vm.scriptsAllowed(session)
+                val density = androidx.compose.ui.platform.LocalDensity.current
+                val hasReplyFooter = if (isGeneratingSession) {
+                    vm.generationType !in setOf(RpGenerationType.Swipe, RpGenerationType.Continue, RpGenerationType.Impersonate)
+                } else session.messages.lastOrNull()?.isUser == true
+                val tailIndex = session.messages.size + if (hasReplyFooter) 1 else 0
+                val listState = rememberLazyListState(
+                    initialFirstVisibleItemIndex = if (session.messages.isNotEmpty()) tailIndex else 0
+                )
+                val userDragging by listState.interactionSource.collectIsDraggedAsState()
+                var autoFollow by remember { mutableStateOf(true) }
+                var autoFollowPausedByNavigation by remember { mutableStateOf(false) }
+                var initializedScroll by remember { mutableStateOf(false) }
+                var composerFocused by remember { mutableStateOf(false) }
+                var composerHeightPx by remember { mutableIntStateOf(0) }
+                var highlightedMessageId by remember(session.id) { mutableStateOf<Long?>(null) }
+                val composerHeight = with(density) { composerHeightPx.toDp() }.coerceAtLeast(72.dp)
+                val composerClearance = composerHeight + 18.dp
+                val latestTailIndex by rememberUpdatedState(tailIndex)
+                val hasMessages by rememberUpdatedState(session.messages.isNotEmpty())
+                val listScrolling = remember(listState) { derivedStateOf { listState.isScrollInProgress } }
+                val rpAnchors = remember(session.messages) { rpNavigationAnchors(session.messages) }
+                val anchorIndices = remember(rpAnchors) { rpAnchors.toSet() }
+                val questionNavigation by remember(listState, rpAnchors) {
+                    derivedStateOf {
+                        val layoutInfo = listState.layoutInfo
+                        val visibleItems = layoutInfo.visibleItemsInfo
+                        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(0)
+                        val anchorY = layoutInfo.viewportStartOffset + (viewportHeight * .7f).toInt()
+                        val anchorItemIndex = visibleItems.firstOrNull { item ->
+                            anchorY >= item.offset && anchorY < item.offset + item.size
+                        }?.index ?: visibleItems.minByOrNull { item ->
+                            abs((item.offset + item.size / 2) - anchorY)
+                        }?.index ?: listState.firstVisibleItemIndex
+                        val visibleAnchors = visibleItems.mapNotNullTo(mutableSetOf()) { item ->
+                            item.index.takeIf { it in anchorIndices }
+                        }
+                        questionNavigationTargets(rpAnchors, anchorItemIndex, visibleAnchors) to
+                            currentQuestionNumber(rpAnchors, anchorItemIndex)
+                    }
+                }
+
+                fun resumeAutoFollow() {
+                    autoFollowPausedByNavigation = false
+                    autoFollow = true
+                }
+
+                LaunchedEffect(highlightedMessageId) {
+                    val current = highlightedMessageId ?: return@LaunchedEffect
+                    delay(1600L)
+                    if (highlightedMessageId == current) highlightedMessageId = null
+                }
+
+                LaunchedEffect(listState) {
+                    snapshotFlow { Triple(userDragging, listState.isScrollInProgress, listState.canScrollForward) }
+                        .collect { (dragging, scrolling, canScrollForward) ->
+                            if (dragging) {
+                                autoFollowPausedByNavigation = false
+                                autoFollow = false
+                            } else if (!scrolling && !canScrollForward && !autoFollowPausedByNavigation) {
+                                autoFollow = true
+                            }
+                        }
+                }
+                // First frame on session switch jumps directly; animate only when floors grow in the same session.
+                LaunchedEffect(session.messages.size, isGeneratingSession) {
+                    if (!initializedScroll) {
+                        initializedScroll = true
+                        if (hasMessages) listState.scrollToItem(latestTailIndex)
+                    } else if (hasMessages && autoFollow && !userDragging) {
+                        listState.animateScrollToItem(latestTailIndex)
+                    }
+                }
+                val focusManager = LocalFocusManager.current
+                val keyboard = LocalSoftwareKeyboardController.current
+                val dismissThresholdPx = with(density) { 36.dp.toPx() }
+                val currentComposerFocused by rememberUpdatedState(composerFocused)
+                val dismissImeOnScroll = remember(dismissThresholdPx, focusManager, keyboard) {
+                    object : NestedScrollConnection {
+                        private var downwardDragPx = 0f
+                        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                            if (!currentComposerFocused || source != NestedScrollSource.UserInput) {
+                                downwardDragPx = 0f
+                                return Offset.Zero
+                            }
+                            if (available.y > 0f) {
+                                downwardDragPx += available.y
+                                if (downwardDragPx >= dismissThresholdPx) {
+                                    downwardDragPx = 0f
+                                    focusManager.clearFocus()
+                                    keyboard?.hide()
+                                }
+                            } else if (available.y < -4f) {
+                                downwardDragPx = 0f
+                            }
+                            return Offset.Zero
+                        }
+                    }
+                }
+                // Observe tokens in the coroutine, not as an effect key: only the live reply should recompose.
+                LaunchedEffect(vm, listState) {
+                    snapshotFlow {
+                        vm.streamingContent.length to vm.streamingReasoning.length
+                    }.conflate().collect {
+                        if (vm.generating && vm.generatingSessionId == session.id && hasMessages && autoFollow && !userDragging && !composerFocused) {
+                            try {
+                                withFrameNanos { }
+                                if (autoFollow && !userDragging) {
+                                    val layoutInfo = listState.layoutInfo
+                                    val total = layoutInfo.totalItemsCount
+                                    val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()
+                                    if (total > 0 && lastVisible != null && lastVisible.index >= total - 2) {
+                                        val viewportBottom = layoutInfo.viewportEndOffset - layoutInfo.afterContentPadding
+                                        val gap = (lastVisible.offset + lastVisible.size) - viewportBottom
+                                        if (gap > 0) listState.scrollBy(gap.toFloat())
+                                    } else if (total > 0) {
+                                        listState.scrollToItem(latestTailIndex)
+                                    }
+                                }
+                            } catch (cancelled: CancellationException) {
+                                currentCoroutineContext().ensureActive()
+                            }
+                        }
+                    }
+                }
+                val imeInsets = WindowInsets.ime
+                LaunchedEffect(composerFocused) {
+                    if (!composerFocused) return@LaunchedEffect
+                    autoFollow = listState.isCloseToBottom()
+                    if (autoFollow) autoFollowPausedByNavigation = false
+                    snapshotFlow { imeInsets.getBottom(density) }.distinctUntilChanged().collect {
+                        if (hasMessages && autoFollow && !userDragging) listState.scrollToItem(latestTailIndex)
+                    }
+                }
+
                 Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
-                    if (session.messages.isEmpty() && !vm.generating) {
+                    if (session.messages.isEmpty() && !isGeneratingSession) {
                         RpEmpty(
                             title = session.config.card.name.ifBlank { "新剧情" },
                             subtitle = "直接写下你的第一句行动或对话，${session.config.card.macroName.ifBlank { "角色" }}会回应你。",
@@ -300,6 +439,7 @@ fun RpScreen(
                         scriptsAllowed = allowed,
                         listState = listState,
                         bottomPadding = composerClearance + 24.dp,
+                        highlightedMessageId = highlightedMessageId,
                         onPanelAction = { if (!allowed) vm.sendMessage(it) },
                         onLongPress = { menuTarget = it },
                         onEditResend = { message ->
@@ -308,14 +448,39 @@ fun RpScreen(
                                 vm.truncateFromMessage(message.id)
                             } else editResendCandidate = message
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().nestedScroll(dismissImeOnScroll)
                     ) }
+                    val (questionTargets, questionNumber) = questionNavigation
+                    QuestionNavCapsule(
+                        visible = rpAnchors.size > 1 && !composerFocused,
+                        targets = questionTargets,
+                        questionNumber = questionNumber,
+                        questionCount = rpAnchors.size,
+                        bottomClearance = composerHeight + 70.dp,
+                        onNavigate = { target ->
+                            val messageId = session.messages.getOrNull(target)?.id
+                            autoFollowPausedByNavigation = true
+                            autoFollow = false
+                            conversationScope.launch {
+                                listState.animateScrollToItem(target)
+                                highlightedMessageId = messageId
+                            }
+                        },
+                        modifier = Modifier.matchParentSize(),
+                        previousDescription = "上一轮剧情",
+                        nextDescription = "下一轮剧情",
+                        tuckDescription = "收起剧情导航",
+                        expandDescription = "展开剧情导航"
+                    )
                     com.adong.adchat.ui.components.ConversationReadingVeil(
-                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight)
+                        Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 24.dp)
                     )
                     RpJumpToBottom(
-                        listState = listState, loading = vm.generating,
-                        onClick = { autoFollow = true; scope.launch { listState.animateScrollToItem(latestTailIndex) } },
+                        listState = listState, loading = isGeneratingSession,
+                        onClick = {
+                            resumeAutoFollow()
+                            conversationScope.launch { listState.animateScrollToItem(latestTailIndex) }
+                        },
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = composerHeight + 8.dp)
                     )
                     Column(
@@ -323,54 +488,54 @@ fun RpScreen(
                             .onSizeChanged { composerHeightPx = it.height }
                             .navigationBarsPadding()
                     ) {
-                        if (helper != null && allowed && helper.buttons.isNotEmpty()) {
-                            Row(
-                                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                helper.buttons.forEach { button ->
-                                    AsterPillButton(button.name, compact = true, onClick = { helper.clickButton(button) })
+                        AnimatedVisibility(
+                            visible = helper != null && allowed && helper.buttons.isNotEmpty(),
+                            enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                            exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                        ) {
+                            if (helper != null && allowed && helper.buttons.isNotEmpty()) {
+                                Row(
+                                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    helper.buttons.forEach { button ->
+                                        AsterPillButton(button.name, compact = true, onClick = { helper.clickButton(button) })
+                                    }
                                 }
                             }
                         }
-                        ConversationComposer(
-                            value = vm.draft,
-                            attachments = emptyList(),
-                            loading = vm.generating,
-                            attachmentLoading = false,
-                            onValueChange = { vm.draft = it },
-                            onOptionsClick = { toolsOpen = true },
-                            onRemoveImage = {},
-                            onSend = {
-                                autoFollow = true
-                                val text = vm.draft
-                                vm.draft = ""
-                                if (!vm.sendMessage(text)) vm.draft = text
-                            },
-                            onStop = { vm.stopGeneration() },
-                            onFocusChange = { composerFocused = it },
-                            modifier = Modifier.fillMaxWidth(),
+                        RpComposerBar(
+                            vm = vm,
+                            mainVm = mainVm,
+                            session = session,
+                            userName = userName,
                             focusRequester = composerFocusRequester,
-                            reasoningAction = if (com.adong.adchat.data.ReasoningPolicy.choices(session.model).isEmpty()) null else {
-                                {
-                                    com.adong.adchat.ui.components.ComposerReasoningControl(
-                                        model = session.model,
-                                        effort = vm.reasoningEffortFor(session),
-                                        expanded = reasoningExpanded,
-                                        onExpandedChange = { reasoningExpanded = it },
-                                        onModelClick = { modelPickerOpen = true },
-                                        onEffortChange = vm::setReasoningEffort,
-                                        enabled = !vm.generating
-                                    )
-                                }
-                            },
-                            configureRequired = session.model.isBlank(),
-                            testTag = "rp",
-                            placeholder = if (session.model.isBlank()) "先选择剧情模型" else "以 $userName 的身份行动或对话…"
+                            reasoningExpanded = reasoningExpanded,
+                            onReasoningExpandedChange = { reasoningExpanded = it },
+                            onOpenTools = { toolsOpen = true },
+                            onOpenModelPicker = { modelPickerOpen = true },
+                            onAutoFollow = { resumeAutoFollow() },
+                            onFocusChange = { composerFocused = it }
                         )
                     }
                 }
             }
+        }
+        SnackbarHost(
+            hostState = rpSnackbarState,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(top = 64.dp, start = 16.dp, end = 16.dp)
+                .widthIn(max = 520.dp)
+        ) { data ->
+            AsterPaperSnackbar(
+                message = data.visuals.message,
+                actionLabel = data.visuals.actionLabel,
+                onAction = { data.performAction() },
+                onDismiss = { data.dismiss() }
+            )
+        }
         }
     }
 
@@ -398,31 +563,22 @@ fun RpScreen(
     }
 
     if (actionsOpen && session != null) {
-        val canContinue = session.messages.lastOrNull()?.let { !it.isUser && !it.isError } == true
         AdActionSheet(
             title = "剧情操作",
             subtitle = session.title.ifBlank { "当前剧情" },
             actions = listOf(
                 AdActionOption("sessions", "剧情存档", "在侧栏切换、置顶、收藏或归档剧情", Icons.Rounded.Forum),
-                AdActionOption("config", "角色与设定", "角色卡、开场白、你的身份", Icons.Rounded.Tune),
-                AdActionOption("preset", "预设", vm.presetFor(session.config)?.name ?: "未选择 · 可导入酒馆预设", Icons.Rounded.AutoStories),
-                AdActionOption("world", "世界书", worldSummary(vm, session), Icons.Rounded.Public),
-                AdActionOption("persona", "你的身份", vm.userName(), Icons.Rounded.Person),
-                AdActionOption("note", "作者注释", session.authorsNote.text.take(30).ifBlank { "按深度插入的固定提示" }, Icons.Rounded.StickyNote2),
-                AdActionOption("continue", "继续写", "接着上一条回复写下去", Icons.Rounded.FastForward, enabled = canContinue && !vm.generating),
-                AdActionOption("impersonate", "代写", "让模型替你写一句，填进输入框", Icons.Rounded.EditNote, enabled = !vm.generating)
+                AdActionOption("config", "角色与设定", "角色卡、开场白与高级设定", Icons.Rounded.Tune),
+                AdActionOption("model", "切换剧情模型", session.model.ifBlank { "尚未选择模型" }, Icons.Rounded.Hub),
+                AdActionOption("tools", "更多剧情工具", "预设、世界书、身份、继续写与生成选项", Icons.Rounded.AutoAwesome)
             ),
             onAction = { action ->
                 actionsOpen = false
                 when (action.id) {
                     "sessions" -> onOpenDrawer()
                     "config" -> openConfig()
-                    "preset" -> presetPickerOpen = true
-                    "world" -> worldOpen = true
-                    "persona" -> personaOpen = true
-                    "note" -> noteOpen = true
-                    "continue" -> vm.continueLast()
-                    "impersonate" -> vm.impersonate()
+                    "model" -> modelPickerOpen = true
+                    "tools" -> toolsOpen = true
                 }
             },
             onDismiss = { actionsOpen = false },
@@ -433,18 +589,56 @@ fun RpScreen(
     if (toolsOpen && session != null) {
         RpToolsSheet(
             vm = vm, session = session,
+            injectionStrategy = mainVm.promptInjectionPreset.matchingProfile()?.title
+                ?: if (mainVm.promptInjectionPreset.pureMode) "自定义隧道" else "自定义直连",
+            injectionEntryCount = mainVm.promptInjectionPreset.enabledCount,
             onModel = { toolsOpen = false; modelPickerOpen = true },
             onPreset = { toolsOpen = false; presetPickerOpen = true },
             onWorld = { toolsOpen = false; worldOpen = true },
             onPersona = { toolsOpen = false; personaOpen = true },
             onNote = { toolsOpen = false; noteOpen = true },
             onConfig = { toolsOpen = false; openConfig() },
+            onConfigureInjection = { toolsOpen = false; injectionOpen = true },
             onDismiss = { toolsOpen = false }
         )
     }
 
+    if (injectionOpen && session != null) {
+        val routeProfile = remember(session.profileId, session.model) { vm.resolveRouteProfile(session) }
+        val rpApiMode = when {
+            routeProfile?.usesAnthropicMessages(session.model) == true -> "anthropic"
+            routeProfile?.usesResponses(session.model) == true -> "responses"
+            else -> "chat"
+        }
+        com.adong.adchat.ui.components.PromptInjectionSheet(
+            enabled = session.injectionEnabled,
+            preset = mainVm.promptInjectionPreset,
+            apiMode = rpApiMode,
+            customSystemPrompt = session.config.card.name.ifBlank { session.config.card.description },
+            hasAttachments = false,
+            configuredMaxOutputTokens = mainVm.profiles.firstOrNull { it.id == session.profileId }
+                ?.contextLimits(session.model)?.outputTokens,
+            onEnabledChange = vm::setInjectionEnabled,
+            onToggleEntry = mainVm::togglePromptInjectionEntry,
+            onUpdateEntry = mainVm::updatePromptInjectionEntry,
+            onAddEntry = mainVm::addPromptInjectionEntry,
+            onMoveEntry = mainVm::movePromptInjectionEntry,
+            onDeleteEntry = mainVm::deletePromptInjectionEntry,
+            onOptionsChange = mainVm::setPromptInjectionOptions,
+            onApplyProfile = mainVm::applyPromptInjectionProfile,
+            onExportJson = mainVm::exportPromptInjectionJson,
+            onImportJson = mainVm::importPromptInjectionJson,
+            onRefreshAnchors = {
+                mainVm.refreshPromptInjectionAnchors()
+                showRpNotice("已刷新隧道会话锚点")
+            },
+            onResetPreset = mainVm::resetPromptInjectionPreset,
+            onDismiss = { injectionOpen = false }
+        )
+    }
+
     if (worldOpen && session != null) {
-        RpWorldBookSheet(vm = vm, session = session, onDismiss = { worldOpen = false })
+        RpWorldBookSheet(vm = vm, session = session, onNotice = ::showRpNotice, onDismiss = { worldOpen = false })
     }
 
     if (configOpen && session != null && draftConfig != null) {
@@ -546,14 +740,48 @@ fun RpScreen(
             onEdit = { menuTarget = null; editTarget = target },
             onRewrite = {
                 menuTarget = null
-                if (target.isUser) vm.draft = target.content
-                vm.truncateFromMessage(target.id)
+                rewriteCandidate = target
             },
             onHide = { menuTarget = null; vm.setHidden(target.id, !target.hidden) },
-            onBranch = { menuTarget = null; vm.branchFrom(target.id) },
-            onDeleteSwipe = { menuTarget = null; vm.deleteSwipe() },
+            onBranch = {
+                menuTarget = null
+                vm.branchFrom(target.id)
+                showRpNotice("已从此处创建新的剧情分支")
+            },
+            onDeleteSwipe = { menuTarget = null; deleteSwipeConfirm = true },
             onDelete = { menuTarget = null; deleteMessageCandidate = target },
             onDismiss = { menuTarget = null }
+        )
+    }
+
+    rewriteCandidate?.let { target ->
+        val removed = session?.let { it.messages.size - it.indexOf(target.id) } ?: 1
+        AdConfirmDialog(
+            title = "回到这条之前？",
+            message = "这条消息及其后的共 $removed 条剧情将被移除（本地记录不保留）。",
+            confirmLabel = "确认回退",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.Undo,
+            destructive = true,
+            onConfirm = {
+                if (target.isUser) vm.draft = target.content
+                vm.truncateFromMessage(target.id)
+                rewriteCandidate = null
+            },
+            onDismiss = { rewriteCandidate = null }
+        )
+    }
+
+    if (deleteSwipeConfirm) {
+        AdConfirmDialog(
+            title = "删除当前回复版本？",
+            message = "将永久移除这一条回复版本，其他候选版本会保留。",
+            confirmLabel = "删除版本",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.DeleteSweep,
+            destructive = true,
+            onConfirm = { vm.deleteSwipe(); deleteSwipeConfirm = false },
+            onDismiss = { deleteSwipeConfirm = false }
         )
     }
 
@@ -592,6 +820,65 @@ fun RpScreen(
     }
 }
 
+/** Isolated composer wrapper so per-keystroke draft edits never recompose the RP screen or touch ConfigStore disk I/O. */
+@Composable
+private fun RpComposerBar(
+    vm: RpViewModel,
+    mainVm: com.adong.adchat.ui.MainViewModel,
+    session: RpSession,
+    userName: String,
+    focusRequester: androidx.compose.ui.focus.FocusRequester,
+    reasoningExpanded: Boolean,
+    onReasoningExpandedChange: (Boolean) -> Unit,
+    onOpenTools: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onAutoFollow: () -> Unit,
+    onFocusChange: (Boolean) -> Unit
+) {
+    val needsModel = session.model.isBlank()
+    val generatingSession = vm.generating && vm.generatingSessionId == session.id
+    ConversationComposer(
+        value = vm.draft,
+        attachments = emptyList(),
+        loading = generatingSession,
+        attachmentLoading = false,
+        onValueChange = { vm.draft = it },
+        onOptionsClick = onOpenTools,
+        onRemoveImage = {},
+        onSend = {
+            if (needsModel) {
+                onOpenModelPicker()
+            } else {
+                onAutoFollow()
+                val text = vm.draft
+                vm.draft = ""
+                if (!vm.sendMessage(text)) vm.draft = text
+            }
+        },
+        onStop = { vm.stopGeneration() },
+        onFocusChange = onFocusChange,
+        modifier = Modifier.fillMaxWidth(),
+        focusRequester = focusRequester,
+        reasoningAction = if (com.adong.adchat.data.ReasoningPolicy.choices(session.model).isEmpty()) null else {
+            {
+                com.adong.adchat.ui.components.ComposerReasoningControl(
+                    model = session.model,
+                    effort = vm.reasoningEffortFor(session, mainVm.profiles),
+                    expanded = reasoningExpanded,
+                    onExpandedChange = onReasoningExpandedChange,
+                    onModelClick = onOpenModelPicker,
+                    onEffortChange = vm::setReasoningEffort,
+                    enabled = !vm.generating
+                )
+            }
+        },
+        configureRequired = needsModel,
+        enterToSend = mainVm.appConfig.enterToSend,
+        testTag = "rp",
+        placeholder = if (needsModel) "先选择剧情模型" else "以 $userName 的身份行动或对话…"
+    )
+}
+
 @Composable
 private fun RpConversation(
     session: RpSession,
@@ -602,22 +889,26 @@ private fun RpConversation(
     scriptsAllowed: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
     bottomPadding: androidx.compose.ui.unit.Dp,
+    highlightedMessageId: Long?,
     onPanelAction: (String) -> Unit,
     onLongPress: (RpMessage) -> Unit,
     onEditResend: (RpMessage) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val characterName = session.config.card.macroName.ifBlank { "角色" }
-    val macros = remember(session.id, session.config.card, userName, session.messages, session.model) { vm.macroContext(session) }
-    val generating = vm.generating
-    val swipingLast = generating && vm.generationType == RpGenerationType.Swipe
-    val continuing = generating && vm.generationType == RpGenerationType.Continue
+    val macros = remember(session.id, session.config.card, userName, session.personaId, vm.personas, session.model) {
+        vm.macroContext(session)
+    }
+    val worldKey = vm.worldBookKey(session)
+    val generatingSession = vm.generating && vm.generatingSessionId == session.id
+    val swipingLast = generatingSession && vm.generationType == RpGenerationType.Swipe
+    val continuing = generatingSession && vm.generationType == RpGenerationType.Continue
     LazyColumn(
         state = listState,
         modifier = modifier,
-        // The tail owns the final 31dp (item spacing + 1dp); keep the composer clearance unchanged.
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 24.dp, bottom = (bottomPadding - 31.dp).coerceAtLeast(0.dp)),
-        verticalArrangement = Arrangement.spacedBy(30.dp)
+        // The final 25dp (24dp item spacing + 1dp tail) count toward the composer clearance.
+        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 24.dp, bottom = (bottomPadding - 25.dp).coerceAtLeast(0.dp)),
+        verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         itemsIndexed(session.messages, key = { _, message -> message.id },
             contentType = { _, message -> if (message.isUser) "user" else "assistant" }) { index, message ->
@@ -634,14 +925,16 @@ private fun RpConversation(
                 return@itemsIndexed
             }
             RpMessageItem(
+                sessionId = session.id,
                 message = message,
                 index = index,
                 characterName = characterName,
                 regexScripts = regexScripts,
                 macros = macros,
                 depth = session.messages.lastIndex - index,
+                highlighted = message.id == highlightedMessageId,
                 isLast = isLast,
-                generating = generating,
+                generating = vm.generating,
                 swipeable = isLast && !message.isUser && !message.isError && (message.swipeCount > 1 || index > 0),
                 onSwipe = vm::swipe,
                 onPanelAction = onPanelAction,
@@ -654,23 +947,25 @@ private fun RpConversation(
                 scriptsAllowed = scriptsAllowed,
                 revision = helper?.revision(message.id) ?: 0,
                 templates = vm.templatesEnabled,
+                worldKey = worldKey,
                 buildPresentation = { content, role ->
                     vm.presentation(session, index, content, role, session.messages.lastIndex - index, regexScripts, macros, helper?.revision(message.id) ?: 0)
                 }
             )
         }
-        if (generating && !swipingLast && !continuing && vm.generationType != RpGenerationType.Impersonate) {
+        if (generatingSession && !swipingLast && !continuing && vm.generationType != RpGenerationType.Impersonate) {
             item(key = "rp-streaming") {
                 RpStreamingItem(vm.streamingContent, vm.streamingReasoning, characterName, regexScripts, macros)
             }
         }
-        if (!generating && session.messages.lastOrNull()?.isUser == true) {
+        if (!generatingSession && session.messages.lastOrNull()?.isUser == true) {
             item(key = "rp-resume") {
                 Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                    Surface(onClick = vm::resumeGeneration, color = SurfaceInset, shape = RoundedCornerShape(12.dp)) {
-                        Text("轮到 $characterName 了 · 点按让 TA 回应", color = MutedInk, style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp))
-                    }
+                    AsterPillButton(
+                        text = "轮到 $characterName 了 · 点按让 TA 回应",
+                        compact = true,
+                        onClick = vm::resumeGeneration
+                    )
                 }
             }
         }
@@ -682,11 +977,26 @@ private fun RpConversation(
 private fun RpHelperEngine(helper: RpTavernHelper, scripts: List<RpHelperScript>) {
     val context = LocalContext.current
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    val document = remember(scripts) { HtmlPreviewDocument.engine(scripts, TavernHelperAssets.bundle(context)) }
+    val bundle by produceState(initialValue = TavernHelperAssets.cachedBundle(), context) {
+        if (value == null) value = TavernHelperAssets.bundleAsync(context)
+    }
+    val resolvedBundle = bundle ?: return
+    val document = remember(scripts, resolvedBundle) { HtmlPreviewDocument.engine(scripts, resolvedBundle) }
     AndroidView(
         factory = { OfflineArtifactView(it) },
         modifier = Modifier.size(0.dp),
-        update = { it.render(document, true, HtmlPreviewDocument.ORIGIN + "/", null, null, helper, lifecycle) {} },
+        update = {
+            it.render(
+                html = document,
+                allowScripts = true,
+                baseUrl = HtmlPreviewDocument.ORIGIN + "/",
+                panelActions = null,
+                onHeight = null,
+                helper = helper,
+                lifecycle = lifecycle,
+                helperIdentity = helper.sessionId
+            ) {}
+        },
         onRelease = OfflineArtifactView::release
     )
 }
@@ -707,6 +1017,7 @@ private fun RpSwiper(index: Int, count: Int, canGenerate: Boolean, onSwipe: (Int
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun RpMessageItem(
+    sessionId: String,
     message: RpMessage,
     index: Int,
     characterName: String,
@@ -727,13 +1038,40 @@ private fun RpMessageItem(
     scriptsAllowed: Boolean,
     revision: Int,
     templates: Boolean,
+    worldKey: String,
+    highlighted: Boolean = false,
+    modifier: Modifier = Modifier,
     buildPresentation: (String, String) -> com.adong.adchat.data.story.StoryProsePresentation
 ) {
     val user = message.isUser
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val highlightAlpha by animateFloatAsState(
+        targetValue = if (highlighted) 1f else 0f,
+        animationSpec = if (motionEnabled) tween(durationMillis = if (highlighted) 180 else 420) else snap(),
+        label = "rp-message-jump-highlight"
+    )
+    val highlightColor = AccentSoft
     var showDetails by remember(message.id) { mutableStateOf(false) }
-    val dim = if (message.hidden) 0.45f else 1f
+    val dim by animateFloatAsState(
+        targetValue = if (message.hidden) 0.45f else 1f,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "rp-msg-hidden-alpha"
+    )
     Row(
-        Modifier.fillMaxWidth().graphicsLayer { alpha = dim },
+        modifier
+            .fillMaxWidth()
+            .graphicsLayer { alpha = if (motionEnabled) dim else if (message.hidden) 0.45f else 1f }
+            .drawBehind {
+                if (highlightAlpha > 0.005f) {
+                    val pad = 8.dp.toPx()
+                    drawRoundRect(
+                        color = highlightColor.copy(alpha = 0.65f * highlightAlpha),
+                        topLeft = Offset(-pad, -pad / 2f),
+                        size = Size(size.width + pad * 2f, size.height + pad),
+                        cornerRadius = CornerRadius(16.dp.toPx())
+                    )
+                }
+            },
         horizontalArrangement = if (user) Arrangement.End else Arrangement.Start,
         verticalAlignment = Alignment.Top
     ) {
@@ -756,21 +1094,29 @@ private fun RpMessageItem(
                     }
                 }
                 user -> {
-                    val displayText = remember(message.content, regexScripts, macros, depth, templates) {
+                    val displayText = remember(message.content, regexScripts, macros, depth, templates, worldKey) {
                         buildPresentation(message.content, "user").blocks.joinToString("\n\n") { it.text.ifBlank { it.html.orEmpty() } }
                     }
-                    // Same bubble language as the chat page: accent tint, 18dp radius, no border.
+                    val userLongPressInteraction = remember(message.id) { MutableInteractionSource() }
                     Surface(
                         color = Accent.copy(alpha = 0.08f),
                         contentColor = Ink,
-                        shape = RoundedCornerShape(18.dp),
-                        modifier = Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.combinedClickable(
+                            interactionSource = userLongPressInteraction,
+                            indication = null,
+                            onClick = {},
+                            onLongClick = onLongPress
+                        )
                     ) {
-                        Column(Modifier.padding(horizontal = 13.dp, vertical = 9.dp)) {
+                        Column(Modifier.padding(horizontal = 15.dp, vertical = 10.dp)) {
                             com.adong.adchat.ui.components.ExpandableUserMessage(message.id, displayText)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.End) {
+                    Row(
+                        Modifier.padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         ConversationCopyAction(message.content)
                         if (!generating) {
                             ConversationMessageAction(Icons.Rounded.Edit, "编辑重发", onEditResend)
@@ -785,15 +1131,27 @@ private fun RpMessageItem(
                     com.adong.adchat.ui.components.ConversationReasoningPanel(
                         reasoning = message.current.reasoning, streaming = false, bodyStarted = true
                     )
-                    val presentation = remember(message.content, regexScripts, macros, depth, revision, templates) {
-                        buildPresentation(message.content, "assistant")
-                    }
-                    Box(Modifier.combinedClickable(onClick = {}, onLongClick = onLongPress)) {
-                        StoryProseContent(
-                            presentation, streaming = false, onPanelAction = onPanelAction, helper = helper,
-                            messageId = index, revision = revision, heightKey = "${message.id}:${message.currentIndex}",
-                            allowScripts = scriptsAllowed, remoteMedia = true
-                        )
+                    val assistantLongPressInteraction = remember(message.id) { MutableInteractionSource() }
+                    val swipeIdx = message.currentIndex
+                    key(swipeIdx) {
+                        val swipeContent = message.swipes.getOrNull(swipeIdx)?.content ?: message.content
+                        val presentation = remember(swipeContent, regexScripts, macros, depth, revision, templates, worldKey) {
+                            buildPresentation(swipeContent, "assistant")
+                        }
+                        Box(
+                            Modifier.combinedClickable(
+                                interactionSource = assistantLongPressInteraction,
+                                indication = null,
+                                onClick = {},
+                                onLongClick = onLongPress
+                            )
+                        ) {
+                            StoryProseContent(
+                                presentation, streaming = false, onPanelAction = onPanelAction, helper = helper,
+                                messageId = index, revision = revision, heightKey = rpMessageHeightKey(sessionId, message.id, swipeIdx),
+                                allowScripts = scriptsAllowed, remoteMedia = true
+                            )
+                        }
                     }
                     if (message.current.interrupted) {
                         Row(Modifier.padding(top = 6.dp, start = 2.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -804,8 +1162,8 @@ private fun RpMessageItem(
                     }
 
                     FlowRow(
-                        Modifier.padding(top = 9.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Modifier.padding(top = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
                         ConversationCopyAction(message.content)
@@ -815,11 +1173,15 @@ private fun RpMessageItem(
                             ConversationMessageAction(Icons.Rounded.Refresh, "重新生成", onRegenerate, accent = !message.current.interrupted)
                         }
                         if (message.current.model.isNotBlank() || message.current.usage != null) {
-                            ConversationMessageAction(Icons.Rounded.Info, if (showDetails) "收起" else "详情", { showDetails = !showDetails }, accent = showDetails)
+                            ConversationMessageAction(Icons.Outlined.Info, if (showDetails) "收起" else "详情", { showDetails = !showDetails }, accent = showDetails)
                         }
                         ConversationMessageAction(Icons.Rounded.MoreHoriz, "更多", onLongPress)
                     }
-                    androidx.compose.animation.AnimatedVisibility(showDetails) {
+                    AnimatedVisibility(
+                        visible = showDetails,
+                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    ) {
                         Column(Modifier.fillMaxWidth().padding(top = 5.dp)) {
                             com.adong.adchat.ui.screens.RequestTransparencyPanel(message.toChatMessage())
                             message.current.usage?.let { usage -> com.adong.adchat.ui.screens.TokenUsagePanel(usage, message.current.model) }
@@ -839,6 +1201,25 @@ private fun RpStreamingItem(
     regexScripts: List<TavernRegexScript>,
     macros: RpMacroContext
 ) {
+    val latestContent by rememberUpdatedState(content)
+    val latestScripts by rememberUpdatedState(regexScripts)
+    val latestMacros by rememberUpdatedState(macros)
+    var presentation by remember { mutableStateOf<com.adong.adchat.data.story.StoryProsePresentation?>(null) }
+    LaunchedEffect(Unit) {
+        snapshotFlow { Triple(latestContent, latestScripts, latestMacros) }
+            .distinctUntilChanged()
+            .conflate()
+            .collect { (text, scripts, macroCtx) ->
+                if (text.isBlank()) {
+                    presentation = null
+                } else {
+                    val built = withContext(kotlinx.coroutines.Dispatchers.Default) {
+                        RpPresentation.build(text, "assistant", 0, scripts, macroCtx)
+                    }
+                    presentation = built
+                }
+            }
+    }
     Column(Modifier.fillMaxWidth().widthIn(max = 680.dp)) {
         if (content.isNotBlank() || reasoning.isNotBlank()) com.adong.adchat.ui.components.ConversationAuthor(name = characterName)
         com.adong.adchat.ui.components.ConversationReasoningPanel(
@@ -847,10 +1228,9 @@ private fun RpStreamingItem(
         if (content.isBlank()) {
             if (reasoning.isBlank()) com.adong.adchat.ui.components.ConversationThinkingIndicator()
         } else {
-            val presentation = remember(content, regexScripts, macros) {
-                RpPresentation.build(content, "assistant", 0, regexScripts, macros)
+            presentation?.let { current ->
+                StoryProseContent(current, streaming = true, allowScripts = false, remoteMedia = true)
             }
-            StoryProseContent(presentation, streaming = true, allowScripts = false, remoteMedia = true)
             com.adong.adchat.ui.screens.ModelWorkingFoot("正在书写…")
         }
     }
@@ -902,13 +1282,17 @@ private fun RpTextSheet(
     onSave: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var text by remember(title, initial) { mutableStateOf(initial) }
     AsterOptionsSheet(title = title, subtitle = subtitle, onDismiss = onDismiss, headerIcon = Icons.Rounded.Edit) {
-        OutlinedTextField(
-            value = text, onValueChange = { text = it }, singleLine = singleLine, minLines = if (singleLine) 1 else 4,
-            shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+        AsterTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = singleLine,
+            minLines = if (singleLine) 1 else 4,
+            showClearButton = singleLine,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
         )
-        AsterPrimaryButton("保存", onClick = { onSave(text) }, modifier = Modifier.fillMaxWidth())
+        AsterPrimaryButton("保存", enabled = text.isNotBlank(), onClick = { onSave(text) }, modifier = Modifier.fillMaxWidth())
     }
 }
 
@@ -921,22 +1305,25 @@ private fun worldSummary(vm: RpViewModel, session: RpSession): String {
 
 @Composable
 private fun RpEditSheet(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf(initial) }
+    var text by remember(initial) { mutableStateOf(initial) }
     AsterOptionsSheet(title = "编辑消息", subtitle = "保存后直接替换当前版本", onDismiss = onDismiss, headerIcon = Icons.Rounded.Edit) {
-        OutlinedTextField(
-            value = text, onValueChange = { text = it }, minLines = 4,
-            shape = RoundedCornerShape(15.dp), modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
+        AsterTextField(
+            value = text,
+            onValueChange = { text = it },
+            singleLine = false,
+            minLines = 4,
+            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
         )
-        AsterPrimaryButton("保存", onClick = { onSave(text) }, modifier = Modifier.fillMaxWidth())
+        AsterPrimaryButton("保存", enabled = text.isNotBlank(), onClick = { onSave(text) }, modifier = Modifier.fillMaxWidth())
     }
 }
 
 @Composable
 private fun RpAuthorsNoteSheet(note: RpAuthorsNote, onSave: (RpAuthorsNote) -> Unit, onDismiss: () -> Unit) {
-    var text by remember { mutableStateOf(note.text) }
-    var depth by remember { mutableStateOf(note.depth.toString()) }
-    var interval by remember { mutableStateOf(note.interval.toString()) }
-    var position by remember { mutableStateOf(note.position) }
+    var text by remember(note) { mutableStateOf(note.text) }
+    var depth by remember(note) { mutableStateOf(note.depth.toString()) }
+    var interval by remember(note) { mutableStateOf(note.interval.toString()) }
+    var position by remember(note) { mutableStateOf(note.position) }
     AsterOptionsSheet(title = "作者注释", subtitle = "每隔几轮插入一次的固定提示，对应酒馆 Author's Note", onDismiss = onDismiss, headerIcon = Icons.Rounded.StickyNote2) {
         RpField("内容", text, { text = it }, "例如：保持悬疑氛围，{{char}} 不会轻易透露秘密", minLines = 3)
         AsterSegmentedControl(
@@ -945,8 +1332,8 @@ private fun RpAuthorsNoteSheet(note: RpAuthorsNote, onSave: (RpAuthorsNote) -> U
             onSelect = { position = listOf(RpNotePosition.InChat, RpNotePosition.AfterMain, RpNotePosition.BeforeMain)[it] }
         )
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Box(Modifier.weight(1f)) { RpField("插入深度", depth, { depth = it.filter(Char::isDigit) }, "4", singleLine = true) }
-            Box(Modifier.weight(1f)) { RpField("间隔轮数", interval, { interval = it.filter(Char::isDigit) }, "1（0 为关闭）", singleLine = true) }
+            Box(Modifier.weight(1f)) { RpField("插入深度", depth, { depth = it.filter(Char::isDigit) }, "4", singleLine = true, numeric = true) }
+            Box(Modifier.weight(1f)) { RpField("间隔轮数", interval, { interval = it.filter(Char::isDigit) }, "1（0 为关闭）", singleLine = true, numeric = true) }
         }
         AsterPrimaryButton("保存", onClick = {
             onSave(note.copy(text = text, depth = depth.toIntOrNull() ?: 4, interval = interval.toIntOrNull() ?: 1, position = position))
@@ -958,6 +1345,8 @@ private fun RpAuthorsNoteSheet(note: RpAuthorsNote, onSave: (RpAuthorsNote) -> U
 private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () -> Unit) {
     val resolved = vm.resolvedPersona(session)
     var editing by remember { mutableStateOf<RpPersona?>(null) }
+    var deleteCandidate by remember { mutableStateOf<RpPersona?>(null) }
+    val motionEnabled = LocalAsterMotionEnabled.current
     AsterOptionsSheet(title = "你的身份", subtitle = "{{user}} 的名字与人设；可锁定到本段剧情或绑定到这张角色卡", onDismiss = onDismiss, headerIcon = Icons.Rounded.Person) {
         val current = editing
         if (current != null) {
@@ -975,7 +1364,13 @@ private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () ->
                     RpPersonaPosition.None to "不插入"
                 ).forEach { (value, label) -> AsterPillButton(label, compact = true, selected = position == value, onClick = { position = value }) }
             }
-            if (position == RpPersonaPosition.AtDepth) RpField("深度", depth, { depth = it.filter(Char::isDigit) }, "2", singleLine = true)
+            AnimatedVisibility(
+                visible = position == RpPersonaPosition.AtDepth,
+                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+            ) {
+                RpField("深度", depth, { depth = it.filter(Char::isDigit) }, "2", singleLine = true, numeric = true)
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 AsterPillButton("取消", onClick = { editing = null }, modifier = Modifier.weight(1f))
                 AsterPrimaryButton("保存", enabled = name.isNotBlank(), onClick = {
@@ -996,20 +1391,51 @@ private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () ->
                 RpPresetOption(persona.name, listOf(tags, persona.description.take(40)).filter { it.isNotBlank() }.joinToString(" · ").ifBlank { "无人设" }, active) {
                     vm.lockPersona(persona.id)
                 }
-                if (active) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    AsterPillButton("编辑", compact = true, onClick = { editing = persona })
-                    if (persona.id != defaultId) AsterPillButton("设为默认", compact = true, onClick = { vm.setDefaultPersona(persona.id) })
-                    AsterPillButton(
-                        if (session.cardKey in persona.connections) "解除绑定" else "绑定此角色卡", compact = true,
-                        onClick = { vm.connectPersonaToCard(persona.id, session.cardKey !in persona.connections) }
-                    )
-                    if (session.personaId == persona.id) AsterPillButton("解除锁定", compact = true, onClick = { vm.lockPersona(null) })
-                    AsterPillButton("删除", compact = true, destructive = true, onClick = { vm.deletePersona(persona.id) })
+                AnimatedVisibility(
+                    visible = active,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                    ) {
+                        AsterPillButton("编辑", compact = true, onClick = { editing = persona })
+                        if (persona.id != defaultId) AsterPillButton("设为默认", compact = true, onClick = { vm.setDefaultPersona(persona.id) })
+                        AsterPillButton(
+                            if (session.cardKey in persona.connections) "解除绑定" else "绑定此角色卡", compact = true,
+                            onClick = { vm.connectPersonaToCard(persona.id, session.cardKey !in persona.connections) }
+                        )
+                        if (session.personaId == persona.id) AsterPillButton("解除锁定", compact = true, onClick = { vm.lockPersona(null) })
+                        AsterPillButton("删除", compact = true, destructive = true, onClick = { deleteCandidate = persona })
+                    }
                 }
             }
-            if (library.isEmpty()) Text("当前使用：${resolved?.persona?.name ?: RpPersona.DEFAULT_NAME}（来自设置中的用户名）", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            if (library.isEmpty()) {
+                Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(0.8.dp, Hairline), modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        "当前使用：${resolved?.persona?.name ?: RpPersona.DEFAULT_NAME}（来自设置中的用户名）",
+                        color = MutedInk,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
             AsterPrimaryButton("新建身份", icon = Icons.Rounded.Add, onClick = { editing = RpPersona(name = vm.userName()) }, modifier = Modifier.fillMaxWidth())
         }
+    }
+    deleteCandidate?.let { persona ->
+        AdConfirmDialog(
+            title = "删除身份「${persona.name}」？",
+            message = "删除后无法恢复；已绑定的角色卡与剧情会自动回退至默认身份。",
+            confirmLabel = "删除",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.DeleteOutline,
+            destructive = true,
+            onConfirm = { vm.deletePersona(persona.id); deleteCandidate = null },
+            onDismiss = { deleteCandidate = null }
+        )
     }
 }
 
@@ -1063,20 +1489,27 @@ private fun RpConfigSheet(
         RpField("场景", card.scenario, { onConfigChange(config.copy(card = card.copy(scenario = it))) }, "当前情境与开场环境…", minLines = 2)
         RpField("开场白", config.opening, { onConfigChange(config.copy(opening = it)) }, "第一段由角色发出的开场（可选）", minLines = 2, maxHeight = 180.dp)
         if (config.opening.isNotBlank() && OPENING_HTML.containsMatchIn(config.opening)) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("开场白预览", color = Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-                val preview = remember(config, regexEnabled, session.cardRegexAllowed) {
-                    val previewSession = session.copy(config = config)
-                    RpPresentation.build(config.opening, "assistant", 0, vm.regexScripts(previewSession), vm.macroContext(previewSession))
+            Surface(
+                color = Surface,
+                shape = AsterShape.card,
+                border = BorderStroke(0.8.dp, Hairline),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("开场白预览", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                    val preview = remember(config.opening, config.card.name, regexEnabled, session.cardRegexAllowed) {
+                        val previewSession = session.copy(config = config)
+                        RpPresentation.build(config.opening, "assistant", 0, vm.regexScripts(previewSession), vm.macroContext(previewSession))
+                    }
+                    val allowed = vm.scriptsAllowed(session)
+                    StoryProseContent(preview, streaming = false, helper = helper.takeIf { allowed }, messageId = 0, allowScripts = allowed, remoteMedia = true)
                 }
-                val allowed = vm.scriptsAllowed(session)
-                StoryProseContent(preview, streaming = false, helper = helper.takeIf { allowed }, messageId = 0, allowScripts = allowed, remoteMedia = true)
             }
         }
         RpCardAdvanced(config, onConfigChange)
 
         if (config.source == RpSource.CharacterCard && card.imported) {
-            RpCardMetadata(card, session)
+            RpCardMetadata(card, session, vm)
         }
 
         AsterPrimaryButton(
@@ -1088,31 +1521,41 @@ private fun RpConfigSheet(
 }
 
 @Composable
-private fun RpCardMetadata(card: StoryCharacterCard, session: RpSession) {
+private fun RpCardMetadata(card: StoryCharacterCard, session: RpSession, vm: RpViewModel) {
     val helpers = RpCardExtensions.helperScripts(card, null).count { it.content.isNotBlank() }
     val regex = RpCardExtensions.scripts(card).size
     val byline = listOf(card.creator, card.characterVersion).filter { it.isNotBlank() }.joinToString(" · ")
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (card.creatorNotes.isNotBlank()) {
-            Text("作者备注", color = Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-            Text(card.creatorNotes, color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (card.tags.isNotEmpty()) {
-            Text("标签：${card.tags.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (byline.isNotBlank()) {
-            Text(byline, color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (helpers > 0 || regex > 0) {
-            val state = when {
-                session.cardScriptsAllowed == true || session.cardRegexAllowed == true -> "已允许，在离线沙箱中运行"
-                session.cardScriptsAllowed == false -> "未允许，界面只显示静态内容"
-                else -> "首次使用时会询问是否允许"
+    Surface(
+        color = Surface,
+        shape = AsterShape.card,
+        border = BorderStroke(0.8.dp, Hairline),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("角色卡信息", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+            if (card.creatorNotes.isNotBlank()) {
+                Text("作者备注", color = Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
+                Text(card.creatorNotes, color = MutedInk, style = MaterialTheme.typography.bodySmall)
             }
-            Text("角色卡自带 $regex 条正则、$helpers 个前端脚本：$state。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (card.worldBook.entries.isNotEmpty()) {
-            Text("世界书 ${card.worldBook.entries.count { it.enabled }}/${card.worldBook.entries.size} 条启用", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            if (card.tags.isNotEmpty()) {
+                Text("标签：${card.tags.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            }
+            if (byline.isNotBlank()) {
+                Text(byline, color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            }
+            if (helpers > 0 || regex > 0) {
+                val allowed = session.cardScriptsAllowed == true || session.cardRegexAllowed == true
+                ComposerToolToggle(
+                    icon = Icons.Rounded.Code,
+                    title = "允许角色卡前端脚本与正则",
+                    subtitle = "包含 $regex 条正则、$helpers 个前端脚本；在离线沙箱运行",
+                    checked = allowed,
+                    onCheckedChange = { vm.setCardPermissions(regex = it, scripts = it) }
+                )
+            }
+            if (card.worldBook.entries.isNotEmpty()) {
+                Text("世界书 ${card.worldBook.entries.count { it.enabled }}/${card.worldBook.entries.size} 条启用", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -1120,13 +1563,21 @@ private fun RpCardMetadata(card: StoryCharacterCard, session: RpSession) {
 @Composable
 private fun RpCardAdvanced(config: RpConfig, onConfigChange: (RpConfig) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val motionEnabled = LocalAsterMotionEnabled.current
     val card = config.card
     AsterPillButton(if (open) "收起高级设定" else "高级设定：示例对话、系统提示", icon = if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
         compact = true, onClick = { open = !open }, modifier = Modifier.fillMaxWidth())
-    if (!open) return
-    RpField("示例对话", card.mesExample, { onConfigChange(config.copy(card = card.copy(mesExample = it))) }, "<START>\n{{user}}: …\n{{char}}: …", minLines = 3, maxHeight = 220.dp)
-    RpField("角色系统提示", card.systemPrompt, { onConfigChange(config.copy(card = card.copy(systemPrompt = it))) }, "覆盖预设主提示；用 {{original}} 保留原文", minLines = 2, maxHeight = 180.dp)
-    RpField("历史后指令", card.postHistory, { onConfigChange(config.copy(card = card.copy(postHistory = it))) }, "放在聊天记录之后的指令（Post-History Instructions）", minLines = 2, maxHeight = 180.dp)
+    AnimatedVisibility(
+        visible = open,
+        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            RpField("示例对话", card.mesExample, { onConfigChange(config.copy(card = card.copy(mesExample = it))) }, "<START>\n{{user}}: …\n{{char}}: …", minLines = 3, maxHeight = 220.dp)
+            RpField("角色系统提示", card.systemPrompt, { onConfigChange(config.copy(card = card.copy(systemPrompt = it))) }, "覆盖预设主提示；用 {{original}} 保留原文", minLines = 2, maxHeight = 180.dp)
+            RpField("历史后指令", card.postHistory, { onConfigChange(config.copy(card = card.copy(postHistory = it))) }, "放在聊天记录之后的指令（Post-History Instructions）", minLines = 2, maxHeight = 180.dp)
+        }
+    }
 }
 
 @Composable
@@ -1137,17 +1588,19 @@ private fun RpField(
     placeholder: String,
     singleLine: Boolean = false,
     minLines: Int = 1,
-    maxHeight: androidx.compose.ui.unit.Dp? = null
+    maxHeight: androidx.compose.ui.unit.Dp? = null,
+    numeric: Boolean = false
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(label, color = Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-        OutlinedTextField(
+        AsterTextField(
             value = value,
             onValueChange = onValueChange,
-            placeholder = { Text(placeholder, color = MutedInk) },
+            placeholder = placeholder,
             singleLine = singleLine,
             minLines = minLines,
-            shape = RoundedCornerShape(15.dp),
+            showClearButton = singleLine && !numeric,
+            keyboardOptions = if (numeric) KeyboardOptions(keyboardType = KeyboardType.Number) else KeyboardOptions.Default,
             modifier = Modifier.fillMaxWidth().then(
                 if (maxHeight != null) Modifier.heightIn(max = maxHeight) else Modifier
             )
@@ -1188,33 +1641,42 @@ private fun RpPresetPickerSheet(
 
 @Composable
 private fun RpPresetOption(title: String, subtitle: String, selected: Boolean, onClick: () -> Unit) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val interaction = remember(title) { MutableInteractionSource() }
+    val fill by animateColorAsState(
+        if (selected) AccentSoft else Surface,
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+        label = "rp-preset-fill"
+    )
     Surface(
-        onClick = onClick,
-        color = if (selected) AccentSoft else Surface,
-        shape = RoundedCornerShape(18.dp),
+        onClick = rememberAsterClick(onClick),
+        interactionSource = interaction,
+        color = fill,
+        shape = AsterShape.card,
         border = BorderStroke(1.dp, if (selected) Accent.copy(alpha = 0.48f) else Hairline),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = interaction)
     ) {
         Row(
-            Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            Modifier.heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
                 Text(title, color = if (selected) OnAccentSoft else Ink, style = MaterialTheme.typography.titleSmall)
                 Text(subtitle, color = if (selected) OnAccentSoft.copy(alpha = 0.8f) else MutedInk, style = MaterialTheme.typography.bodySmall)
             }
-            if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Icon(Icons.Rounded.Check, "已选择", Modifier.size(18.dp), tint = OnAccentSoft)
-            }
+            Spacer(Modifier.width(10.dp))
+            AsterCheckCircle(selected = selected, size = 24.dp)
         }
     }
 }
 
 @Composable
-private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onDismiss: () -> Unit) {
+private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (String) -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val motionEnabled = LocalAsterMotionEnabled.current
     var expandedId by remember { mutableStateOf<String?>(null) }
     var renameTarget by remember { mutableStateOf<com.adong.adchat.data.rp.RpLorebook?>(null) }
     var deleteTarget by remember { mutableStateOf<com.adong.adchat.data.rp.RpLorebook?>(null) }
@@ -1227,9 +1689,9 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onDismiss: () 
                 } ?: error("无法读取所选文件")
                 vm.importLorebook(bytes, name, bindToChat = true)
             }.onSuccess {
-                android.widget.Toast.makeText(context, "已导入「$it」并绑定到本剧情", android.widget.Toast.LENGTH_SHORT).show()
+                onNotice("已导入「$it」并绑定到本剧情")
             }.onFailure {
-                android.widget.Toast.makeText(context, "世界书导入失败：${it.message ?: "格式不支持"}", android.widget.Toast.LENGTH_LONG).show()
+                onNotice("世界书导入失败：${it.message ?: "格式不支持"}")
             }
         }
     }
@@ -1252,19 +1714,30 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onDismiss: () 
             onClick = { picker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
             modifier = Modifier.fillMaxWidth())
         if (vm.lorebooks.isEmpty()) {
-            Text("世界书库为空。导入酒馆世界书文件，或导入带世界书的角色卡后会自动加入。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
+            AsterEmptyState(
+                icon = Icons.Rounded.Public,
+                title = "世界书库为空",
+                description = "导入酒馆世界书文件，或导入带世界书的角色卡后会自动加入",
+                modifier = Modifier.padding(vertical = 4.dp)
+            )
         }
         vm.lorebooks.forEach { book ->
             val isCardBook = book.id == cardBookId
             val chatBound = book.id in session.chatLorebookIds
             val global = book.id in vm.globalLorebookIds
+            val bookExpanded = expandedId == book.id
+            val bookChevron by animateFloatAsState(
+                targetValue = if (bookExpanded) 180f else 0f,
+                animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.jelly() },
+                label = "lorebook-chevron"
+            )
             Surface(
                 color = Surface,
-                shape = RoundedCornerShape(16.dp),
+                shape = AsterShape.card,
                 border = BorderStroke(1.dp, if (chatBound || global) Accent.copy(alpha = 0.4f) else Hairline),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(book.name, color = Ink, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -1276,8 +1749,15 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onDismiss: () 
                             Text("$source · ${book.book.entries.count { it.enabled }}/${book.book.entries.size} 条启用",
                                 color = MutedInk, style = MaterialTheme.typography.labelSmall)
                         }
-                        AsterIconButton(if (expandedId == book.id) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, "条目",
-                            { expandedId = if (expandedId == book.id) null else book.id }, tint = MutedInk)
+                        AsterIconButton(
+                            icon = Icons.Rounded.ExpandMore,
+                            contentDescription = if (bookExpanded) "收起条目" else "展开条目",
+                            onClick = { expandedId = if (bookExpanded) null else book.id },
+                            tint = MutedInk,
+                            modifier = Modifier.graphicsLayer {
+                                rotationZ = if (motionEnabled) bookChevron else if (bookExpanded) 180f else 0f
+                            }
+                        )
                     }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (!isCardBook) AsterPillButton(if (chatBound) "已绑定本剧情" else "绑定本剧情", compact = true, selected = chatBound,
@@ -1287,14 +1767,20 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onDismiss: () 
                         AsterPillButton("重命名", compact = true, onClick = { renameTarget = book })
                         AsterPillButton("删除", compact = true, destructive = true, onClick = { deleteTarget = book })
                     }
-                    if (expandedId == book.id) {
-                        book.book.entries.forEachIndexed { index, entry ->
-                            val title = entry.comment.ifBlank { entry.entryName }.ifBlank { entry.keys.take(3).joinToString("、") }.ifBlank { "条目 ${index + 1}" }
-                            ComposerToolToggle(
-                                Icons.Rounded.AutoStories, title,
-                                (if (entry.constant) "常驻 · " else "关键词：${entry.keys.take(4).joinToString("、")} · ") + entry.content.take(30).replace('\n', ' '),
-                                entry.enabled
-                            ) { vm.setLorebookEntryEnabled(book.id, index, it) }
+                    AnimatedVisibility(
+                        visible = bookExpanded,
+                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            book.book.entries.forEachIndexed { index, entry ->
+                                val title = entry.comment.ifBlank { entry.entryName }.ifBlank { entry.keys.take(3).joinToString("、") }.ifBlank { "条目 ${index + 1}" }
+                                ComposerToolToggle(
+                                    Icons.Rounded.AutoStories, title,
+                                    (if (entry.constant) "常驻 · " else "关键词：${entry.keys.take(4).joinToString("、")} · ") + entry.content.take(30).replace('\n', ' '),
+                                    entry.enabled
+                                ) { vm.setLorebookEntryEnabled(book.id, index, it) }
+                            }
                         }
                     }
                 }
@@ -1325,8 +1811,13 @@ private fun RpEmpty(
     onNew: (() -> Unit)?
 ) {
     Box(modifier, contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.padding(top = 88.dp, start = 32.dp, end = 32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            com.adong.adchat.ui.components.AsterMark(Modifier.size(72.dp))
+        Column(
+            Modifier.padding(top = 64.dp, start = 32.dp, end = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            com.adong.adchat.ui.components.AsterMark(
+                Modifier.size(68.dp).claudeBreathingFloat(amplitudeDp = 2.5.dp, durationMillis = 3200)
+            )
             Spacer(Modifier.height(22.dp))
             Text(title, style = MaterialTheme.typography.headlineSmall, color = Ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.height(8.dp))
@@ -1339,21 +1830,34 @@ private fun RpEmpty(
     }
 }
 
-/** Composer "+" sheet, like the chat tools sheet: per-turn controls for this RP. */
+/** Composer "+" sheet, grouped clearly by immediate writing actions, role/world setup, and generation toggles. */
 @Composable
 private fun RpToolsSheet(
     vm: RpViewModel,
     session: RpSession,
+    injectionStrategy: String,
+    injectionEntryCount: Int,
     onModel: () -> Unit,
     onPreset: () -> Unit,
     onWorld: () -> Unit,
     onPersona: () -> Unit,
     onNote: () -> Unit,
     onConfig: () -> Unit,
+    onConfigureInjection: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val canContinue = session.messages.lastOrNull()?.let { !it.isUser && !it.isError } == true
+    val cardHasExtensions = remember(session.config.card) {
+        RpCardExtensions.scripts(session.config.card).isNotEmpty() ||
+            RpCardExtensions.helperScripts(session.config.card, null).any { it.content.isNotBlank() }
+    }
     AsterOptionsSheet(title = "剧情工具", subtitle = session.title.ifBlank { "当前剧情" }, onDismiss = onDismiss, headerIcon = Icons.Rounded.TheaterComedy) {
+        AsterSectionLabel("本轮写作")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            ConversationSheetAction(Icons.Rounded.FastForward, "继续写", canContinue && !vm.generating, { onDismiss(); vm.continueLast() }, Modifier.weight(1f), "接着上一条写")
+            ConversationSheetAction(Icons.Rounded.EditNote, "代写", !vm.generating, { onDismiss(); vm.impersonate() }, Modifier.weight(1f), "替你写一句")
+        }
+        AsterSectionLabel("角色与世界设定")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ConversationSheetAction(Icons.Rounded.Hub, "模型", true, onModel, Modifier.weight(1f), session.model.ifBlank { "未选择" })
             ConversationSheetAction(Icons.Rounded.AutoStories, "预设", true, onPreset, Modifier.weight(1f), vm.presetFor(session.config)?.name ?: "未选择")
@@ -1363,19 +1867,37 @@ private fun RpToolsSheet(
             ConversationSheetAction(Icons.Rounded.Person, "你的身份", true, onPersona, Modifier.weight(1f), vm.userName())
         }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ConversationSheetAction(Icons.Rounded.FastForward, "继续写", canContinue && !vm.generating, { onDismiss(); vm.continueLast() }, Modifier.weight(1f), "接着上一条写")
-            ConversationSheetAction(Icons.Rounded.EditNote, "代写", !vm.generating, { onDismiss(); vm.impersonate() }, Modifier.weight(1f), "替你写一句")
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             ConversationSheetAction(Icons.Rounded.StickyNote2, "作者注释", true, onNote, Modifier.weight(1f), session.authorsNote.text.take(14).ifBlank { "未设置" })
             ConversationSheetAction(Icons.Rounded.Tune, "角色与设定", true, onConfig, Modifier.weight(1f), session.config.card.name.ifBlank { "未设置" })
         }
-        Text("生成选项", color = MutedInk, style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 4.dp))
+        AsterSectionLabel("生成选项")
         ComposerToolToggle(Icons.Rounded.AutoStories, "自动记忆", "整理分层摘要，让长剧情记得前文", session.memoryEnabled, vm::setMemoryEnabled)
         RpMemoryPanel(vm, session)
         ComposerToolToggle(Icons.Rounded.FindReplace, "正则脚本", "应用预设与角色卡中的酒馆正则替换", vm.tavernRegexEnabled, vm::setRegexEnabled)
         ComposerToolToggle(Icons.Rounded.Code, "提示词模板", "执行 <% %> 模板与 [GENERATE]/[RENDER] 世界书条目", vm.templatesEnabled, vm::updateTemplatesEnabled)
-        ComposerToolToggle(Icons.Rounded.AutoAwesome, "注入预设", "复用主聊天的提示词注入预设", session.injectionEnabled, vm::setInjectionEnabled)
+        if (cardHasExtensions) {
+            val scriptsAllowed = session.cardScriptsAllowed == true || session.cardRegexAllowed == true
+            ComposerToolToggle(
+                Icons.Rounded.Extension,
+                "角色卡脚本权限",
+                "允许本角色卡的离线状态栏脚本与内置正则",
+                scriptsAllowed
+            ) { vm.setCardPermissions(regex = it, scripts = it) }
+        }
+        ComposerToolToggle(
+            Icons.Rounded.AutoAwesome,
+            "注入预设",
+            "$injectionStrategy · $injectionEntryCount 项生效（保留角色卡与世界书）",
+            session.injectionEnabled,
+            vm::setInjectionEnabled
+        )
+        AsterPillButton(
+            text = "配置注入策略与条目",
+            icon = Icons.Rounded.Tune,
+            compact = true,
+            onClick = onConfigureInjection,
+            modifier = Modifier.fillMaxWidth()
+        )
         if (vm.lastWorldEntries.isNotEmpty()) {
             Text("上次请求触发的世界书条目：${vm.lastWorldEntries.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
         }
@@ -1404,17 +1926,37 @@ private fun RpJumpToBottom(
 @Composable
 private fun RpMemoryPanel(vm: RpViewModel, session: RpSession) {
     if (!session.memoryEnabled) return
+    val motionEnabled = LocalAsterMotionEnabled.current
     var showSummary by remember { mutableStateOf(false) }
-    val summary = vm.memorySummaryFor(session.id)
+    var confirmClear by remember { mutableStateOf(false) }
+    val summary = remember(session.id, vm.memoryStatus, session.messages.size) { vm.memorySummaryFor(session.id) }
     if (vm.memoryStatus.isNotBlank()) Text(vm.memoryStatus, color = MutedInk, style = MaterialTheme.typography.bodySmall)
     if (summary.isNullOrBlank()) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         AsterPillButton(if (showSummary) "收起摘要" else "查看摘要 · ${summary.length} 字", compact = true, selected = showSummary,
             onClick = { showSummary = !showSummary })
-        AsterPillButton("清空", compact = true, destructive = true, onClick = { showSummary = false; vm.clearMemory(session.id) })
+        AsterPillButton("清空", compact = true, destructive = true, onClick = { confirmClear = true })
     }
-    if (showSummary) Surface(
-        color = SurfaceInset.copy(alpha = 0.6f), shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth()
-    ) { Text(summary, Modifier.padding(12.dp), color = Ink, style = MaterialTheme.typography.bodySmall) }
+    AnimatedVisibility(
+        visible = showSummary,
+        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+    ) {
+        Surface(
+            color = SurfaceInset.copy(alpha = 0.6f), shape = AsterShape.control,
+            border = BorderStroke(0.8.dp, Hairline.copy(alpha = 0.6f)), modifier = Modifier.fillMaxWidth()
+        ) { Text(summary, Modifier.padding(12.dp), color = Ink, style = MaterialTheme.typography.bodySmall) }
+    }
+    if (confirmClear) {
+        AdConfirmDialog(
+            title = "清空自动记忆摘要？",
+            message = "已整理的分层摘要将被清空，后续会按当前对话重新积累。",
+            confirmLabel = "清空",
+            dismissLabel = "取消",
+            icon = Icons.Rounded.DeleteOutline,
+            destructive = true,
+            onConfirm = { showSummary = false; vm.clearMemory(session.id); confirmClear = false },
+            onDismiss = { confirmClear = false }
+        )
+    }
 }

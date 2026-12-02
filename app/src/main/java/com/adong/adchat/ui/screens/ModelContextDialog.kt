@@ -3,7 +3,6 @@ package com.adong.adchat.ui.screens
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,11 +16,11 @@ import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.ModelContextLimits
 import com.adong.adchat.ui.components.AdModalDialog
 import com.adong.adchat.ui.components.AsterPillButton
-import com.adong.adchat.ui.theme.Accent
-import com.adong.adchat.ui.theme.Canvas
-import com.adong.adchat.ui.theme.Hairline
+import com.adong.adchat.ui.components.AsterTextField
+import com.adong.adchat.ui.theme.Danger
 import com.adong.adchat.ui.theme.Ink
 import com.adong.adchat.ui.theme.MutedInk
+import com.adong.adchat.ui.theme.Surface
 
 @Composable
 internal fun ModelContextDialog(
@@ -38,13 +37,12 @@ internal fun ModelContextDialog(
             output.toIntOrNull() ?: error("请输入最大输出 Token 数。")
         ).validate()
     }
-    val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = Ink,
-        unfocusedBorderColor = Hairline,
-        focusedContainerColor = Canvas,
-        unfocusedContainerColor = Canvas,
-        cursorColor = Accent
-    )
+    val windowNumber = window.toIntOrNull()
+    val outputNumber = output.toIntOrNull()
+    val showValidationError = parsed.isFailure && (window.isNotBlank() || output.isBlank() || outputNumber == null)
+    val windowError = showValidationError && (windowNumber == null || (outputNumber != null && parsed.isFailure))
+    val outputError = showValidationError && (outputNumber == null || (windowNumber != null && parsed.isFailure))
+
     AdModalDialog(
         title = "模型上下文",
         subtitle = model,
@@ -64,16 +62,15 @@ internal fun ModelContextDialog(
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedInk
                 )
-                OutlinedTextField(
+                AsterTextField(
                     value = window,
                     onValueChange = { window = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
-                    label = { Text("上下文窗口 · Token") },
+                    label = "上下文窗口 · Token",
+                    containerColor = Surface,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                    isError = window.isNotBlank() && parsed.isFailure
+                    isError = windowError
                 )
                 Row(
                     Modifier
@@ -85,32 +82,33 @@ internal fun ModelContextDialog(
                         AsterPillButton(
                             text = title,
                             compact = true,
-                            selected = window.toIntOrNull() == size,
+                            selected = windowNumber == size,
                             onClick = { window = size.toString() }
                         )
                     }
                 }
-                OutlinedTextField(
+                AsterTextField(
                     value = output,
                     onValueChange = { output = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = fieldColors,
-                    label = { Text("最大输出 · Token") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                    label = "最大输出 · Token",
+                    containerColor = Surface,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    isError = outputError
                 )
-                if (window.isNotBlank() && parsed.isFailure) {
+                if (showValidationError) {
                     Text(
                         parsed.exceptionOrNull()?.message.orEmpty(),
-                        color = MaterialTheme.colorScheme.error,
+                        color = Danger,
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
                 parsed.getOrNull()?.let { limits ->
                     Text(
                         "可用输入约 ${limits.inputTokens} Token；另留 ${limits.safetyTokens} Token 安全余量。",
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Ink
                     )
                 }
                 Text(
@@ -119,7 +117,7 @@ internal fun ModelContextDialog(
                     color = MutedInk
                 )
                 Text(
-                    "普通聊天优先省略较早完整轮次，本地记录保留。故事固定资料与未整理正文不会被静默删除；装不下时提示调整。",
+                    "普通对话优先省略较早完整轮次，本地记录保留。剧情设定与近期正文不会被静默删除；装不下时提示调整。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedInk
                 )

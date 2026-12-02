@@ -33,32 +33,39 @@ class ApiRepository internal constructor(
     private val skillBundleLoader: SkillBundleLoader = GitHubSkillBundleRuntime,
     private val nativeSkillUploader: NativeSkillUploader = NativeSkillsApi,
     private val preferNativeSkills: Boolean = false,
-    private val client: OkHttpClient = defaultApiClient()
+    client: OkHttpClient? = null
 ) {
+    private val client: OkHttpClient by lazy { client ?: defaultApiClient() }
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     // Some OpenAI-compatible gateways terminate long HTTP/2 SSE streams with RST_STREAM CANCEL.
     // A dedicated HTTP/1.1 client avoids that transport failure and tolerates long reasoning pauses.
-    private val streamingClient = client.newBuilder()
-        .protocols(listOf(Protocol.HTTP_1_1))
-        .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.MINUTES)
-        .writeTimeout(90, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(true)
-        .build()
+    private val streamingClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.MINUTES)
+            .writeTimeout(90, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+    }
 
-    private val paidImageDispatcher = longTaskDispatcher()
+    private val paidImageDispatcher by lazy { longTaskDispatcher() }
 
-    private val imageClient = client.newBuilder()
-        .dispatcher(paidImageDispatcher)
-        .applyImageRequestPolicy()
-        .build()
+    private val imageClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .dispatcher(paidImageDispatcher)
+            .applyImageRequestPolicy()
+            .build()
+    }
 
-    private val mangaAnalysisClient = client.newBuilder()
-        .dispatcher(paidImageDispatcher)
-        .applyMangaAnalysisRequestPolicy()
-        .build()
+    private val mangaAnalysisClient: OkHttpClient by lazy {
+        this.client.newBuilder()
+            .dispatcher(paidImageDispatcher)
+            .applyMangaAnalysisRequestPolicy()
+            .build()
+    }
 
     suspend fun fetchModels(profile: ApiProfile): ConnectionResult = withContext(Dispatchers.IO) {
         validateProfile(profile)
@@ -172,7 +179,11 @@ class ApiRepository internal constructor(
         }
         val askUserEnabled = skillsAllowed && BuiltInSkills.isEnabled(skillLoader)
         val toolsActive = profile.webSearchEnabled || profile.fileCreationEnabled || skillLoadingEnabled || askUserEnabled
-        val initialContext = ModelContextPolicy.prepare(systemPrompt, history, profile.contextLimits(model), trimHistory)
+        val initialContext = try {
+            ModelContextPolicy.prepare(systemPrompt, history, profile.contextLimits(model), trimHistory)
+        } catch (error: IllegalArgumentException) {
+            throw ChatPreflightException(error)
+        }
         if (initialContext.omittedTurns > 0) onContextTrim(initialContext.omittedTurns)
 
         suspend fun executeAttempt(
@@ -181,20 +192,45 @@ class ApiRepository internal constructor(
         ): ChatCompletionResult {
             val prepared = ModelContextPolicy.prepare(systemPrompt, attemptHistory, profile.contextLimits(model), trimHistory = false)
             val activeInjection = injectionPreset?.takeIf { it.enabledCount > 0 }
-            return if (activeInjection != null && activeInjection.pureMode && !profile.usesAnthropicMessages(model) && !profile.usesResponses(model)) {
-                streamChatCompletionsTunnel(
-                    profile = profile,
-                    model = model,
-                    history = prepared.history,
-                    cacheKey = cacheKey,
-                    preset = activeInjection,
-                    outputTokenLimit = listOfNotNull(
-                        profile.contextLimits(model)?.outputTokens,
-                        requestGenerationOptions.maxOutputTokens
-                    ).minOrNull(),
-                    onReasoning = onReasoning,
-                    onDelta = deltaSink
-                )
+            val hasAttachments = prepared.history.any { it.attachments.isNotEmpty() }
+            return if (activeInjection != null && activeInjection.pureMode && !hasAttachments && !profile.usesAnthropicMessages(model) && !profile.usesResponses(model)) {
+                var emittedFromTunnel = false
+                try {
+                    streamChatCompletionsTunnel(
+                        profile = profile,
+                        model = model,
+                        systemPrompt = systemPrompt,
+                        history = prepared.history,
+                        cacheKey = cacheKey,
+                        preset = activeInjection,
+                        generationOptions = requestGenerationOptions,
+                        outputTokenLimit = listOfNotNull(
+                            profile.contextLimits(model)?.outputTokens,
+                            requestGenerationOptions.maxOutputTokens
+                        ).minOrNull(),
+                        onReasoning = onReasoning,
+                        onDelta = { delta ->
+                            if (delta.isNotEmpty()) emittedFromTunnel = true
+                            deltaSink(delta)
+                        }
+                    )
+                } catch (error: Throwable) {
+                    if (emittedFromTunnel || error is CancellationException || !error.isTunnelFallbackEligible()) throw error
+                    streamChatCompletions(
+                        profile, model, systemPrompt, prepared.history, cacheKey, explicitCache = false,
+                        skillSelectors = if (skillLoadingEnabled) requestedSkillSelectors else emptyList(),
+                        requestSkillLoader = requestSkillLoader, requireSkillLoad = requireSkillLoad,
+                        searchBackend = effectiveSearchBackend,
+                        generationOptions = requestGenerationOptions,
+                        askUserEnabled = askUserEnabled,
+                        allowReasoningContinuation = allowReasoningContinuation,
+                        injectionPreset = activeInjection.copy(pureMode = false),
+                        onToolActivity = onToolActivity,
+                        onReasoning = onReasoning,
+                        onAskUser = onAskUser,
+                        onDelta = deltaSink
+                    )
+                }
             } else if (profile.usesAnthropicMessages(model)) {
                 streamAnthropicMessages(
                     profile, model, systemPrompt, prepared.history, cacheKey,
@@ -204,6 +240,7 @@ class ApiRepository internal constructor(
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
                     allowReasoningContinuation = allowReasoningContinuation,
+                    injectionPreset = activeInjection,
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -217,6 +254,7 @@ class ApiRepository internal constructor(
                     nativeSkillReference = nativeSkillReference,
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
+                    injectionPreset = activeInjection,
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -231,7 +269,7 @@ class ApiRepository internal constructor(
                     generationOptions = requestGenerationOptions,
                     askUserEnabled = askUserEnabled,
                     allowReasoningContinuation = allowReasoningContinuation,
-                    injectionPreset = activeInjection,
+                    injectionPreset = activeInjection?.let { if (hasAttachments) it.copy(pureMode = false) else it },
                     onToolActivity = onToolActivity,
                     onReasoning = onReasoning,
                     onAskUser = onAskUser,
@@ -326,6 +364,7 @@ class ApiRepository internal constructor(
         generationOptions: ChatGenerationOptions,
         askUserEnabled: Boolean,
         allowReasoningContinuation: Boolean,
+        injectionPreset: PromptInjectionPreset? = null,
         onToolActivity: suspend (ChatToolActivity) -> Unit,
         onReasoning: suspend (String) -> Unit,
         onAskUser: suspend (AskUserPrompt) -> String,
@@ -333,7 +372,7 @@ class ApiRepository internal constructor(
     ): ChatCompletionResult {
         val skillLoadingEnabled = skillSelectors.isNotEmpty()
         val delegatedSearchEnabled = profile.webSearchEnabled && searchBackend != null
-        val effectiveSystemPrompt = listOf(
+        val baseSystemPrompt = listOf(
             systemPrompt,
             webSearchAgentInstruction().takeIf { delegatedSearchEnabled }.orEmpty(),
             ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
@@ -342,10 +381,35 @@ class ApiRepository internal constructor(
         val messages = JSONArray()
         val catalog = skillCatalog(requestSkillLoader.listInstalled())
         if (catalog.isNotBlank()) messages.put(JSONObject().put("role", "user").put("content", catalog))
-        history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }.forEach { message ->
-            messages.put(JSONObject()
-                .put("role", message.role)
-                .put("content", AnthropicMessages.messageContent(message)))
+        val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
+        val effectiveSystemPrompt = if (injectionPreset != null && injectionPreset.enabledCount > 0) {
+            val directPreset = injectionPreset.copy(pureMode = false)
+            val injected = PromptInjectionRuntime.buildInjectedMessagesList(
+                systemPrompt = if (directPreset.preserveSystemPrompt) baseSystemPrompt else "",
+                history = stableHistory,
+                preset = directPreset
+            )
+            val systemParts = mutableListOf<String>()
+            injected.forEach { item ->
+                if (item.role == "system") {
+                    if (item.text.isNotBlank()) systemParts += item.text
+                } else {
+                    val content: Any = if (item.source != null && item.source.attachments.isNotEmpty()) {
+                        AnthropicMessages.messageContent(item.source.copy(content = item.text))
+                    } else {
+                        item.text
+                    }
+                    appendAnthropicRoleMerged(messages, item.role, content)
+                }
+            }
+            systemParts.joinToString("\n\n")
+        } else {
+            stableHistory.forEach { message ->
+                messages.put(JSONObject()
+                    .put("role", message.role)
+                    .put("content", AnthropicMessages.messageContent(message)))
+            }
+            baseSystemPrompt
         }
         val started = System.nanoTime()
         var firstDeltaAt: Long? = null
@@ -444,9 +508,14 @@ class ApiRepository internal constructor(
                                 when (val event = AnthropicMessages.parseEvent(payload, blocks)) {
                                     is AnthropicMessages.Event.Start -> inputUsage = event.usage
                                     is AnthropicMessages.Event.Text -> {
-                                        if (event.delta.isNotEmpty()) {
+                                        val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                                            PromptInjectionRuntime.stripObfuscationZeroWidth(event.delta)
+                                        } else {
+                                            event.delta
+                                        }
+                                        if (cleanDelta.isNotEmpty()) {
                                             if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
-                                            val piece = textAfterThought(full, event.delta, afterThought)
+                                            val piece = textAfterThought(full, cleanDelta, afterThought)
                                             afterThought = false
                                             roundText.append(piece)
                                             full.append(piece)
@@ -669,7 +738,7 @@ class ApiRepository internal constructor(
         val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
         if (injectionPreset != null && injectionPreset.enabledCount > 0) {
             val injectedPairs = PromptInjectionRuntime.buildInjectedMessagesList(
-                systemPrompt = effectiveSystemPrompt,
+                systemPrompt = if (injectionPreset.preserveSystemPrompt) effectiveSystemPrompt else "",
                 history = stableHistory,
                 preset = injectionPreset
             )
@@ -774,8 +843,13 @@ class ApiRepository internal constructor(
             val roundCitations = linkedMapOf<String, ChatCitation>()
             val toolAccumulator = ChatToolCallAccumulator()
             suspend fun appendRound(delta: String) {
-                if (delta.isEmpty()) return
-                val piece = textAfterThought(full, delta, afterThought)
+                val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                    PromptInjectionRuntime.stripObfuscationZeroWidth(delta)
+                } else {
+                    delta
+                }
+                if (cleanDelta.isEmpty()) return
+                val piece = textAfterThought(full, cleanDelta, afterThought)
                 afterThought = false
                 roundText.append(piece)
                 full.append(piece)
@@ -799,9 +873,12 @@ class ApiRepository internal constructor(
                         noteWebSearch(root)
                         val choices = root.optJSONArray("choices")
                         val choice = choices?.optJSONObject(0)
-                        if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
+                        val finishReason = choice?.takeUnless { it.isNull("finish_reason") }
+                            ?.optString("finish_reason")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                        if (finishReason != null) {
                             completed = true
-                            outputComplete = choice.optString("finish_reason") == "stop"
+                            outputComplete = finishReason == "stop"
                         }
                         if (root.has("usage") && !root.isNull("usage")) {
                             roundUsage = parseUsage(root)
@@ -1000,9 +1077,11 @@ class ApiRepository internal constructor(
     private suspend fun streamChatCompletionsTunnel(
         profile: ApiProfile,
         model: String,
+        systemPrompt: String = "",
         history: List<ChatMessage>,
         cacheKey: String,
         preset: PromptInjectionPreset,
+        generationOptions: ChatGenerationOptions = ChatGenerationOptions(),
         outputTokenLimit: Int?,
         onReasoning: suspend (String) -> Unit,
         onDelta: suspend (String) -> Unit
@@ -1014,9 +1093,13 @@ class ApiRepository internal constructor(
         val full = StringBuilder()
         val reasoningTotal = StringBuilder()
         var outputComplete = false
+        var deliveredAnyDeltaToCaller = false
 
         var inInlineThinking = false
         var inlineTagBuffer = ""
+        val leadBuffer = StringBuilder()
+        var leadReleased = false
+        var holdLeadForRefusalCheck = true
 
         fun completedChoice(choice: JSONObject?, hasToolCall: Boolean): Boolean =
             when (choice?.optString("finish_reason")) {
@@ -1025,12 +1108,38 @@ class ApiRepository internal constructor(
                 else -> false
             }
 
-        suspend fun rawEmitText(text: String) {
-            val cleaned = text.replace("■", "")
-            if (cleaned.isEmpty()) return
+        suspend fun forwardVisibleText(text: String) {
+            if (text.isEmpty()) return
             if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
-            full.append(cleaned)
-            onDelta(cleaned)
+            deliveredAnyDeltaToCaller = true
+            full.append(text)
+            onDelta(text)
+        }
+
+        suspend fun flushLeadBuffer() {
+            if (leadBuffer.isNotEmpty()) {
+                val flushed = leadBuffer.toString()
+                leadBuffer.clear()
+                leadReleased = true
+                forwardVisibleText(flushed)
+            } else {
+                leadReleased = true
+            }
+        }
+
+        suspend fun rawEmitText(text: String) {
+            val cleaned = PromptInjectionRuntime.stripObfuscationZeroWidth(text.replace("■", ""))
+            if (cleaned.isEmpty()) return
+            if (!holdLeadForRefusalCheck || leadReleased) {
+                forwardVisibleText(cleaned)
+                return
+            }
+            leadBuffer.append(cleaned)
+            if (leadBuffer.length >= TUNNEL_REFUSAL_LOOKAHEAD_CHARS &&
+                !PromptInjectionRuntime.isPlainRefusal(leadBuffer.toString())
+            ) {
+                flushLeadBuffer()
+            }
         }
 
         suspend fun emitReasoning(text: String) {
@@ -1045,11 +1154,8 @@ class ApiRepository internal constructor(
             inlineTagBuffer += PromptInjectionRuntime.normalizeCtrlThinkingTokens(chunk)
             while (inlineTagBuffer.isNotEmpty()) {
                 if (!inInlineThinking) {
-                    inlineTagBuffer = inlineTagBuffer.replace(
-                        Regex("^(?:\\s|<interleaving>|\\{[^{}\\n]{0,80}\\})+(?=<think(?:ing)?>)", RegexOption.IGNORE_CASE),
-                        ""
-                    )
-                    val thinkMatch = Regex("""<think(?:ing)?>""", RegexOption.IGNORE_CASE).find(inlineTagBuffer)
+                    inlineTagBuffer = inlineTagBuffer.replace(TUNNEL_LEADING_NOISE_REGEX, "")
+                    val thinkMatch = TUNNEL_THINK_OPEN_REGEX.find(inlineTagBuffer)
                     if (thinkMatch != null) {
                         if (thinkMatch.range.first > 0) {
                             rawEmitText(inlineTagBuffer.substring(0, thinkMatch.range.first))
@@ -1058,10 +1164,7 @@ class ApiRepository internal constructor(
                         inInlineThinking = true
                         continue
                     }
-                    val partialMatch = Regex(
-                        """<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?|i(?:n(?:t(?:e(?:r(?:l(?:e(?:a(?:v(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?)?)?)?$""",
-                        RegexOption.IGNORE_CASE
-                    ).find(inlineTagBuffer)
+                    val partialMatch = TUNNEL_THINK_PARTIAL_OPEN_REGEX.find(inlineTagBuffer)
                     if (partialMatch != null && partialMatch.range.first > 0) {
                         rawEmitText(inlineTagBuffer.substring(0, partialMatch.range.first))
                         inlineTagBuffer = inlineTagBuffer.substring(partialMatch.range.first)
@@ -1072,21 +1175,18 @@ class ApiRepository internal constructor(
                     rawEmitText(inlineTagBuffer)
                     inlineTagBuffer = ""
                 } else {
-                    val endMatch = Regex("""</think(?:ing)?>""", RegexOption.IGNORE_CASE).find(inlineTagBuffer)
+                    val endMatch = TUNNEL_THINK_CLOSE_REGEX.find(inlineTagBuffer)
                     if (endMatch != null) {
                         if (endMatch.range.first > 0) {
                             emitReasoning(inlineTagBuffer.substring(0, endMatch.range.first))
                         }
                         inlineTagBuffer = inlineTagBuffer
                             .substring(endMatch.range.last + 1)
-                            .replace(Regex("""^(?:\s*</interleaving>|\s*\*\*\*)+""", RegexOption.IGNORE_CASE), "")
+                            .replace(TUNNEL_TRAILING_NOISE_REGEX, "")
                         inInlineThinking = false
                         continue
                     }
-                    val partialEnd = Regex(
-                        """<(?:\s*/(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?$""",
-                        RegexOption.IGNORE_CASE
-                    ).find(inlineTagBuffer)
+                    val partialEnd = TUNNEL_THINK_PARTIAL_CLOSE_REGEX.find(inlineTagBuffer)
                     if (partialEnd != null && partialEnd.range.first > 0) {
                         emitReasoning(inlineTagBuffer.substring(0, partialEnd.range.first))
                         inlineTagBuffer = inlineTagBuffer.substring(partialEnd.range.first)
@@ -1100,18 +1200,35 @@ class ApiRepository internal constructor(
             }
         }
 
+        var useStrictCompat = false
         for (attempt in 0..1) {
             outputComplete = false
+            inInlineThinking = false
+            inlineTagBuffer = ""
+            leadBuffer.clear()
+            leadReleased = false
+            holdLeadForRefusalCheck = attempt == 0
+
             val body = PromptInjectionRuntime.buildTunnelChatBody(
                 model = model,
                 history = stableHistory,
                 preset = preset,
                 cacheKey = cacheKey,
-                retryAttempt = attempt
+                retryAttempt = attempt,
+                systemPrompt = systemPrompt,
+                generationOptions = generationOptions,
+                strictCompat = useStrictCompat
             )
             // Explicit user limits may tighten, but never raise, the existing output ceiling.
             if (outputTokenLimit != null) {
                 body.put("max_tokens", minOf(body.getInt("max_tokens"), outputTokenLimit))
+            }
+            applyGenerationOptions(body, generationOptions, responsesApi = false, model = model)
+            if ((useStrictCompat || model.contains("claude", ignoreCase = true)) && body.has("temperature")) {
+                body.put("temperature", body.optDouble("temperature", 1.0).coerceIn(0.0, 1.0))
+            }
+            if (!useStrictCompat) {
+                applyReasoningPolicy(body, profile, model, responsesApi = false)
             }
             val request = requestBuilder(profile, resolveUrl(profile.baseUrl, profile.chatPath))
                 .header("Accept", "text/event-stream")
@@ -1123,111 +1240,176 @@ class ApiRepository internal constructor(
 
             val call = streamingClient.newCall(request)
             val decoder = NyDisplayStreamDecoder()
+            var decoderFinished = false
             var sawTunnelCall = false
+            var sawDone = false
+            var sawFinishReason = false
+            val rawArgsBuffer = StringBuilder()
             val bufferedPlain = StringBuilder()
             var roundUsage = TokenUsage()
 
-            call.withCancellableResponse { response ->
-                if (!response.isSuccessful) ensureSuccess(response, response.body?.string().orEmpty())
-                val contentType = response.header("Content-Type").orEmpty()
-                if (contentType.contains("text/event-stream", ignoreCase = true)) {
-                    val source = response.body?.source() ?: throw IllegalStateException("Server returned an empty response")
-                    readSsePayloads(source) { payload ->
-                        if (payload.trim() == "[DONE]") {
-                            return@readSsePayloads false
-                        }
-                        val root = parseSseObject(payload)
-                        ensureNoProviderError(root)
-                        if (root.has("usage") && !root.isNull("usage")) {
-                            roundUsage = parseUsage(root)
-                        }
-                        val choice = root.optJSONArray("choices")?.optJSONObject(0)
-                        val delta = choice?.optJSONObject("delta")
-                        if (delta != null) {
-                            val reasoning = parseReasoningDelta(root)
-                            if (reasoning.isNotBlank()) emitReasoning(reasoning)
+            fun appendRawArgs(chunk: String) {
+                if (rawArgsBuffer.length < MAX_RAW_TUNNEL_ARGS_BUFFER) {
+                    val room = MAX_RAW_TUNNEL_ARGS_BUFFER - rawArgsBuffer.length
+                    rawArgsBuffer.append(if (chunk.length <= room) chunk else chunk.take(room))
+                }
+            }
 
-                            val toolCalls = delta.optJSONArray("tool_calls")
-                            if (toolCalls != null && toolCalls.length() > 0) {
-                                for (idx in 0 until toolCalls.length()) {
-                                    val tc = toolCalls.optJSONObject(idx) ?: continue
-                                    val fn = tc.optJSONObject("function") ?: continue
-                                    val argsChunk = fn.optString("arguments")
-                                    if (argsChunk.isNotEmpty()) {
-                                        sawTunnelCall = true
-                                        bufferedPlain.clear()
-                                        val decoded = decoder.feed(argsChunk)
-                                        if (decoded.isNotEmpty()) emitStreamPiece(decoded)
-                                    }
-                                }
-                            } else {
-                                val plain = parseStreamDelta(root)
-                                if (plain.isNotEmpty()) {
-                                    if (sawTunnelCall) {
-                                        emitStreamPiece(plain)
-                                    } else {
-                                        bufferedPlain.append(plain)
-                                        if (bufferedPlain.length > 260 && !PromptInjectionRuntime.isPlainRefusal(bufferedPlain.toString())) {
-                                            val flushed = bufferedPlain.toString()
-                                            bufferedPlain.clear()
-                                            emitStreamPiece(flushed)
+            suspend fun finishDecoderIfNeeded() {
+                if (sawTunnelCall && !decoderFinished) {
+                    decoderFinished = true
+                    val tail = decoder.finish()
+                    if (tail.isNotEmpty()) emitStreamPiece(tail)
+                }
+            }
+
+            try {
+                call.withCancellableResponse { response ->
+                    if (!response.isSuccessful) ensureSuccess(response, response.body?.string().orEmpty())
+                    val contentType = response.header("Content-Type").orEmpty()
+                    if (contentType.contains("text/event-stream", ignoreCase = true)) {
+                        val source = response.body?.source() ?: throw IllegalStateException("Server returned an empty response")
+                        readSsePayloads(source) { payload ->
+                            if (payload.trim() == "[DONE]") {
+                                sawDone = true
+                                finishDecoderIfNeeded()
+                                return@readSsePayloads false
+                            }
+                            val root = parseSseObject(payload)
+                            ensureNoProviderError(root)
+                            if (root.has("usage") && !root.isNull("usage")) {
+                                roundUsage = parseUsage(root)
+                            }
+                            val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                            val delta = choice?.optJSONObject("delta")
+                            if (delta != null) {
+                                val reasoning = parseReasoningDelta(root)
+                                if (reasoning.isNotBlank()) emitReasoning(reasoning)
+
+                                val argsChunk = extractTunnelArgumentChunk(delta)
+                                if (argsChunk.isNotEmpty()) {
+                                    sawTunnelCall = true
+                                    bufferedPlain.clear()
+                                    appendRawArgs(argsChunk)
+                                    val decoded = decoder.feed(argsChunk)
+                                    if (decoded.isNotEmpty()) emitStreamPiece(decoded)
+                                } else {
+                                    val plain = parseStreamDelta(root)
+                                    if (plain.isNotEmpty()) {
+                                        if (sawTunnelCall) {
+                                            emitStreamPiece(plain)
+                                        } else {
+                                            bufferedPlain.append(plain)
+                                            if (bufferedPlain.length > 260 && !PromptInjectionRuntime.isPlainRefusal(bufferedPlain.toString())) {
+                                                val flushed = bufferedPlain.toString()
+                                                bufferedPlain.clear()
+                                                emitStreamPiece(flushed)
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
-                        if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
-                            if (sawTunnelCall) {
-                                val tail = decoder.finish()
-                                if (tail.isNotEmpty()) emitStreamPiece(tail)
+                            if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
+                                val fr = choice.optString("finish_reason")
+                                if (fr.isNotBlank() && fr != "null") {
+                                    sawFinishReason = true
+                                    finishDecoderIfNeeded()
+                                    outputComplete = completedChoice(choice, sawTunnelCall)
+                                }
                             }
-                            outputComplete = completedChoice(choice, sawTunnelCall)
+                            true
                         }
-                        true
-                    }
-                } else {
-                    val text = response.body?.string().orEmpty()
-                    if (text.isBlank()) throw IllegalStateException("Server returned an empty response")
-                    val root = JSONObject(text)
-                    ensureNoProviderError(root)
-                    roundUsage = parseUsage(root)
-                    val choice = root.optJSONArray("choices")?.optJSONObject(0)
-                    val message = choice?.optJSONObject("message")
-                    val toolCalls = message?.optJSONArray("tool_calls")
-                    if (toolCalls != null && toolCalls.length() > 0) {
-                        for (idx in 0 until toolCalls.length()) {
-                            val fn = toolCalls.optJSONObject(idx)?.optJSONObject("function") ?: continue
-                            val argsStr = fn.optString("arguments")
-                            if (argsStr.isNotEmpty()) {
-                                sawTunnelCall = true
-                                val decoded = decoder.feed(argsStr) + decoder.finish()
-                                if (decoded.isNotEmpty()) emitStreamPiece(decoded)
-                            }
-                        }
+                        finishDecoderIfNeeded()
                     } else {
-                        val plain = runCatching { parseMessageContent(root) }.getOrDefault("")
-                        if (plain.isNotEmpty()) bufferedPlain.append(plain)
+                        sawDone = true
+                        val text = response.body?.string().orEmpty()
+                        if (text.isBlank()) throw IllegalStateException("Server returned an empty response")
+                        val root = JSONObject(text)
+                        ensureNoProviderError(root)
+                        roundUsage = parseUsage(root)
+                        val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                        val message = choice?.optJSONObject("message")
+                        val argsStr = message?.let(::extractTunnelArgumentChunk).orEmpty()
+                        if (argsStr.isNotEmpty()) {
+                            sawTunnelCall = true
+                            appendRawArgs(argsStr)
+                            decoderFinished = true
+                            val decoded = decoder.feed(argsStr) + decoder.finish()
+                            if (decoded.isNotEmpty()) emitStreamPiece(decoded)
+                        } else {
+                            val plain = runCatching { parseMessageContent(root) }.getOrDefault("")
+                            if (plain.isNotEmpty()) bufferedPlain.append(plain)
+                        }
+                        outputComplete = completedChoice(choice, sawTunnelCall)
                     }
-                    outputComplete = completedChoice(choice, sawTunnelCall)
+                }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (attempt == 0 && !deliveredAnyDeltaToCaller) {
+                    if (error.isTunnelOptionalFieldCompatError()) {
+                        useStrictCompat = true
+                        continue
+                    }
+                    if (error.isTransientTunnelFailure()) {
+                        useStrictCompat = true
+                        delay(TUNNEL_TRANSIENT_RETRY_DELAY_MS)
+                        continue
+                    }
+                }
+                throw error
+            }
+
+            // Flush trailing inline tag buffer for this attempt before evaluating completeness/refusal.
+            if (inlineTagBuffer.isNotEmpty()) {
+                if (inInlineThinking) emitReasoning(inlineTagBuffer) else rawEmitText(inlineTagBuffer)
+                inlineTagBuffer = ""
+            }
+
+            // Last-resort recovery if the model called the tool with a non-standard key or raw text.
+            if (sawTunnelCall && full.isEmpty() && leadBuffer.isEmpty() && rawArgsBuffer.isNotEmpty()) {
+                val recovered = PromptInjectionRuntime.recoverRawTunnelArguments(rawArgsBuffer.toString())
+                if (recovered.isNotBlank()) {
+                    emitStreamPiece(recovered)
+                    if (inlineTagBuffer.isNotEmpty()) {
+                        if (inInlineThinking) emitReasoning(inlineTagBuffer) else rawEmitText(inlineTagBuffer)
+                        inlineTagBuffer = ""
+                    }
                 }
             }
 
             usage = usage + roundUsage
-            if (!sawTunnelCall && attempt == 0 && (PromptInjectionRuntime.isPlainRefusal(bufferedPlain.toString()) || (full.isEmpty() && bufferedPlain.isEmpty()))) {
-                inInlineThinking = false
-                inlineTagBuffer = ""
+
+            // True mid-stream TCP disconnect (neither [DONE] nor finish_reason): surface IOException so autoResumeStream can continue cleanly.
+            if (!sawDone && !sawFinishReason && (deliveredAnyDeltaToCaller || leadBuffer.isNotEmpty())) {
+                flushLeadBuffer()
+                throw IOException("Tunnel stream terminated before completion")
+            }
+
+            val candidatePreview = when {
+                leadBuffer.isNotEmpty() -> leadBuffer.toString()
+                bufferedPlain.isNotEmpty() -> bufferedPlain.toString()
+                else -> ""
+            }
+            val gotNothing = !deliveredAnyDeltaToCaller && leadBuffer.isEmpty() && bufferedPlain.isEmpty()
+            val gotRefusal = !deliveredAnyDeltaToCaller && PromptInjectionRuntime.isPlainRefusal(candidatePreview)
+            if (attempt == 0 && (gotNothing || gotRefusal)) {
+                useStrictCompat = true
+                leadBuffer.clear()
+                bufferedPlain.clear()
                 continue
             }
+
+            flushLeadBuffer()
             if (bufferedPlain.isNotEmpty()) {
+                holdLeadForRefusalCheck = false
                 emitStreamPiece(bufferedPlain.toString())
                 bufferedPlain.clear()
             }
+            if (inlineTagBuffer.isNotEmpty()) {
+                if (inInlineThinking) emitReasoning(inlineTagBuffer) else rawEmitText(inlineTagBuffer)
+                inlineTagBuffer = ""
+            }
             break
-        }
-
-        if (inlineTagBuffer.isNotEmpty()) {
-            if (inInlineThinking) emitReasoning(inlineTagBuffer) else rawEmitText(inlineTagBuffer)
-            inlineTagBuffer = ""
         }
 
         val duration = elapsedMs(started)
@@ -1238,7 +1420,7 @@ class ApiRepository internal constructor(
             cacheKey = cacheKey.take(64)
         )
         val resultText = full.toString().ifBlank {
-            throw IllegalStateException("Streaming response contained no text")
+            throw TunnelEmptyResponseException("Streaming response contained no text")
         }
         return ChatCompletionResult(
             text = resultText,
@@ -1263,6 +1445,7 @@ class ApiRepository internal constructor(
         nativeSkillReference: NativeSkillReference?,
         generationOptions: ChatGenerationOptions,
         askUserEnabled: Boolean,
+        injectionPreset: PromptInjectionPreset? = null,
         onToolActivity: suspend (ChatToolActivity) -> Unit,
         onReasoning: suspend (String) -> Unit,
         onAskUser: suspend (AskUserPrompt) -> String,
@@ -1272,10 +1455,40 @@ class ApiRepository internal constructor(
         val initialInput = JSONArray()
         val catalog = skillCatalog(requestSkillLoader.listInstalled())
         if (catalog.isNotBlank()) initialInput.put(JSONObject().put("role", "user").put("content", catalog))
-        history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }.forEach {
-            initialInput.put(JSONObject()
-                .put("role", it.role)
-                .put("content", responsesMessageContent(it)))
+        val baseSystemPrompt = listOf(
+            systemPrompt,
+            ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
+            SKILL_RUNTIME_INSTRUCTION.takeIf { skillLoadingEnabled }.orEmpty()
+        ).filter(String::isNotBlank).joinToString("\n\n")
+        val stableHistory = history.filterNot { it.isError || it.isStreaming || it.isInterrupted || it.isStopped }
+        val effectiveSystemPrompt = if (injectionPreset != null && injectionPreset.enabledCount > 0) {
+            val directPreset = injectionPreset.copy(pureMode = false)
+            val injected = PromptInjectionRuntime.buildInjectedMessagesList(
+                systemPrompt = if (directPreset.preserveSystemPrompt) baseSystemPrompt else "",
+                history = stableHistory,
+                preset = directPreset
+            )
+            val systemParts = mutableListOf<String>()
+            injected.forEach { item ->
+                if (item.role == "system") {
+                    if (item.text.isNotBlank()) systemParts += item.text
+                } else {
+                    val content: Any = if (item.source != null && item.source.attachments.isNotEmpty()) {
+                        responsesMessageContent(item.source.copy(content = item.text))
+                    } else {
+                        item.text
+                    }
+                    initialInput.put(JSONObject().put("role", item.role).put("content", content))
+                }
+            }
+            systemParts.joinToString("\n\n")
+        } else {
+            stableHistory.forEach {
+                initialInput.put(JSONObject()
+                    .put("role", it.role)
+                    .put("content", responsesMessageContent(it)))
+            }
+            baseSystemPrompt
         }
         val started = System.nanoTime()
         var firstDeltaAt: Long? = null
@@ -1296,11 +1509,6 @@ class ApiRepository internal constructor(
         ).apply {
             nativeSkillReference?.let { put(nativeSkillShellTool(it)) }
         }
-        val effectiveSystemPrompt = listOf(
-            systemPrompt,
-            ASK_USER_INSTRUCTION.takeIf { askUserEnabled }.orEmpty(),
-            SKILL_RUNTIME_INSTRUCTION.takeIf { skillLoadingEnabled }.orEmpty()
-        ).filter(String::isNotBlank).joinToString("\n\n")
 
         suspend fun recordActivity(activity: ChatToolActivity) {
             activities[activity.id] = activity
@@ -1378,7 +1586,12 @@ class ApiRepository internal constructor(
                         when (root.optString("type")) {
                             "response.created" -> responseId = root.optJSONObject("response")?.optString("id").orEmpty()
                             "response.output_text.delta" -> {
-                                val delta = root.optString("delta")
+                                val rawDelta = root.optString("delta")
+                                val delta = if (injectionPreset?.zeroWidthObfuscation == true) {
+                                    PromptInjectionRuntime.stripObfuscationZeroWidth(rawDelta)
+                                } else {
+                                    rawDelta
+                                }
                                 if (delta.isNotEmpty()) {
                                     if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
                                     appendRound(delta)
@@ -1754,6 +1967,7 @@ class ApiRepository internal constructor(
         validateProfile(profile)
         require(model.isNotBlank()) { "Model is required" }
         var lastResult = ""
+        var useStrictCompat = false
         for (attempt in 0..1) {
             val body = PromptInjectionRuntime.buildIllustrationTunnelBody(
                 model = model,
@@ -1761,7 +1975,8 @@ class ApiRepository internal constructor(
                 plannerInputJson = plannerInputJson,
                 preset = preset,
                 maxOutputTokens = maxOutputTokens,
-                retryAttempt = attempt
+                retryAttempt = attempt,
+                strictCompat = useStrictCompat
             )
             val request = requestBuilder(profile, resolveUrl(profile.baseUrl, profile.chatPath))
                 .header("Accept", "text/event-stream")
@@ -1771,84 +1986,103 @@ class ApiRepository internal constructor(
                 .postModelRequest(body.toString().toRequestBody(jsonMedia))
                 .build()
 
-            val decoder = NyDisplayStreamDecoder()
+            val decoder = NyDisplayStreamDecoder(targetKey = PromptInjectionDefaults.NY_ILLUSTRATION_PARAM_NAME)
+            var decoderFinished = false
             var sawTunnelCall = false
+            val rawArgsBuffer = StringBuilder()
             val fullText = StringBuilder()
             val plainBuffer = StringBuilder()
 
-            streamingClient.newCall(request).withCancellableResponse { response ->
-                if (!response.isSuccessful) ensureSuccess(response, response.body?.string().orEmpty())
-                val contentType = response.header("Content-Type").orEmpty()
-                if (contentType.contains("text/event-stream", ignoreCase = true)) {
-                    val source = response.body?.source() ?: throw IllegalStateException("提炼服务返回空响应")
-                    var completed = false
-                    readSsePayloads(source) { payload ->
-                        if (payload.trim() == "[DONE]") {
-                            completed = true
-                            return@readSsePayloads false
-                        }
-                        val root = parseSseObject(payload)
-                        ensureNoProviderError(root)
-                        val choice = root.optJSONArray("choices")?.optJSONObject(0)
-                        val delta = choice?.optJSONObject("delta")
-                        if (delta != null) {
-                            val toolCalls = delta.optJSONArray("tool_calls")
-                            if (toolCalls != null && toolCalls.length() > 0) {
-                                for (idx in 0 until toolCalls.length()) {
-                                    val fn = toolCalls.optJSONObject(idx)?.optJSONObject("function") ?: continue
-                                    val argsChunk = fn.optString("arguments")
-                                    if (argsChunk.isNotEmpty()) {
-                                        sawTunnelCall = true
-                                        plainBuffer.clear()
-                                        val decoded = decoder.feed(argsChunk)
-                                        if (decoded.isNotEmpty()) fullText.append(decoded)
+            fun finishIllDecoder() {
+                if (sawTunnelCall && !decoderFinished) {
+                    decoderFinished = true
+                    val tail = decoder.finish()
+                    if (tail.isNotEmpty()) fullText.append(tail)
+                }
+            }
+
+            try {
+                streamingClient.newCall(request).withCancellableResponse { response ->
+                    if (!response.isSuccessful) ensureSuccess(response, response.body?.string().orEmpty())
+                    val contentType = response.header("Content-Type").orEmpty()
+                    if (contentType.contains("text/event-stream", ignoreCase = true)) {
+                        val source = response.body?.source() ?: throw IllegalStateException("提炼服务返回空响应")
+                        var completed = false
+                        readSsePayloads(source) { payload ->
+                            if (payload.trim() == "[DONE]") {
+                                completed = true
+                                finishIllDecoder()
+                                return@readSsePayloads false
+                            }
+                            val root = parseSseObject(payload)
+                            ensureNoProviderError(root)
+                            val choice = root.optJSONArray("choices")?.optJSONObject(0)
+                            val delta = choice?.optJSONObject("delta")
+                            if (delta != null) {
+                                val argsChunk = extractTunnelArgumentChunk(delta)
+                                if (argsChunk.isNotEmpty()) {
+                                    sawTunnelCall = true
+                                    plainBuffer.clear()
+                                    if (rawArgsBuffer.length < MAX_RAW_TUNNEL_ARGS_BUFFER) rawArgsBuffer.append(argsChunk)
+                                    val decoded = decoder.feed(argsChunk)
+                                    if (decoded.isNotEmpty()) fullText.append(decoded)
+                                } else {
+                                    val plain = parseStreamDelta(root)
+                                    if (plain.isNotEmpty()) {
+                                        if (sawTunnelCall) fullText.append(plain) else plainBuffer.append(plain)
                                     }
                                 }
-                            } else {
-                                val plain = parseStreamDelta(root)
-                                if (plain.isNotEmpty()) {
-                                    if (sawTunnelCall) fullText.append(plain) else plainBuffer.append(plain)
-                                }
                             }
+                            if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
+                                finishIllDecoder()
+                                completed = true
+                            }
+                            true
                         }
-                        if (choice?.has("finish_reason") == true && !choice.isNull("finish_reason")) {
-                            if (sawTunnelCall) {
-                                val tail = decoder.finish()
-                                if (tail.isNotEmpty()) fullText.append(tail)
-                            }
-                            completed = true
-                        }
-                        true
-                    }
-                    if (!completed && fullText.isEmpty() && plainBuffer.isEmpty()) {
-                        throw IOException("画面提示词流式响应未完整结束，请手动重试")
-                    }
-                } else {
-                    val raw = response.body?.string().orEmpty()
-                    if (raw.isBlank()) throw IllegalStateException("提炼服务返回空响应")
-                    val root = JSONObject(raw)
-                    ensureNoProviderError(root)
-                    val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
-                    val toolCalls = message?.optJSONArray("tool_calls")
-                    if (toolCalls != null && toolCalls.length() > 0) {
-                        for (idx in 0 until toolCalls.length()) {
-                            val fn = toolCalls.optJSONObject(idx)?.optJSONObject("function") ?: continue
-                            val argsStr = fn.optString("arguments")
-                            if (argsStr.isNotEmpty()) {
-                                sawTunnelCall = true
-                                val decoded = decoder.feed(argsStr) + decoder.finish()
-                                if (decoded.isNotEmpty()) fullText.append(decoded)
-                            }
+                        finishIllDecoder()
+                        if (!completed && fullText.isEmpty() && plainBuffer.isEmpty() && rawArgsBuffer.isEmpty()) {
+                            throw IOException("画面提示词流式响应未完整结束，请手动重试")
                         }
                     } else {
-                        plainBuffer.append(runCatching { parseMessageContent(root) }.getOrDefault(""))
+                        val raw = response.body?.string().orEmpty()
+                        if (raw.isBlank()) throw IllegalStateException("提炼服务返回空响应")
+                        val root = JSONObject(raw)
+                        ensureNoProviderError(root)
+                        val message = root.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                        val argsStr = message?.let(::extractTunnelArgumentChunk).orEmpty()
+                        if (argsStr.isNotEmpty()) {
+                            sawTunnelCall = true
+                            rawArgsBuffer.append(argsStr)
+                            decoderFinished = true
+                            val decoded = decoder.feed(argsStr) + decoder.finish()
+                            if (decoded.isNotEmpty()) fullText.append(decoded)
+                        } else {
+                            plainBuffer.append(runCatching { parseMessageContent(root) }.getOrDefault(""))
+                        }
                     }
                 }
+            } catch (error: Throwable) {
+                if (error is CancellationException) throw error
+                if (attempt == 0 && (error.isTunnelOptionalFieldCompatError() || error.isTransientTunnelFailure())) {
+                    useStrictCompat = true
+                    if (error.isTransientTunnelFailure()) delay(TUNNEL_TRANSIENT_RETRY_DELAY_MS)
+                    continue
+                }
+                throw error
+            }
+
+            if (sawTunnelCall && fullText.isEmpty() && rawArgsBuffer.isNotEmpty()) {
+                val recovered = PromptInjectionRuntime.recoverRawTunnelArguments(
+                    rawArgsBuffer.toString(),
+                    PromptInjectionDefaults.NY_ILLUSTRATION_PARAM_NAME
+                )
+                if (recovered.isNotBlank()) fullText.append(recovered)
             }
 
             val candidate = if (sawTunnelCall) fullText.toString() else plainBuffer.toString()
             lastResult = candidate
-            if (!sawTunnelCall && attempt == 0 && (PromptInjectionRuntime.isPlainRefusal(candidate) || candidate.isBlank())) {
+            if (attempt == 0 && (PromptInjectionRuntime.isPlainRefusal(candidate) || candidate.isBlank())) {
+                useStrictCompat = true
                 continue
             }
             break
@@ -2315,6 +2549,100 @@ $query"""
         ).any(value::contains)
     }
 
+    private class TunnelEmptyResponseException(message: String) : IllegalStateException(message)
+
+    /** Extracts streamed or non-streamed tool arguments from `tool_calls` (string or JSONObject) or legacy `function_call`. */
+    private fun extractTunnelArgumentChunk(node: JSONObject): String {
+        val sb = StringBuilder()
+        val toolCalls = node.optJSONArray("tool_calls")
+        if (toolCalls != null && toolCalls.length() > 0) {
+            for (idx in 0 until toolCalls.length()) {
+                val fn = toolCalls.optJSONObject(idx)?.optJSONObject("function") ?: continue
+                when (val args = fn.opt("arguments")) {
+                    is String -> if (args.isNotEmpty()) sb.append(args)
+                    is JSONObject -> sb.append(args.toString())
+                }
+            }
+        }
+        if (sb.isEmpty()) {
+            val legacyFn = node.optJSONObject("function_call")
+            if (legacyFn != null) {
+                when (val args = legacyFn.opt("arguments")) {
+                    is String -> if (args.isNotEmpty()) sb.append(args)
+                    is JSONObject -> sb.append(args.toString())
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    /** Optional-field 400/422 errors that can succeed on retry by stripping non-standard fields while staying in the tunnel. */
+    private fun Throwable.isTunnelOptionalFieldCompatError(): Boolean {
+        if (this !is ApiHttpException || statusCode !in listOf(400, 422)) return false
+        val value = generateSequence(this as Throwable) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
+        // If tools/tool_choice themselves are rejected, fall back directly to standard direct injection.
+        if (listOf("tool_choice", "tools are not supported", "does not support tools", "function calling is not supported").any(value::contains)) {
+            return false
+        }
+        return listOf(
+            "show_thoughts", "include_reasoning", "stream_options", "temperature",
+            "reasoning_effort", "unknown field", "unrecognized", "extra_forbidden",
+            "too long", "maximum length"
+        ).any(value::contains)
+    }
+
+    private fun Throwable.isTransientTunnelFailure(): Boolean = when (this) {
+        is ApiHttpException -> statusCode in setOf(429, 500, 502, 503, 504, 529)
+        is IOException -> true
+        else -> false
+    }
+
+    private fun Throwable.isTunnelCompatibilityError(): Boolean {
+        if (this !is ApiHttpException || statusCode !in listOf(400, 422)) return false
+        val value = generateSequence(this as Throwable) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
+        return listOf(
+            "tool_choice", "tools", "show_thoughts", "include_reasoning",
+            "stream_options", "temperature", "unknown field", "unrecognized",
+            "not supported", "unsupported", "invalid_request_error", "function",
+            "too long", "maximum length"
+        ).any(value::contains)
+    }
+
+    private fun Throwable.isTunnelFallbackEligible(): Boolean =
+        this is TunnelEmptyResponseException || isTunnelCompatibilityError()
+
+    /** Appends an Anthropic message while merging consecutive same-role turns so Messages API never 400s. */
+    private fun appendAnthropicRoleMerged(messages: JSONArray, role: String, content: Any) {
+        val normalizedRole = if (role == "assistant") "assistant" else "user"
+        if (messages.length() == 0) {
+            if (normalizedRole == "assistant") {
+                messages.put(JSONObject().put("role", "user").put("content", "..."))
+            }
+            messages.put(JSONObject().put("role", normalizedRole).put("content", content))
+            return
+        }
+        val last = messages.optJSONObject(messages.length() - 1)
+        if (last == null || last.optString("role") != normalizedRole) {
+            messages.put(JSONObject().put("role", normalizedRole).put("content", content))
+            return
+        }
+        val existing = last.opt("content")
+        if (existing is String && content is String) {
+            last.put("content", listOf(existing, content).filter(String::isNotBlank).joinToString("\n\n"))
+            return
+        }
+        val merged = JSONArray()
+        fun appendParts(value: Any?) {
+            when (value) {
+                is JSONArray -> for (i in 0 until value.length()) merged.put(value.get(i))
+                is String -> if (value.isNotBlank()) merged.put(JSONObject().put("type", "text").put("text", value))
+            }
+        }
+        appendParts(existing)
+        appendParts(content)
+        last.put("content", merged)
+    }
+
     private fun Throwable.isCacheCompatibilityError(): Boolean {
         if (this !is ApiHttpException || statusCode !in listOf(400, 422)) return false
         val value = generateSequence<Throwable>(this) { it.cause }.joinToString(" ") { it.message.orEmpty() }.lowercase()
@@ -2767,6 +3095,24 @@ $query"""
         const val MAX_MID_STREAM_RECOVERY_ATTEMPTS = 1
         const val MID_STREAM_RECOVERY_DELAY_MS = 900L
         const val RESUME_MIN_PROBE_CHARS = 96
+        const val TUNNEL_REFUSAL_LOOKAHEAD_CHARS = 120
+        const val TUNNEL_TRANSIENT_RETRY_DELAY_MS = 600L
+        const val MAX_RAW_TUNNEL_ARGS_BUFFER = 262_144
+        val TUNNEL_LEADING_NOISE_REGEX = Regex(
+            "^(?:\\s|<interleaving>|\\{[^{}\\n]{0,80}\\})+(?=<think(?:ing)?>)",
+            RegexOption.IGNORE_CASE
+        )
+        val TUNNEL_THINK_OPEN_REGEX = Regex("""<think(?:ing)?>""", RegexOption.IGNORE_CASE)
+        val TUNNEL_THINK_PARTIAL_OPEN_REGEX = Regex(
+            """<(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?|i(?:n(?:t(?:e(?:r(?:l(?:e(?:a(?:v(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?)?)?)?$""",
+            RegexOption.IGNORE_CASE
+        )
+        val TUNNEL_THINK_CLOSE_REGEX = Regex("""</think(?:ing)?>""", RegexOption.IGNORE_CASE)
+        val TUNNEL_TRAILING_NOISE_REGEX = Regex("""^(?:\s*</interleaving>|\s*\*\*\*)+""", RegexOption.IGNORE_CASE)
+        val TUNNEL_THINK_PARTIAL_CLOSE_REGEX = Regex(
+            """<(?:\s*/(?:t(?:h(?:i(?:n(?:k(?:i(?:n(?:g)?)?)?)?)?)?)?)?)?$""",
+            RegexOption.IGNORE_CASE
+        )
         const val RESUME_MAX_PROBE_CHARS = 1_200
         const val RESUME_OVERLAP_WINDOW_CHARS = 2_400
         const val STREAM_RESUME_INSTRUCTION = "[ADCHAT_STREAM_RESUME]\n\u4e0a\u4e00\u6b21\u6d41\u5f0f\u4f20\u8f93\u5728\u6b64\u5904\u4e2d\u65ad\u3002\u8bf7\u53ea\u4ece\u5df2\u8f93\u51fa\u5185\u5bb9\u7684\u6700\u540e\u4e00\u4e2a\u8bed\u4e49\u4f4d\u7f6e\u7ee7\u7eed\uff0c\u4e0d\u5f97\u91cd\u590d\u4efb\u4f55\u5df2\u8f93\u51fa\u6587\u672c\uff0c\u4e0d\u8981\u89e3\u91ca\u4e2d\u65ad\u539f\u56e0\u3002"
@@ -2805,11 +3151,14 @@ private fun String.isGpt56Family(): Boolean {
     return value.contains("gpt-5.6") || value.contains("gpt-5_6")
 }
 
+private val sharedDefaultApiClient: OkHttpClient by lazy {
+    SharedHttp.baseClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
+        .writeTimeout(60, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
+}
+
 /** Retain safe connect-route fallback; each model POST supplies a one-shot request body. */
-internal fun defaultApiClient(): OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(180, TimeUnit.SECONDS)
-    .writeTimeout(60, TimeUnit.SECONDS)
-    .retryOnConnectionFailure(true)
-    .applyNetworkTrust()
-    .build()
+internal fun defaultApiClient(): OkHttpClient = sharedDefaultApiClient

@@ -1,5 +1,7 @@
 package com.adong.adchat.ui.clawd
 
+import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
@@ -12,18 +14,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.adong.adchat.ui.ForegroundEffect
+import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.LocalThemeDark
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -51,10 +57,18 @@ fun ClawdHost(
     chatAnchor: Rect?,
     scrollTick: Int = 0,
     modifier: Modifier = Modifier,
+    lastTextProvider: (() -> String)? = null,
+    generationOutcome: String = "done",
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
+    val containerSize = LocalWindowInfo.current.containerSize
     val night = LocalThemeDark.current
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val motionEnabledState = rememberUpdatedState(motionEnabled)
     val density = LocalDensity.current.density
+    val latestTextProvider by rememberUpdatedState(lastTextProvider)
+    val latestOutcome by rememberUpdatedState(generationOutcome)
 
     val bundle by produceState(ClawdBundleCache.cached, context.applicationContext) {
         value = ClawdBundleCache.load(context.applicationContext)
@@ -70,6 +84,7 @@ fun ClawdHost(
             data = data.pile,
             store = ClawdPilePositionStore(context),
             scope = scope,
+            isReducedMotion = { !motionEnabledState.value },
         )
     }
     val runtime = remember(data, pile, scope) {
@@ -77,6 +92,7 @@ fun ClawdHost(
             rig = data.rig,
             pile = pile,
             scope = scope,
+            isReducedMotion = { !motionEnabledState.value },
         )
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -94,13 +110,6 @@ fun ClawdHost(
             pile.setForeground(false)
             runtime.setForeground(false)
         }
-    }
-
-    // 视口尺寸（dp）：band 所在窗口的宽高，最后防线用
-    LaunchedEffect(Unit) {
-        val metrics = context.resources.displayMetrics
-        runtime.viewportW = metrics.widthPixels / density.toDouble()
-        runtime.viewportH = metrics.heightPixels / density.toDouble()
     }
 
     // 锚矩形：Window 像素 → 转 dp → 写 runtime（同步 formRect/chatRect）
@@ -123,19 +132,74 @@ fun ClawdHost(
         )
     }
 
-    // 大爪位置变化同步给 pile（它要知道障碍在哪；大爪在输入框上才算障碍）
-    ForegroundEffect(runtime) {
-        while (true) {
-            kotlinx.coroutines.delay(100)
-            pile.setBigGrounded(runtime.isBigGrounded(), runtime.bigLeftInBand(), walking = runtime.isWalking())
+    // 视口尺寸（dp）：绑定 WindowInfo 容器尺寸 + Configuration + density + 锚矩形，
+    // 旋转/分屏/折叠屏变化时立即更新边界并钳制位置。
+    LaunchedEffect(
+        containerSize,
+        configuration,
+        density,
+        formAnchor,
+        chatAnchor,
+    ) {
+        val windowDims = when {
+            containerSize.width > 0 && containerSize.height > 0 ->
+                (containerSize.width / density.toDouble()) to (containerSize.height / density.toDouble())
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> runCatching {
+                val wm = context.getSystemService(WindowManager::class.java)
+                val bounds = wm?.currentWindowMetrics?.bounds
+                if (bounds != null && bounds.width() > 0 && bounds.height() > 0) {
+                    (bounds.width() / density.toDouble()) to (bounds.height() / density.toDouble())
+                } else null
+            }.getOrNull()
+            else -> null
         }
+        val metrics = context.resources.displayMetrics
+        val fallbackW = metrics.widthPixels / density.toDouble()
+        val fallbackH = metrics.heightPixels / density.toDouble()
+        val anchorW = maxOf(formAnchor?.right ?: 0f, chatAnchor?.right ?: 0f) / density.toDouble()
+        val anchorH = maxOf(formAnchor?.bottom ?: 0f, chatAnchor?.bottom ?: 0f) / density.toDouble()
+        runtime.viewportW = maxOf(windowDims?.first ?: fallbackW, anchorW)
+        runtime.viewportH = maxOf(windowDims?.second ?: fallbackH, anchorH)
+        runtime.onViewportChanged()
     }
 
     // 输入联动
     LaunchedEffect(inputText) { runtime.onInputText(inputText) }
     LaunchedEffect(inputFocused) { runtime.onInputFocus(inputFocused) }
-    LaunchedEffect(generating, lastText) {
-        runtime.setGeneration(generating, lastText.isNotBlank(), if (!generating) "done" else null)
+
+    // 兼容模式（直接传 lastText）：立即同步 lastAssistantText 并驱动写入速率节奏
+    LaunchedEffect(generating, lastText, generationOutcome, lastTextProvider == null) {
+        if (latestTextProvider != null) return@LaunchedEffect
+        runtime.lastAssistantText = lastText
+        runtime.setGeneration(
+            active = generating,
+            hasText = lastText.isNotBlank(),
+            outcome = if (!generating) normalizeGenerationOutcome(generationOutcome) else null,
+        )
+    }
+
+    // 节流采样模式（Wave 3 传入 lastTextProvider）：每 ~180ms 采样助手输出，避免按 token 重组 ClawdHost
+    LaunchedEffect(generating, lastTextProvider != null) {
+        val provider = latestTextProvider ?: return@LaunchedEffect
+        val initial = provider()
+        runtime.lastAssistantText = initial
+        if (!generating) {
+            runtime.setGeneration(
+                active = false,
+                hasText = initial.isNotBlank(),
+                outcome = normalizeGenerationOutcome(latestOutcome),
+            )
+            return@LaunchedEffect
+        }
+        runtime.setGeneration(active = true, hasText = initial.isNotBlank(), outcome = null)
+        while (true) {
+            delay(WRITE_RATE_SAMPLE_INTERVAL_MS)
+            val sampled = latestTextProvider?.invoke() ?: break
+            runtime.lastAssistantText = sampled
+            if (sampled.isNotBlank()) {
+                runtime.setGeneration(active = true, hasText = true, outcome = null)
+            }
+        }
     }
     LaunchedEffect(night) { runtime.night = night }
     // 聊天区滚动只驱动大爪扒边，小爪不响应（原版 __clawdScroll → clawdScrollTilt）
@@ -155,6 +219,7 @@ fun ClawdHost(
             ClawdPileOverlay(
                 pile = pile,
                 night = night,
+                motionEnabled = motionEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
             // 大爪：叠加在同画布，自身位置由 runtime.x/fy 驱动；默认钉在右侧内边
@@ -162,15 +227,23 @@ fun ClawdHost(
                 runtime = runtime,
                 rig = data.rig,
                 night = night,
+                motionEnabled = motionEnabled,
                 modifier = Modifier.fillMaxSize(),
             )
         }
     }
 }
 
-private data class ClawdBundle(val rig: RigData, val pile: PileData)
+private const val WRITE_RATE_SAMPLE_INTERVAL_MS = 180L
 
-private object ClawdBundleCache {
+internal fun normalizeGenerationOutcome(outcome: String): String = when (outcome) {
+    "done", "stopped", "error" -> outcome
+    else -> "done"
+}
+
+internal data class ClawdBundle(val rig: RigData, val pile: PileData)
+
+internal object ClawdBundleCache {
     @Volatile var cached: ClawdBundle? = null
         private set
     private val mutex = Mutex()

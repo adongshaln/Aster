@@ -1,0 +1,11 @@
+<resources>
+    <style name="Theme.Aster" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">serif</item>
+        <item name="android:windowBackground">#FDF8F2</item>
+        <item name="android:windowSplashScreenBackground">#FDF8F2</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:statusBarColor">#FDF8F2</item>
+        <item name="android:navigationBarColor">#FDF8F2</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

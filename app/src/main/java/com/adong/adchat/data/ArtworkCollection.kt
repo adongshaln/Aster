@@ -1,5 +1,8 @@
 package com.adong.adchat.data
 
+import androidx.compose.runtime.Immutable
+
+@Immutable
 data class ArtworkCollection(
     val key: String,
     val images: List<GeneratedImage>,

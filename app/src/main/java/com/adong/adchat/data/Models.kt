@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.Immutable
+import java.security.GeneralSecurityException
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -12,13 +14,17 @@ import javax.crypto.spec.GCMParameterSpec
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 private const val DEFAULT_SYSTEM_PROMPT = "你是 Aster 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
 private const val LEGACY_DEFAULT_SYSTEM_PROMPT = "你是 ADChat 中可靠、友好的 AI 助手。请使用清晰、自然的中文回答。"
 
+@Immutable
 data class ApiModel(val id: String, val ownedBy: String = "")
 
+@Immutable
 data class ApiProfile(
     val id: String = UUID.randomUUID().toString(),
     val name: String = "新 API",
@@ -95,6 +101,7 @@ const val BILLING_CURRENCY_USD = "USD"
 const val BILLING_CURRENCY_OFF = "OFF"
 const val CUSTOM_BILLING_ROWS_MAX = 24
 
+@Immutable
 data class AppConfig(
     val profiles: List<ApiProfile>,
     val activeChatProfileId: String,
@@ -115,7 +122,9 @@ data class AppConfig(
     /** 自定义计费表条目：`model|input|cacheRead|output`（每百万 token 单价）。 */
     val customBillingRows: List<String> = emptyList(),
     /** A separate route, initialized once from the drawing route for older installations. */
-    val activeChatIllustrationProfileId: String = activeImageProfileId
+    val activeChatIllustrationProfileId: String = activeImageProfileId,
+    /** 是否启用回车键直接发送消息；关闭时回车换行，点按发送按钮发送。 */
+    val enterToSend: Boolean = false
 ) {
     fun chatProfile(): ApiProfile = profiles.firstOrNull { it.id == activeChatProfileId } ?: profiles.first()
     fun imageProfile(): ApiProfile = profiles.firstOrNull { it.id == activeImageProfileId } ?: profiles.first()
@@ -129,25 +138,41 @@ class ConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("adchat_api_config", Context.MODE_PRIVATE)
 
     fun load(): AppConfig {
-        prefs.getString("appConfigV2", null)?.let { json ->
+        val json = prefs.getString("appConfigV2", null)
+        if (json != null) {
+            val cached = decodedCache
+            if (cached != null && cached.rawJson == json) {
+                recordUndecryptableKeys(cached.undecryptableIds)
+                return cached.config
+            }
             runCatching {
                 val root = JSONObject(json)
                 val config = decode(root)
                 val migrated = config.copy(systemPrompt = migrateSystemPrompt(config.systemPrompt))
-                recordUndecryptableKeys(root, migrated)
+                val undecryptable = undecryptableKeyProfileIds(root, migrated)
+                recordUndecryptableKeys(undecryptable)
                 if (migrated != config || !root.has("activeChatIllustrationProfileId") ||
                     (config.profiles.any { it.apiKey.isNotBlank() } && !json.contains("enc:v1:"))) {
                     save(migrated)
+                } else {
+                    decodedCache = DecodedConfigCache(json, migrated, undecryptable)
                 }
                 return migrated
             }
         }
+        decodedCache = null
         return migrateLegacy()
     }
 
     fun save(config: AppConfig) {
-        prefs.edit().putString("appConfigV2", encode(config).toString()).apply()
-        clearResolvedKeyReentries(config)
+        val rawJson = encode(config).toString()
+        prefs.edit().putString("appConfigV2", rawJson).apply()
+        val remainingUndecryptable = clearResolvedKeyReentries(config)
+        decodedCache = if (canCacheSavedConfig(config)) {
+            DecodedConfigCache(rawJson, config, remainingUndecryptable)
+        } else {
+            null
+        }
     }
 
     /**
@@ -156,21 +181,53 @@ class ConfigStore(context: Context) {
      * request fails authentication unless the user is told to fill it in again.
      */
     fun profilesWithUndecryptableKeys(): Set<String> =
-        prefs.getStringSet(KEY_REENTRY_IDS, emptySet()).orEmpty().toSet()
+        prefs.getStringSet(KEY_REENTRY_IDS, null).orEmpty().toSet()
 
-    private fun recordUndecryptableKeys(root: JSONObject, config: AppConfig) {
+    private fun recordUndecryptableKeys(nextIds: Set<String>) {
         runCatching {
-            prefs.edit().putStringSet(KEY_REENTRY_IDS, undecryptableKeyProfileIds(root, config)).apply()
+            val existing = prefs.getStringSet(KEY_REENTRY_IDS, null).orEmpty()
+            if (existing == nextIds) return
+            prefs.edit().putStringSet(KEY_REENTRY_IDS, nextIds.toSet()).apply()
         }
     }
 
-    private fun clearResolvedKeyReentries(config: AppConfig) {
-        runCatching {
-            val pending = profilesWithUndecryptableKeys()
-            val resolved = pending.filterNot { id ->
-                config.profiles.firstOrNull { it.id == id }?.apiKey?.isNotBlank() == true
-            }.toSet()
-            if (resolved != pending) prefs.edit().putStringSet(KEY_REENTRY_IDS, resolved).apply()
+    private fun clearResolvedKeyReentries(config: AppConfig): Set<String> = runCatching {
+        val pending = profilesWithUndecryptableKeys()
+        if (pending.isEmpty()) return emptySet()
+        val resolved = pending.filterNot { id ->
+            config.profiles.firstOrNull { it.id == id }?.apiKey?.isNotBlank() == true
+        }.toSet()
+        if (resolved != pending) prefs.edit().putStringSet(KEY_REENTRY_IDS, resolved).apply()
+        resolved
+    }.getOrDefault(emptySet())
+
+    private fun canCacheSavedConfig(config: AppConfig): Boolean {
+        if (config.profiles.isEmpty()) return false
+        if (config.systemPrompt.isBlank() || config.systemPrompt == LEGACY_DEFAULT_SYSTEM_PROMPT) return false
+        if (config.themeMode !in setOf(THEME_MODE_ASTER, THEME_MODE_DARK, THEME_MODE_SYSTEM)) return false
+        if (config.billingCurrency !in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)) return false
+        if (config.userName != config.userName.trim().take(24)) return false
+        if (config.customBillingRows.size > CUSTOM_BILLING_ROWS_MAX) return false
+        if (config.customBillingRows.any { it.isBlank() || it != it.trim() }) return false
+        val ids = config.profiles.mapTo(hashSetOf()) { it.id }
+        if (config.activeChatProfileId !in ids || config.activeImageProfileId !in ids) return false
+        if (config.activeChatIllustrationProfileId.isNotEmpty() && config.activeChatIllustrationProfileId !in ids) return false
+        if (config.activeMangaAnalysisProfileId !in ids || config.activeSearchProfileId !in ids || config.activeSuggestionProfileId !in ids) return false
+        return config.profiles.all { p ->
+            p.id.isNotBlank() &&
+                p.name.isNotBlank() &&
+                p.modelsPath.isNotBlank() &&
+                p.chatPath.isNotBlank() &&
+                p.responsesPath.isNotBlank() &&
+                p.reasoningEffort.isNotBlank() &&
+                p.promptCacheMode in setOf("adaptive", "compatibility") &&
+                p.imagePath.isNotBlank() &&
+                p.imageEditPath.isNotBlank() &&
+                p.imageApiMode.isNotBlank() &&
+                p.apiFormat.isNotBlank() &&
+                p.messagesPath.isNotBlank() &&
+                p.cachedModels.all { it.id.isNotBlank() } &&
+                p.modelContexts.keys.all { it.isNotBlank() }
         }
     }
 
@@ -219,6 +276,7 @@ class ConfigStore(context: Context) {
         .put("allowInsecureCertificates", config.allowInsecureCertificates)
         .put("userName", config.userName)
         .put("userNamePromptDone", config.userNamePromptDone)
+        .put("enterToSend", config.enterToSend)
         .put("billingCurrency", config.billingCurrency)
         .put("customBillingRows", JSONArray().apply { config.customBillingRows.take(CUSTOM_BILLING_ROWS_MAX).forEach(::put) })
         .put("profiles", JSONArray().apply {
@@ -323,6 +381,7 @@ class ConfigStore(context: Context) {
             allowInsecureCertificates = root.optBoolean("allowInsecureCertificates", false),
             userName = root.optString("userName").trim().take(24),
             userNamePromptDone = root.optBoolean("userNamePromptDone", false),
+            enterToSend = root.optBoolean("enterToSend", false),
             billingCurrency = root.optString("billingCurrency").takeIf {
                 it in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)
             } ?: BILLING_CURRENCY_CNY,
@@ -344,50 +403,109 @@ class ConfigStore(context: Context) {
 
     private fun encryptSecret(value: String): String {
         if (value.isBlank()) return ""
-        return runCatching {
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
-            val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
-            "enc:v1:${Base64.encodeToString(cipher.iv, Base64.NO_WRAP)}:${Base64.encodeToString(encrypted, Base64.NO_WRAP)}"
-        }.getOrElse { value }
+        encryptedSecretCache[value]?.let { return it }
+        return try {
+            encryptSecretOnce(value).also { encryptedSecretCache[value] = it }
+        } catch (_: GeneralSecurityException) {
+            invalidateSecretKeyCache()
+            runCatching { encryptSecretOnce(value).also { encryptedSecretCache[value] = it } }
+                .getOrElse { value }
+        } catch (_: Throwable) {
+            value
+        }
+    }
+
+    private fun encryptSecretOnce(value: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey())
+        val encrypted = cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        return "enc:v1:${Base64.encodeToString(cipher.iv, Base64.NO_WRAP)}:${Base64.encodeToString(encrypted, Base64.NO_WRAP)}"
     }
 
     private fun decryptSecret(value: String): String {
         if (!value.startsWith("enc:v1:")) return value
-        return runCatching {
-            val parts = value.split(':', limit = 4)
-            val iv = Base64.decode(parts[2], Base64.NO_WRAP)
-            val encrypted = Base64.decode(parts[3], Base64.NO_WRAP)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
-            cipher.doFinal(encrypted).toString(Charsets.UTF_8)
-        }.getOrDefault("")
-    }
-
-    private fun getOrCreateSecretKey(): SecretKey {
-        val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true)
-                .build())
-            generateKey()
+        val parts = value.split(':', limit = 4)
+        if (parts.size < 4) return ""
+        return try {
+            decryptSecretOnce(parts).also { plain ->
+                if (plain.isNotBlank()) encryptedSecretCache.putIfAbsent(plain, value)
+            }
+        } catch (_: GeneralSecurityException) {
+            invalidateSecretKeyCache()
+            runCatching {
+                decryptSecretOnce(parts).also { plain ->
+                    if (plain.isNotBlank()) encryptedSecretCache.putIfAbsent(plain, value)
+                }
+            }.getOrDefault("")
+        } catch (_: Throwable) {
+            ""
         }
     }
 
-    private companion object {
-        const val KEY_ALIAS = "adchat_api_config_key_v1"
-        const val KEY_REENTRY_IDS = "apiKeyReentryProfileIds"
-    }    private fun decodeModels(array: JSONArray?): List<ApiModel> = buildList {
+    private fun decryptSecretOnce(parts: List<String>): String {
+        val iv = Base64.decode(parts[2], Base64.NO_WRAP)
+        val encrypted = Base64.decode(parts[3], Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
+        return cipher.doFinal(encrypted).toString(Charsets.UTF_8)
+    }
+
+    private fun getOrCreateSecretKey(): SecretKey {
+        cachedSecretKey?.let { return it }
+        synchronized(secretKeyLock) {
+            cachedSecretKey?.let { return it }
+            val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+            val resolved = (keyStore.getKey(KEY_ALIAS, null) as? SecretKey)
+                ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+                    init(KeyGenParameterSpec.Builder(
+                        KEY_ALIAS,
+                        KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
+                    ).setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                        .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                        .setRandomizedEncryptionRequired(true)
+                        .build())
+                    generateKey()
+                }
+            cachedSecretKey = resolved
+            return resolved
+        }
+    }
+
+    private fun decodeModels(array: JSONArray?): List<ApiModel> = buildList {
         if (array == null) return@buildList
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
             item.optString("id").takeIf { it.isNotBlank() }?.let { add(ApiModel(it, item.optString("ownedBy"))) }
         }
+    }
+
+    private data class DecodedConfigCache(
+        val rawJson: String,
+        val config: AppConfig,
+        val undecryptableIds: Set<String>
+    )
+
+    internal companion object {
+        private const val KEY_ALIAS = "adchat_api_config_key_v1"
+        private const val KEY_REENTRY_IDS = "apiKeyReentryProfileIds"
+        private val secretKeyLock = Any()
+        @Volatile private var cachedSecretKey: SecretKey? = null
+        private val encryptedSecretCache = ConcurrentHashMap<String, String>()
+        @Volatile private var decodedCache: DecodedConfigCache? = null
+
+        private fun invalidateSecretKeyCache() {
+            synchronized(secretKeyLock) {
+                cachedSecretKey = null
+                encryptedSecretCache.clear()
+            }
+        }
+
+        internal fun clearCachesForTesting() {
+            invalidateSecretKeyCache()
+            decodedCache = null
+        }
+
+        internal fun hasCachedDecodedJson(rawJson: String): Boolean = decodedCache?.rawJson == rawJson
     }
 }
 
@@ -426,6 +544,7 @@ data class StreamRecoveryEvent(
     val reconnecting: Boolean
 )
 
+@Immutable
 data class TokenUsage(
     val inputTokens: Int = 0,
     val cachedTokens: Int = 0,
@@ -447,8 +566,24 @@ data class TokenUsage(
     val cacheEligible: Boolean get() = inputTokens >= 1024
 }
 
+/** Process-wide monotonic chat message ids so LazyColumn keys never collide across tight loops or restarts. */
+object ChatMessageIds {
+    private val last = AtomicLong(0L)
+
+    fun next(): Long {
+        val now = System.currentTimeMillis() * 1000L
+        return last.updateAndGet { previous -> if (now > previous) now else previous + 1L }
+    }
+
+    /** Advances the high-water mark so newly generated ids always exceed ids loaded from disk. */
+    fun observe(id: Long) {
+        last.updateAndGet { previous -> maxOf(previous, id) }
+    }
+}
+
+@Immutable
 data class ChatMessage(
-    val id: Long = System.nanoTime(),
+    val id: Long = ChatMessageIds.next(),
     val role: String,
     val content: String,
     val attachments: List<ChatImageAttachment> = emptyList(),
@@ -477,9 +612,11 @@ data class ChatMessage(
     /** 「继续生成」这类由应用代发的指令：会进上下文，但不该显示成用户打过的话。 */
     val isContinuation: Boolean = false,
     /** Display-only output: never serialized into the model's conversation history. */
-    val illustration: ChatIllustration? = null
+    val illustration: ChatIllustration? = null,
+    val failedBeforeDispatch: Boolean = false
 )
 
+@Immutable
 data class GeneratedFileDraft(
     val name: String,
     val mimeType: String,
@@ -487,6 +624,7 @@ data class GeneratedFileDraft(
     val encoding: String = "utf-8"
 )
 
+@Immutable
 data class ChatFileAttachment(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -503,6 +641,7 @@ data class ChatFileAttachment(
     }
 }
 
+@Immutable
 data class ChatCitation(
     val title: String,
     val url: String,
@@ -510,6 +649,7 @@ data class ChatCitation(
     val endIndex: Int? = null
 )
 
+@Immutable
 data class ChatToolActivity(
     val id: String,
     val name: String,
@@ -526,6 +666,7 @@ const val TOOL_STATUS_FAILED = "failed"
  * it is used to build the current API request, while the URI and metadata are
  * persisted so that a restored conversation can reload the image when needed.
  */
+@Immutable
 data class ChatImageAttachment(
     val id: String = UUID.randomUUID().toString(),
     val uri: String,
@@ -537,6 +678,7 @@ data class ChatImageAttachment(
     val bytes: ByteArray? = null
 )
 
+@Immutable
 data class GeneratedImage(
     val id: Long = System.nanoTime(),
     val prompt: String,
@@ -553,6 +695,7 @@ data class GeneratedImage(
 
 
 
+@Immutable
 data class Conversation(
     val id: String = UUID.randomUUID().toString(),
     val title: String,
@@ -575,6 +718,7 @@ data class ReferenceImageInput(
     val fileName: String
 )
 
+@Immutable
 data class ReferenceImageAttachment(
     val id: String = UUID.randomUUID().toString(),
     val uri: String,

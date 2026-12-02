@@ -159,4 +159,93 @@ class ChatRequestLimitsAndCompletionTest {
             assertEquals(1, server.requestCount)
         } finally { server.shutdown() }
     }
+
+    @Test fun emptyFinishReasonChunksDoNotMaskMidStreamDrop() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val truncatedBody = buildString {
+                val c1 = JSONObject().put("delta", JSONObject().put("content", "Hello ")).put("finish_reason", "")
+                val c2 = JSONObject().put("delta", JSONObject().put("content", "wor")).put("finish_reason", "null")
+                append("data: ${JSONObject().put("choices", JSONArray().put(c1))}\n\n")
+                append("data: ${JSONObject().put("choices", JSONArray().put(c2))}\n\n")
+            }
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(truncatedBody))
+            val error = runCatching {
+                ApiRepository().streamChat(
+                    profile = profile(server),
+                    model = "test-model",
+                    systemPrompt = "",
+                    history = listOf(ChatMessage(role = "user", content = "Hi")),
+                    cacheKey = "empty-finish-drop",
+                    skillsAllowed = false,
+                    onDelta = {}
+                )
+            }.exceptionOrNull()
+
+            assertTrue("Expected IOException on dropped stream, got $error", error is java.io.IOException)
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun emptyFinishReasonChunksFollowedByStopCompleteNormally() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val body = buildString {
+                val c1 = JSONObject().put("delta", JSONObject().put("content", "Hello ")).put("finish_reason", "")
+                val c2 = JSONObject().put("delta", JSONObject().put("content", "world.")).put("finish_reason", "stop")
+                append("data: ${JSONObject().put("choices", JSONArray().put(c1))}\n\n")
+                append("data: ${JSONObject().put("choices", JSONArray().put(c2))}\n\n")
+                append("data: [DONE]\n\n")
+            }
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(body))
+            val result = ApiRepository().streamChat(
+                profile = profile(server),
+                model = "test-model",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "Hi")),
+                cacheKey = "empty-finish-stop",
+                skillsAllowed = false,
+                onDelta = {}
+            )
+
+            assertEquals("Hello world.", result.text)
+            assertTrue(result.outputComplete)
+            assertEquals(1, server.requestCount)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun emptyFinishReasonDropTriggersAutoRecoveryWhenEnabled() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            val dropped = "data: ${JSONObject().put("choices", JSONArray().put(
+                JSONObject().put("delta", JSONObject().put("content", "Hello ")).put("finish_reason", "")
+            ))}\n\n"
+            val resumed = buildString {
+                val c1 = JSONObject().put("delta", JSONObject().put("content", "world.")).put("finish_reason", "stop")
+                append("data: ${JSONObject().put("choices", JSONArray().put(c1))}\n\n")
+                append("data: [DONE]\n\n")
+            }
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(dropped))
+            server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody(resumed))
+            val profile = ApiProfile(
+                baseUrl = server.url("/").toString(),
+                apiKey = "test",
+                autoResumeStream = true
+            )
+            val result = ApiRepository().streamChat(
+                profile = profile,
+                model = "test-model",
+                systemPrompt = "",
+                history = listOf(ChatMessage(role = "user", content = "Hi")),
+                cacheKey = "empty-finish-recovery",
+                skillsAllowed = false,
+                onDelta = {}
+            )
+
+            assertEquals("Hello world.", result.text)
+            assertTrue(result.outputComplete)
+            assertEquals(1, result.usage.streamRecoveryCount)
+            assertEquals(2, server.requestCount)
+        } finally { server.shutdown() }
+    }
 }

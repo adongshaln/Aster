@@ -8,7 +8,6 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -46,8 +45,7 @@ internal object FastWebSearchClient {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val httpClient: OkHttpClient by lazy {
-        defaultApiClient().newBuilder()
-            .connectionPool(ConnectionPool(12, 2, TimeUnit.MINUTES))
+        SharedHttp.baseClient.newBuilder()
             .connectTimeout(3500, TimeUnit.MILLISECONDS)
             .readTimeout(4500, TimeUnit.MILLISECONDS)
             .writeTimeout(3500, TimeUnit.MILLISECONDS)

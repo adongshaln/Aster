@@ -378,13 +378,14 @@ internal object GitHubSkillRuntime : SkillLoader {
     private const val MAX_REMOTE_SKILL_FILE_BYTES = 5 * 1024 * 1024
     private const val MAX_GITHUB_TREE_FILES = 20_000
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .applyNetworkTrust()
-        .build()
+    private val client: OkHttpClient by lazy {
+        SharedHttp.baseClient.newBuilder()
+            .connectTimeout(20, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+    }
 
     private data class ManifestResolution(
         val target: GitHubSkillTarget,

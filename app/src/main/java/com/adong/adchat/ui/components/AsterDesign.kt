@@ -7,6 +7,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
 import androidx.compose.foundation.BorderStroke
@@ -47,6 +48,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
@@ -198,14 +200,15 @@ fun AsterPrimaryButton(
     icon: ImageVector? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val motionEnabled = LocalAsterMotionEnabled.current
     val containerColor by animateColorAsState(
         targetValue = if (enabled) Ink else SurfaceInset,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "PrimaryBtnColor"
     )
     val elevation by animateDpAsState(
         targetValue = if (enabled) 1.dp else 0.dp,
-        animationSpec = AsterSpring.snappy(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.snappy() },
         label = "PrimaryBtnElevation"
     )
 
@@ -225,7 +228,7 @@ fun AsterPrimaryButton(
         Surface(
             color = containerColor,
             contentColor = if (enabled) OnInk else MutedInk,
-            shape = RoundedCornerShape(20.dp),
+            shape = AsterShape.card,
             border = null,
             shadowElevation = elevation.coerceAtLeast(0.dp),
             modifier = Modifier.appleSpringPressable(
@@ -318,21 +321,21 @@ fun AsterSegmentedControl(
                     targetValue = (if (selected) Ink else MutedInk).let {
                         if (enabled) it else it.copy(alpha = 0.45f)
                     },
-                    animationSpec = AsterSpring.editorial(),
+                    animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
                     label = "segment-text"
                 )
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
-                        .clip(RoundedCornerShape(16.dp))
+                        .clip(AsterShape.content)
                         .selectable(
                             selected = selected,
                             enabled = enabled,
                             role = Role.Tab,
                             interactionSource = interactionSource,
                             indication = ripple(),
-                            onClick = { if (!selected) onSelect(index) }
+                            onClick = rememberAsterClick({ onSelect(index) }, enabled && !selected)
                         )
                         .padding(horizontal = 8.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
@@ -340,7 +343,7 @@ fun AsterSegmentedControl(
                     Text(
                         text = label,
                         modifier = Modifier.appleSpringPressable(
-                            pressedScale = 0.95f, enabled = enabled, interactionSource = interactionSource
+                            pressedScale = 0.95f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource
                         ),
                         color = textColor,
                         style = MaterialTheme.typography.labelLarge,
@@ -367,16 +370,16 @@ fun AsterModelRow(
     val description = remember(model) { ModelCatalogCopy.descriptionFor(model) }
     val peakRate = remember(model) { ModelCatalogCopy.peakRateBadgeFor(model) }
     Surface(
-        onClick = onClick,
+        onClick = rememberAsterClick(onClick),
         interactionSource = interactionSource,
         color = Surface,
-        shape = RoundedCornerShape(20.dp),
+        shape = AsterShape.card,
         border = BorderStroke(1.dp, Hairline.copy(alpha = 0.9f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier.heightIn(min = 48.dp)
-                .appleSpringPressable(pressedScale = 0.975f, interactionSource = interactionSource)
+                .appleSpringPressable(pressedScale = 0.975f, enableHaptics = false, interactionSource = interactionSource)
                 .padding(horizontal = 14.dp, vertical = 13.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -517,6 +520,7 @@ fun AsterModelCombineLabel(
         Text(
             text = displayText.ifBlank { modelId },
             color = textColor,
+            style = MaterialTheme.typography.bodyMedium,
             fontWeight = fontWeight,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -570,7 +574,7 @@ fun AsterPeakRateBadge(
     modifier: Modifier = Modifier,
     showCountdown: Boolean = true
 ) {
-    val fg = if (state.isPeak) Accent else Sage
+    val fg = if (state.isPeak) AccentInk else Sage
     val bg = if (state.isPeak) AccentSoft.copy(alpha = 0.78f) else SageSoft.copy(alpha = 0.78f)
     Surface(
         color = bg,
@@ -646,7 +650,7 @@ fun AsterEmptyState(
             modifier = Modifier
                 .size(64.dp)
                 .claudeBreathingFloat(amplitudeDp = 3.5.dp, durationMillis = 2800)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(AsterShape.card)
                 .background(AccentSoft.copy(alpha = 0.65f)),
             contentAlignment = Alignment.Center
         ) {
@@ -682,27 +686,32 @@ fun AsterSwitch(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val motionEnabled = LocalAsterMotionEnabled.current
+    val dark = LocalThemeDark.current
+    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val transition = updateTransition(checked, label = "aster-switch")
     val leading by transition.animateFloat(
         transitionSpec = {
-            if (targetState) AsterSpring.snappy() else AsterSpring.releaseHorizontal()
+            if (!motionEnabled) snap()
+            else if (targetState) AsterSpring.snappy() else AsterSpring.releaseHorizontal()
         },
         label = "aster-switch-leading"
     ) { if (it) 1f else 0f }
     val trailing by transition.animateFloat(
         transitionSpec = {
-            if (targetState) AsterSpring.releaseHorizontal() else AsterSpring.snappy()
+            if (!motionEnabled) snap()
+            else if (targetState) AsterSpring.releaseHorizontal() else AsterSpring.snappy()
         },
         label = "aster-switch-trailing"
     ) { if (it) 1f else 0f }
 
+    val colorSpec = AsterSpring.motion<Color>(motionEnabled) { AsterSpring.editorial() }
     val trackColor by animateColorAsState(
         targetValue = when {
             !enabled -> SurfaceInset.copy(alpha = 0.55f)
             checked -> Accent
             else -> SurfaceInset
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "aster-switch-track"
     )
     val borderColor by animateColorAsState(
@@ -711,16 +720,18 @@ fun AsterSwitch(
             checked -> Accent
             else -> Hairline
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "aster-switch-border"
     )
+    // Option 1B: warm terracotta track paired with a crisp warm-ivory knob in both light and dark modes.
     val thumbColor by animateColorAsState(
         targetValue = when {
             !enabled -> MutedInk.copy(alpha = 0.42f)
-            checked -> OnAccent
+            checked -> AsterIvoryThumb
+            dark -> AsterDarkIdleThumb
             else -> Surface
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "aster-switch-thumb"
     )
     val minOffsetPx = with(LocalDensity.current) { 3.dp.toPx() }
@@ -750,7 +761,8 @@ fun AsterSwitch(
                         val r = if (motionEnabled) trailing else if (checked) 1f else 0f
                         val centerProgress = ((l + r) * 0.5f).coerceIn(-0.08f, 1.08f)
                         val stretch = (1f + kotlin.math.abs(l - r) * 0.34f).coerceIn(1f, 1.24f)
-                        translationX = minOffsetPx + centerProgress * travelPx
+                        val dir = if (rtl) -1f else 1f
+                        translationX = (minOffsetPx + centerProgress * travelPx) * dir
                         scaleX = stretch
                         scaleY = 1f - (stretch - 1f) * 0.28f
                     }
@@ -778,6 +790,8 @@ fun AsterPillButton(
     icon: ImageVector? = null
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val colorSpec = AsterSpring.motion<Color>(motionEnabled) { AsterSpring.editorial() }
     val fill by animateColorAsState(
         targetValue = when {
             primary -> if (enabled) Ink else SurfaceInset
@@ -785,7 +799,7 @@ fun AsterPillButton(
             selected -> AccentSoft
             else -> Surface
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "pill-btn-fill"
     )
     val stroke by animateColorAsState(
@@ -795,33 +809,34 @@ fun AsterPillButton(
             selected -> Accent.copy(alpha = 0.48f)
             else -> Hairline
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "pill-btn-stroke"
     )
     val content by animateColorAsState(
         targetValue = when {
             !enabled -> MutedInk.copy(alpha = 0.45f)
             primary -> OnInk
-            destructive -> Danger
+            destructive -> OnDangerSoft
             selected -> OnAccentSoft
             else -> Ink
         },
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = colorSpec,
         label = "pill-btn-content"
     )
     val minHeight = 48.dp
     val horizontalPadding = if (compact) 13.dp else 16.dp
-    val cornerRadius = if (compact) 17.dp else 21.dp
+    val buttonShape = if (compact) AsterShape.content else AsterShape.card
     Surface(
         onClick = rememberAsterClick(onClick, enabled),
         enabled = enabled,
         interactionSource = interactionSource,
         color = fill,
         contentColor = content,
-        shape = RoundedCornerShape(cornerRadius),
+        shape = buttonShape,
         border = if (primary) null else BorderStroke(1.dp, stroke),
         modifier = modifier
             .heightIn(min = minHeight)
+            .semantics { if (selected) this.selected = true }
             .appleSpringPressable(pressedScale = 0.96f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource)
     ) {
         Row(
@@ -859,16 +874,16 @@ fun AsterPaperSnackbar(
 ) {
     val dismissInteraction = remember { MutableInteractionSource() }
     Surface(
-        onClick = onDismiss,
+        onClick = rememberAsterClick(onDismiss),
         interactionSource = dismissInteraction,
         color = Surface,
         contentColor = Ink,
-        shape = RoundedCornerShape(20.dp),
+        shape = AsterShape.card,
         border = BorderStroke(1.dp, Hairline),
         shadowElevation = 6.dp,
         modifier = modifier
             .fillMaxWidth()
-            .appleSpringPressable(pressedScale = 0.98f, interactionSource = dismissInteraction)
+            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = dismissInteraction)
     ) {
         Row(
             modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),

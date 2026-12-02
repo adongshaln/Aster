@@ -3,6 +3,7 @@ package com.adong.adchat.ui.clawd
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import androidx.compose.runtime.getValue
@@ -31,6 +32,7 @@ class ClawdBigRuntime(
     private val scope: CoroutineScope,
     private val random: Random = Random.Default,
     private val isReducedMotion: () -> Boolean = { false },
+    private val clock: () -> Long = { SystemClock.elapsedRealtime() },
 ) {
     // ── 外部输入（Compose 侧写，runtime 读）──
     var inputText by androidx.compose.runtime.mutableStateOf("")
@@ -189,15 +191,39 @@ class ClawdBigRuntime(
     private var started = false
     private var runtimeJob: Job? = null
     private var physicsJob: Job? = null
+    private var dragVariantJob: Job? = null
+    private var landReactionJob: Job? = null
+    private var seqJob: Job? = null
+    private val physicsWake = Channel<Unit>(Channel.CONFLATED)
     private val activityGate = ClawdActivityGate()
+
+    /** 动态拖动手势阈值（dp）；由渲染层注入系统 touchSlop。 */
+    var dragThresholdDp: Double = A2_DRAG_THRESHOLD.toDouble()
 
     fun setForeground(active: Boolean) = activityGate.setActive(active)
 
-    private fun now() = SystemClock.elapsedRealtime()
+    internal val isHeld: Boolean get() = held
+    internal val currentWriteRate: Double get() = writeRate
+
+    private fun now() = clock()
+
+    private fun wakePhysics() {
+        physicsWake.trySend(Unit)
+    }
+
+    private fun needsPhysicsLoop(): Boolean =
+        dragging || held || ballisticSteps != null || walkActive ||
+            (!isReducedMotion() && (clipId == "compose" || clipId == "write" ||
+                clipId == "sitWrite" || clipId == "writeHeld" || rhythmDy != 0.0 || rhythmDx != 0.0 || writeRate != 1.0))
+
+    private fun syncPileBigState() {
+        pile.setBigGrounded(isBigGrounded(), bigLeftInBand(), walking = isWalking())
+    }
 
     fun start() {
         if (started) return
         started = true
+        syncPileBigState()
         runtimeJob = scope.launch { runtimeLoop() }
         physicsJob = scope.launch { physicsLoop() }
     }
@@ -208,6 +234,9 @@ class ClawdBigRuntime(
         petTimer?.cancel(); dozeTimer?.cancel()
         scrollRestTimer?.cancel()
         squashTimer?.cancel(); bndRaf?.cancel()
+        dragVariantJob?.cancel(); dragVariantJob = null
+        landReactionJob?.cancel(); landReactionJob = null
+        seqJob?.cancel(); seqJob = null
         started = false
     }
     private suspend fun runtimeLoop() {
@@ -222,10 +251,16 @@ class ClawdBigRuntime(
         var last = now()
         while (scope.isActive) {
             activityGate.awaitActive()
+            if (!needsPhysicsLoop()) {
+                physicsWake.receive()
+                last = now()
+                continue
+            }
             val t = now()
             val dt = ((t - last) / 16.6667f).coerceIn(0.5f, 3f)
             last = t
             if (dragging || held || ballisticSteps != null) stepPhysics(dt)
+            if (walkActive) stepWalk(t)
             // 打字节奏 / 生成倍速逐帧推进（原版 rhythm 的 rAF）
             stepRhythm(t)
             stepWriteRate(t)
@@ -238,6 +273,8 @@ class ClawdBigRuntime(
     /** 原版 renderClawdTracks：状态变了才重同步剪辑（ poke/drag 连续调用不重置播放）。 */
     private fun renderTracks() {
         syncClip()
+        syncPileBigState()
+        if (needsPhysicsLoop()) wakePhysics()
         onChanged?.invoke()
     }
 
@@ -399,6 +436,7 @@ class ClawdBigRuntime(
     private fun a2Locked() = lockUntil > now()
 
     private fun a2CancelSeq() {
+        seqJob?.cancel(); seqJob = null
         if (lockUntil == 0L) { seqRun += 1; return }
         seqRun += 1; lockUntil = 0; lockName = ""
         seqOwned = true; setClawdC(null); seqOwned = false
@@ -488,6 +526,7 @@ class ClawdBigRuntime(
         dipDur = if (burst) RHYTHM_BURST_DIP.toDouble()
         else maxOf(RHYTHM_DIP_MIN.toDouble(), minOf(RHYTHM_DIP_MS.toDouble(), interval * .6))
         dipGap = if (burst) RHYTHM_BURST_GAP.toDouble() else minOf(RHYTHM_GAP_MS.toDouble(), interval * .3)
+        wakePhysics()
     }
 
     /** 每帧推进打字节奏（原版 rhythm frame()）：dip 队列 + 停手扫视。 */
@@ -526,7 +565,7 @@ class ClawdBigRuntime(
     }
 
     /** 每帧推进生成倍速（原版 rhythm 的 write 档位）：按最后一条 assistant 文本的出字速度。 */
-    private fun stepWriteRate(nowMs: Long) {
+    internal fun stepWriteRate(nowMs: Long) {
         val writing = clipId == "write" || clipId == "sitWrite" || clipId == "writeHeld"
         if (!writing) {
             rateTier = 0
@@ -538,9 +577,13 @@ class ClawdBigRuntime(
             lastTextLen = -1
             return
         }
-        val len = lastAssistantText.replace(Regex("\\s+"), "").length
         if (nowMs - rateSampleAt >= 100) {
             rateSampleAt = nowMs
+            val text = lastAssistantText
+            var len = 0
+            for (i in 0 until text.length) {
+                if (!text[i].isWhitespace()) len++
+            }
             if (lastTextLen < 0 || len < lastTextLen) lastTextLen = len
             else if (len > lastTextLen) {
                 repeat(minOf(200, len - lastTextLen)) { charTimes.addLast(nowMs) }
@@ -591,9 +634,9 @@ class ClawdBigRuntime(
 
     private fun commitComposer(addition: String, expected: String?) {
         if (expected != null && addition != expected) return
-        val mark = Regex("[?？!！](?=[^?？!！]*$)").find(addition)?.value
+        val mark = COMPOSER_MARK_REGEX.find(addition)?.value
         if (mark != null && !composerBlocked()) {
-            val state = if (mark.contains(Regex("[!！]"))) "wow" else "tilt"
+            val state = if (mark.any { it == '!' || it == '！' }) "wow" else "tilt"
             composerReaction = Reaction(state, now() + (rig.clips[state]?.dur ?: 1500).toLong(), ++composerReactionSerial)
         }
     }
@@ -871,10 +914,11 @@ class ClawdBigRuntime(
         walkActive = true
         val state = if (dir > 0) "rig:walkLoop-m" else "rig:walkLoop"
         setClawdB(state, (intro + totalMs + 50).toLong())
+        wakePhysics()
         return (intro + totalMs + 50).toLong()
     }
 
-    /** runtimeTick 里推进走路位移（原版在 requestClawdFrame 里） */
+    /** physicsLoop 60fps 推进走路位移（原版在 requestClawdFrame 里） */
     private fun stepWalk(nowMs: Long) {
         if (!walkActive) return
         if (trackB != "rig:walkLoop" && trackB != "rig:walkLoop-m") {
@@ -885,9 +929,10 @@ class ClawdBigRuntime(
             endWalk()
             return
         }
-        pile.follow(x - walkFrom)
         val k = ((nowMs - walkT0).toDouble() / walkMs).coerceIn(0.0, 1.0)
         x = walkFrom + (walkTo - walkFrom) * k
+        pile.follow(x - walkFrom)
+        syncPileBigState()
         onChanged?.invoke()
         if (k >= 1) endWalk()
     }
@@ -896,6 +941,7 @@ class ClawdBigRuntime(
         walkActive = false
         walkNudge = null
         homeX = x
+        syncPileBigState()
         pile.followEnd()
         scheduleBoundsWarm()
     }
@@ -949,7 +995,7 @@ class ClawdBigRuntime(
         if (!held || id != pointerId) return
         val dx = cx.toDouble() - sx0
         val dy = cy.toDouble() - sy0
-        if (!moved && abs(dx) + abs(dy) > A2_DRAG_THRESHOLD) {
+        if (!moved && abs(dx) + abs(dy) > dragThresholdDp) {
             moved = true; dragging = true
             petTimer?.cancel(); petting = false
             pile.unloadBig("lower")
@@ -958,7 +1004,8 @@ class ClawdBigRuntime(
                 pile.bigSat(null)
             }
             setClawdC("grab", 0)
-            scope.launch {
+            dragVariantJob?.cancel()
+            dragVariantJob = scope.launch {
                 activityGate.delayWhileActive(350)
                 if (dragging) {
                     pickVariant("drag")
@@ -977,6 +1024,7 @@ class ClawdBigRuntime(
         vy0 = vy0 * .45 + ((cy.toDouble() - ly) / dt * 16 * .55)
         lx = cx.toDouble(); ly = cy.toDouble(); lt = t
         rot0 = (0.7 * -vx0 / feel).coerceIn(-14.0, 14.0)
+        syncPileBigState()
         onChanged?.invoke()
     }
 
@@ -985,8 +1033,9 @@ class ClawdBigRuntime(
         held = false
         tookPointer = true
         petTimer?.cancel()
+        dragVariantJob?.cancel(); dragVariantJob = null
         if (petting && !moved) {
-            petting = false; rot0 = 0.0; onChanged?.invoke()
+            petting = false; rot0 = 0.0; syncPileBigState(); onChanged?.invoke()
             return
         }
         petting = false
@@ -997,6 +1046,7 @@ class ClawdBigRuntime(
             ballistic(drop = true)
         } else {
             rot0 = 0.0
+            syncPileBigState()
             onChanged?.invoke()
             a2Poke()
         }
@@ -1005,8 +1055,15 @@ class ClawdBigRuntime(
     fun a2Cancel(id: Long = 0) {
         if (!held || id != pointerId) return
         petTimer?.cancel(); petting = false; held = false; tookPointer = true
+        dragVariantJob?.cancel(); dragVariantJob = null
         dragging = false; rot0 = 0.0
-        if (moved || fy < floor - .5) ballistic(drop = true) else setClawdC(null)
+        if (moved || fy < floor - .5) {
+            ballistic(drop = true)
+        } else {
+            setClawdC(null)
+            syncPileBigState()
+            onChanged?.invoke()
+        }
     }
 
     private fun a2Phys(): Phys {
@@ -1051,17 +1108,17 @@ class ClawdBigRuntime(
         fun centerAt(xv: Double) = xv + bandLeftOffset + 20.0
         ballisticSteps = Ballistic(
             my = my, P = P, bx = bx, by = by, bounces = bounces, drop = drop,
-            centerAt = ::centerAt,
+            centerAt = ::centerAt, last = now(),
         )
         flyingActive = true
+        syncPileBigState()
+        wakePhysics()
     }
 
     private class Ballistic(
         val my: Int, val P: Phys, var bx: Double, var by: Double, var bounces: Int,
-        val drop: Boolean, val centerAt: (Double) -> Double,
-    ) {
-        var last = SystemClock.elapsedRealtime()
-    }
+        val drop: Boolean, val centerAt: (Double) -> Double, var last: Long,
+    )
 
     private var ballisticSteps: Ballistic? = null
 
@@ -1174,7 +1231,8 @@ class ClawdBigRuntime(
                 }
                 scheduleBoundsWarm()
                 if (!bal.drop) {
-                    scope.launch {
+                    landReactionJob?.cancel()
+                    landReactionJob = scope.launch {
                         activityGate.delayWhileActive(840)
                         if (flying != bal.my) return@launch
                         when {
@@ -1186,6 +1244,7 @@ class ClawdBigRuntime(
                 }
                 ballisticSteps = null
                 flyingActive = false
+                syncPileBigState()
                 onChanged?.invoke()
                 return
             }
@@ -1383,7 +1442,8 @@ class ClawdBigRuntime(
                 return
             }
             seqOwned = true; setClawdC(steps[index].first, 0); seqOwned = false
-            scope.launch { activityGate.delayWhileActive(steps[index].second); run(index + 1) }
+            seqJob?.cancel()
+            seqJob = scope.launch { activityGate.delayWhileActive(steps[index].second); run(index + 1) }
         }
         run(0)
     }
@@ -1430,7 +1490,6 @@ class ClawdBigRuntime(
             lastIdleTickAt = t
             refreshIdleSleep()
         }
-        stepWalk(t)
         // 大爪的座位被抽走（小爪被拎起）：平滑降下（原版 lowerBig）
         if (pile.consumeBigSeatDirty() && !held && ballisticSteps == null) {
             lowerBig()
@@ -1460,6 +1519,7 @@ class ClawdBigRuntime(
         }
         pile.bigSat(seat?.name)
         fy = floor
+        syncPileBigState()
         if (trackA != null) renderTracks()
         onChanged?.invoke()
         scheduleBoundsWarm()
@@ -1484,6 +1544,19 @@ class ClawdBigRuntime(
     // ── 视口尺寸（host 设置；最后防线用，不依赖任何布局计算）──
     var viewportW: Double = 0.0
     var viewportH: Double = 0.0
+
+    /** 旋转/分屏/折叠屏尺寸变更后，立即重算边界并把大 Clawd 拉回新视口内。 */
+    fun onViewportChanged() {
+        invalidateBounds()
+        val prevX = x
+        val prevFy = fy
+        clampToViewport()
+        if (x != prevX || fy != prevFy) {
+            homeX = x
+            syncPileBigState()
+            onChanged?.invoke()
+        }
+    }
 
     // ── 边界矩形（调用方填，单位 dp）──
     var formRect: RectF? = null
@@ -1511,6 +1584,7 @@ class ClawdBigRuntime(
     }
 
     companion object {
+        private val COMPOSER_MARK_REGEX = Regex("[?？!！](?=[^?？!！]*$)")
         private const val RIG_W = 42.0      // 大爪本体 42dp（原版按钮 42x34；rig 溢出画到 48x42）
         private const val RIG_H = 34.0      // 大爪本体 34dp
         private const val A2_DRAG_THRESHOLD = 5f

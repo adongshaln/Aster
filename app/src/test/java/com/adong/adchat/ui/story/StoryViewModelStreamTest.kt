@@ -55,6 +55,7 @@ class StoryViewModelStreamTest {
         ConfigStore(application).save(AppConfig(profiles = listOf(profile), activeChatProfileId = "test", activeImageProfileId = "test"))
         vm = StoryViewModel(application)
         viewModels.put("story", vm)
+        vm.ensureLoaded()
         await { vm.activeStoryId == story.id && vm.workspaceState().timelineId == story.currentTimelineId }
     }
 
@@ -123,6 +124,33 @@ class StoryViewModelStreamTest {
         assertEquals(2, vm.messages().size)
         assertEquals(2, repository.listRevisions(original.message.id).size)
         assertEquals(StoryRevisionState.Stopped, repository.listRevisions(original.message.id).last().state)
+    }
+
+    @Test fun coldConstructionIsLazyUntilEnsureLoadedAndIsIdempotent() {
+        val lazyVm = StoryViewModel(application)
+        viewModels.put("story-lazy", lazyVm)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(50))
+
+        assertFalse(lazyVm.isStoreInitialized)
+        assertFalse(lazyVm.isArchiveStoreInitialized)
+        assertFalse(lazyVm.isUsageStoreInitialized)
+        assertFalse(lazyVm.isMemoryStoreInitialized)
+        assertFalse(lazyVm.isApiInitialized)
+        assertFalse(lazyVm.isTavernPresetStoreInitialized)
+        assertNull(lazyVm.activeStoryId)
+        assertTrue(lazyVm.stories.isEmpty())
+
+        lazyVm.ensureLoaded()
+        lazyVm.ensureLoaded()
+        await {
+            lazyVm.activeStoryId == story.id &&
+                lazyVm.isStoreInitialized &&
+                lazyVm.isTavernPresetStoreInitialized
+        }
+
+        assertEquals(1, lazyVm.stories.size)
+        assertEquals(story.id, lazyVm.activeStoryId)
+        assertFalse("API client stays uninitialized until a network call is actually made", lazyVm.isApiInitialized)
     }
 
     private fun startSlowStream() {

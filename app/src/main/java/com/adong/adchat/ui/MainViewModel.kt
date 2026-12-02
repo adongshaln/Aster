@@ -17,6 +17,7 @@ import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.*
 import com.adong.adchat.ui.markdown.COVER_IMAGE_INSTRUCTION
 import com.adong.adchat.ui.markdown.NARRATIVE_NAME_MARK_INSTRUCTION
+import com.adong.adchat.ui.markdown.stripNameMarks
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,16 +29,18 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import kotlin.coroutines.cancellation.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
@@ -46,6 +49,7 @@ enum class ConnectionPhase { Idle, Testing, Success, Error }
 enum class ImageGenerationPhase { Idle, AnalyzingManga, UploadingReference, Rendering, Saving }
 enum class ImageWorkflow { Standard, MangaTranslation }
 
+@Immutable
 data class ImageTaskUiState(
     val id: String,
     val startedAt: Long,
@@ -57,6 +61,7 @@ data class ImageTaskUiState(
     val total: Int = 0
 )
 
+@Immutable
 data class ConnectionUiState(
     val phase: ConnectionPhase = ConnectionPhase.Idle,
     val title: String = "尚未验证",
@@ -73,14 +78,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val artworkStore = ArtworkStore(application)
     private val chatIllustrationStore = ArtworkStore(application, "chat-illustrations")
     private val promptInjectionStore = PromptInjectionStore(application)
-    var promptInjectionEnabled by mutableStateOf(promptInjectionStore.isEnabled())
+    var promptInjectionEnabled by mutableStateOf(false)
         private set
-    var promptInjectionPreset by mutableStateOf(promptInjectionStore.loadPreset())
+    var promptInjectionPreset by mutableStateOf(PromptInjectionDefaults.builtInNyGeminiPreset)
         private set
-    private val conversationSaveMutex = Mutex()
-    private val artworkSaveMutex = Mutex()
-    private var conversationSaveRevision = 0L
-    private var artworkSaveRevision = 0L
+    private var promptInjectionEnabledMutated = false
+    private var promptInjectionPresetMutationVersion = 0L
+    private var promptInjectionLoaded = false
+    private var promptInjectionLoadJob: Job? = null
+    private var artworksLoaded = false
+    private var artworksMutatedBeforeLoad = false
+    private val deletedArtworkIdsBeforeLoad = hashSetOf<Long>()
+    private var artworksLoadJob: Job? = null
+    private val chatImageCacheDir by lazy { File(getApplication<Application>().cacheDir, CHAT_IMAGE_CACHE_DIR) }
+    private val chatImageCacheLock = Any()
+    private val sessionSaveLock = Any()
+    private val conversationSaveLock = Any()
+    private val artworkSaveLock = Any()
+    private val conversationSaveRevision = AtomicLong(0L)
+    private val persistedConversationRevision = AtomicLong(0L)
+    private val artworkSaveRevision = AtomicLong(0L)
+    private val persistedArtworkRevision = AtomicLong(0L)
+    @Volatile private var latestConversationSnapshot: List<Conversation>? = null
+    @Volatile private var latestArtworkSnapshot: List<GeneratedImage>? = null
     /** One-shot warning for API keys that could not be decrypted and must be filled in again. */
     var keyReentryWarning by mutableStateOf<String?>(null)
         private set
@@ -88,12 +108,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val chatDrafts = linkedMapOf<String, String>()
     private var lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
     private var sessionSaveJob: Job? = null
+    private var systemPromptSaveJob: Job? = null
 
     val messages = mutableStateListOf<ChatMessage>()
     val images = mutableStateListOf<GeneratedImage>()
     val conversations = mutableStateListOf<Conversation>()
     var activeConversationId by mutableStateOf<String?>(null)
         private set
+    /** Pending message scroll target set by drawer search jump (Wave 2A) and consumed by ChatScreen. */
+    var pendingScrollToMessageId by mutableStateOf<Long?>(null)
     private var newConversationIllustrationsEnabled by mutableStateOf(false)
     val chatIllustrationsEnabled: Boolean
         get() = activeConversationId?.let { id -> conversations.firstOrNull { it.id == id }?.illustrationsEnabled }
@@ -101,12 +124,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     var appConfig by mutableStateOf(store.load())
         private set
+
+    /** API profiles whose stored key could not be decrypted and must be filled in again. */
+    var profilesWithUndecryptableKeys by mutableStateOf(store.profilesWithUndecryptableKeys())
+        private set
+
     init {
         NetworkTrust.allowInsecureCertificates = appConfig.allowInsecureCertificates
-        val loader = coil.ImageLoader.Builder(getApplication())
-            .okHttpClient(okhttp3.OkHttpClient.Builder().applyNetworkTrust().build())
-            .build()
-        coil.Coil.setImageLoader(loader)
     }
     val modelCache = mutableStateMapOf<String, List<ApiModel>>()
     val connectionStates = mutableStateMapOf<String, ConnectionUiState>()
@@ -132,10 +156,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         val storedConversations = conversationStore.load()
+        storedConversations.forEach { conversation ->
+            conversation.messages.forEach { ChatMessageIds.observe(it.id) }
+        }
         val routedConversations = storedConversations.map { conversation ->
             val route = resolveConversationRoute(conversation, profiles, appConfig.activeChatProfileId)
-            if (conversation.profileId == route.profileId && conversation.model == route.model) conversation
-            else conversation.copy(profileId = route.profileId, model = route.model)
+            val seenIds = HashSet<Long>(conversation.messages.size)
+            val deduplicatedMessages = if (conversation.messages.all { seenIds.add(it.id) }) {
+                conversation.messages
+            } else {
+                val unique = HashSet<Long>(conversation.messages.size)
+                conversation.messages.map { message ->
+                    if (unique.add(message.id)) message
+                    else message.copy(id = ChatMessageIds.next()).also { unique.add(it.id) }
+                }
+            }
+            if (conversation.profileId == route.profileId &&
+                conversation.model == route.model &&
+                deduplicatedMessages === conversation.messages
+            ) {
+                conversation
+            } else {
+                conversation.copy(
+                    profileId = route.profileId,
+                    model = route.model,
+                    messages = deduplicatedMessages
+                )
+            }
         }
         conversations.addAll(routedConversations)
         if (routedConversations != storedConversations) scheduleConversationSave(routedConversations)
@@ -157,12 +204,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         lastActiveChatKey = activeConversationId ?: ChatSessionStore.NEW_CONVERSATION_KEY
         chatInput = chatDrafts[lastActiveChatKey].orEmpty()
-        images.addAll(artworkStore.load())
+        chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
+        artworksLoadJob = viewModelScope.launch {
+            val loaded = withContext(Dispatchers.IO) { artworkStore.load() }
+            mergeLoadedArtworks(loaded)
+        }
+        promptInjectionLoadJob = viewModelScope.launch {
+            val (enabled, preset) = withContext(Dispatchers.IO) {
+                promptInjectionStore.isEnabled() to promptInjectionStore.loadPreset()
+            }
+            if (!promptInjectionEnabledMutated) promptInjectionEnabled = enabled
+            if (promptInjectionPresetMutationVersion == 0L) promptInjectionPreset = preset
+            promptInjectionLoaded = true
+        }
         val retainedChatImages = conversations.flatMap { it.messages }.mapNotNull { it.illustration?.source }.toSet()
         viewModelScope.launch(Dispatchers.IO) { chatIllustrationStore.pruneCache(retainedChatImages) }
-        val undecryptableKeys = store.profilesWithUndecryptableKeys()
-        if (undecryptableKeys.isNotEmpty()) {
-            keyReentryWarning = "检测到 ${undecryptableKeys.size} 个 API 配置的密钥无法解密（重装应用或签名变化导致），请在设置中重新填写 API Key"
+        if (profilesWithUndecryptableKeys.isNotEmpty()) {
+            keyReentryWarning = "检测到 ${profilesWithUndecryptableKeys.size} 个 API 配置的密钥无法解密（重装应用或签名变化导致），请在设置中重新填写 API Key"
         }
     }
 
@@ -228,9 +286,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val profiles: List<ApiProfile> get() = appConfig.profiles
     /** Settings edits the default route; the chat toolbar edits the current conversation. */
     val defaultChatProfile: ApiProfile get() = appConfig.chatProfile()
-
-    /** API profiles whose stored key could not be decrypted and must be filled in again. */
-    val profilesWithUndecryptableKeys: Set<String> get() = store.profilesWithUndecryptableKeys()
     val chatProfile: ApiProfile
         get() {
             val conversation = activeConversationId?.let { id -> conversations.firstOrNull { it.id == id } }
@@ -397,7 +452,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persist()
         // 历史对话被改路由到另一个配置算重大副作用，不能只说「已删除」。
         notice = if (affectedConversationIds.isNotEmpty()) {
-            "API 配置已删除；$affectedConversationIds 个使用它的对话已改用「${fallbackProfile.name}」· ${fallbackProfile.chatModel.ifBlank { "未选择模型" }}"
+            "API 配置已删除；${affectedConversationIds.size} 个使用它的对话已改用「${fallbackProfile.name}」· ${fallbackProfile.chatModel.ifBlank { "未选择模型" }}"
         } else {
             "API 配置已删除"
         }
@@ -545,31 +600,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /**
-     * 输入框上的上下文进度。按真实会发送的内容估算：系统提示、历史（含被省略的整轮）、
-     * 正在输入的草稿与图片、请求开销，并与该模型已配置的输入预算对比。
-     */
-    fun contextUsage(
+    /** Immutable snapshot captured on the main thread for off-thread context estimation. */
+    data class ContextUsageInput(
+        val profile: ApiProfile,
+        val systemPrompt: String,
+        val messages: List<ChatMessage>,
+        val draft: String = "",
+        val draftAttachments: List<ChatImageAttachment> = emptyList()
+    )
+
+    fun captureContextUsageInput(
         draft: String = "",
         draftAttachments: List<ChatImageAttachment> = emptyList()
-    ): ContextUsage {
-        val profile = chatProfile
-        val model = profile.chatModel
-        val limits = profile.contextLimits(model)
-        val history = messages.filterNot { it.isStreaming }
+    ): ContextUsageInput = ContextUsageInput(
+        profile = chatProfile,
+        systemPrompt = appConfig.systemPrompt,
+        messages = messages.toList(),
+        draft = draft,
+        draftAttachments = draftAttachments.toList()
+    )
+
+    fun computeContextUsage(input: ContextUsageInput): ContextUsage {
+        val model = input.profile.chatModel
+        val limits = input.profile.contextLimits(model)
+        val history = input.messages.filterNot { it.isStreaming }
         val prepared = runCatching {
-            ModelContextPolicy.prepare(appConfig.systemPrompt, history, limits, trimHistory = true)
+            ModelContextPolicy.prepare(input.systemPrompt, history, limits, trimHistory = true)
         }.getOrNull()
         val effective = prepared?.history ?: history
-        val systemTokens = ContextTokenEstimate.text(appConfig.systemPrompt) + 64
-        var historyTokens = ContextTokenEstimate.text(draft) + if (draft.isBlank()) 0 else 16
-        var attachmentTokens = draftAttachments.size * ContextTokenEstimate.IMAGE_TOKENS
+        val systemTokens = ContextTokenEstimate.text(input.systemPrompt) + 64
+        var historyTokens = ContextTokenEstimate.text(input.draft) + if (input.draft.isBlank()) 0 else 16
+        var attachmentTokens = input.draftAttachments.size * ContextTokenEstimate.IMAGE_TOKENS
         effective.forEach { message ->
             historyTokens += ContextTokenEstimate.text(message.content) + 16
             attachmentTokens += message.attachments.size * ContextTokenEstimate.IMAGE_TOKENS
             message.toolActivities.forEach { historyTokens += ContextTokenEstimate.text(it.label) + 24 }
         }
-        val lastUsage = messages.lastOrNull { it.usage != null }?.usage
+        val lastUsage = input.messages.lastOrNull { it.usage != null }?.usage
         return ContextUsage(
             model = model,
             limits = limits,
@@ -583,6 +650,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastRequestReasoningTokens = lastUsage?.reasoningTokens ?: 0
         )
     }
+
+    /**
+     * 输入框上的上下文进度。按真实会发送的内容估算：系统提示、历史（含被省略的整轮）、
+     * 正在输入的草稿与图片、请求开销，并与该模型已配置的输入预算对比。
+     */
+    fun contextUsage(
+        draft: String = "",
+        draftAttachments: List<ChatImageAttachment> = emptyList()
+    ): ContextUsage = computeContextUsage(captureContextUsageInput(draft, draftAttachments))
 
     fun setChatWebSearchEnabled(enabled: Boolean) {
         val profile = chatProfile
@@ -609,7 +685,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun updateSystemPrompt(value: String) {
-        appConfig = appConfig.copy(systemPrompt = value); persist()
+        if (appConfig.systemPrompt == value) return
+        appConfig = appConfig.copy(systemPrompt = value)
+        val snapshot = appConfig
+        systemPromptSaveJob?.cancel()
+        systemPromptSaveJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(260)
+            store.save(snapshot)
+        }
+    }
+
+    /** 切换是否启用回车键直接发送消息；关闭时回车用于换行。 */
+    fun setEnterToSend(enabled: Boolean) {
+        if (appConfig.enterToSend == enabled) return
+        appConfig = appConfig.copy(enterToSend = enabled)
+        persist()
     }
 
     /** 首启询问称呼的填写；标记弹窗完成，之后不再打扰。 */
@@ -863,41 +953,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         imported.size
     }
+    private suspend fun awaitPromptInjectionLoaded() {
+        if (!promptInjectionLoaded) {
+            promptInjectionLoadJob?.join()
+        }
+    }
+
     fun setChatPromptInjectionEnabled(enabled: Boolean) {
+        promptInjectionEnabledMutated = true
         promptInjectionStore.setEnabled(enabled)
         promptInjectionEnabled = enabled
     }
 
     fun togglePromptInjectionEntry(entryId: String) {
+        promptInjectionPresetMutationVersion++
         promptInjectionPreset = promptInjectionStore.toggleEntry(entryId)
         if (!promptInjectionEnabled) {
+            promptInjectionEnabledMutated = true
             promptInjectionStore.setEnabled(true)
             promptInjectionEnabled = true
         }
     }
 
-    fun updatePromptInjectionEntry(entryId: String, name: String, role: String, position: String, content: String) {
-        promptInjectionPreset = promptInjectionStore.updateEntryContent(entryId, name, role, position, content)
+    fun updatePromptInjectionEntry(
+        entryId: String,
+        name: String,
+        role: String,
+        position: String,
+        content: String,
+        depth: Int = 0
+    ) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.updateEntryContent(entryId, name, role, position, content, depth)
         notice = "已保存注入条目"
     }
 
-    fun addPromptInjectionEntry(name: String, role: String, position: String, content: String) {
-        promptInjectionPreset = promptInjectionStore.addEntry(name, role, position, content)
+    fun addPromptInjectionEntry(
+        name: String,
+        role: String,
+        position: String,
+        content: String,
+        depth: Int = 0
+    ) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.addEntry(name, role, position, content, depth)
         notice = "已添加注入条目"
     }
 
+    fun movePromptInjectionEntry(entryId: String, delta: Int) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.moveEntry(entryId, delta)
+    }
+
     fun deletePromptInjectionEntry(entryId: String) {
+        promptInjectionPresetMutationVersion++
         promptInjectionPreset = promptInjectionStore.deleteEntry(entryId)
         notice = "已删除注入条目"
     }
 
-    fun setPromptInjectionOptions(pureMode: Boolean, zeroWidthObfuscation: Boolean) {
-        promptInjectionPreset = promptInjectionStore.setOptions(pureMode, zeroWidthObfuscation)
+    fun setPromptInjectionOptions(
+        pureMode: Boolean,
+        zeroWidthObfuscation: Boolean,
+        preserveSystemPrompt: Boolean = promptInjectionPreset.preserveSystemPrompt,
+        recentHistoryWindow: Int = promptInjectionPreset.recentHistoryWindow
+    ) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.setOptions(
+            pureMode = pureMode,
+            zeroWidthObfuscation = zeroWidthObfuscation,
+            preserveSystemPrompt = preserveSystemPrompt,
+            recentHistoryWindow = recentHistoryWindow
+        )
+    }
+
+    fun applyPromptInjectionProfile(profile: InjectionModeProfile) {
+        promptInjectionPresetMutationVersion++
+        promptInjectionPreset = promptInjectionStore.applyModeProfile(profile)
+        notice = "已切换为「${profile.title}」策略"
+    }
+
+    fun exportPromptInjectionJson(): String = promptInjectionStore.exportPresetJson()
+
+    fun importPromptInjectionJson(rawJson: String): Boolean {
+        val result = promptInjectionStore.importPresetJson(rawJson)
+        return result.fold(
+            onSuccess = { imported ->
+                promptInjectionPresetMutationVersion++
+                promptInjectionPreset = imported
+                notice = "已导入预设「${imported.name}」（共 ${imported.entries.size} 项）"
+                true
+            },
+            onFailure = { error ->
+                notice = "导入失败：${error.message ?: "JSON 格式无效"}"
+                false
+            }
+        )
     }
 
     fun resetPromptInjectionPreset() {
+        promptInjectionPresetMutationVersion++
         promptInjectionPreset = promptInjectionStore.resetToDefault()
         notice = "已重置 Ny-Gemini 越狱演示预设为默认状态"
+    }
+
+    fun refreshPromptInjectionAnchors() {
+        PromptInjectionRuntime.clearSessionHeaders()
+        notice = "已刷新隧道会话锚点，下次发送将使用全新会话指纹"
     }
 
     fun updateChatInput(value: String) {
@@ -963,6 +1124,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 persistReadPermission(attachment.uri)
                 chatAttachments += attachment
             }
+            chatSessionStore.saveDraftImages(currentChatKey(), chatAttachments)
             isChatAttachmentLoading = false
             notice = when {
                 loaded.isNotEmpty() && failures > 0 -> "已添加 ${loaded.size} 张图片，$failures 张读取失败"
@@ -976,7 +1138,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeChatImage(id: String) {
         chatAttachments.indexOfFirst { it.id == id }
             .takeIf { it >= 0 }
-            ?.let(chatAttachments::removeAt)
+            ?.let { index ->
+                chatAttachments.removeAt(index)
+                chatSessionStore.saveDraftImages(currentChatKey(), chatAttachments)
+            }
     }
 
     fun sendMessage(
@@ -1015,7 +1180,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val illustrationImageProfile = chatIllustrationProfile
         val illustrationCreativeContext = appConfig.systemPrompt.take(6_000)
         val history = messages.toList()
-        val assistantId = System.nanoTime()
+        val assistantId = ChatMessageIds.next()
         val streamingMessage = ChatMessage(
             id = assistantId, role = "assistant", content = "", isStreaming = true,
             profileName = profile.name, model = model,
@@ -1040,7 +1205,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val systemPrompt = listOf(
             appConfig.systemPrompt,
             NARRATIVE_NAME_MARK_INSTRUCTION,
-            COVER_IMAGE_INSTRUCTION
+            COVER_IMAGE_INSTRUCTION.takeIf { profile.webSearchEnabled }.orEmpty()
         ).filter(String::isNotBlank).joinToString("\n\n")
         val searchBackend = searchBackendConfig()
         val requestCacheKey = "adchat-$recoveryConversationId"
@@ -1055,7 +1220,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             var automaticRecoveryCount = 0
             var summarizeTitle = false
             try {
-                val requestHistory = withContext(Dispatchers.IO) { prepareChatHistory(history) }
+                val preparedHistory = withContext(Dispatchers.IO) {
+                    prepareChatHistory(history, systemPrompt, profile.contextLimits(model))
+                }
+                if (preparedHistory.skippedUnavailableImages > 0) {
+                    notice = "历史消息中有 ${preparedHistory.skippedUnavailableImages} 张图片已失效，已自动跳过并继续发送"
+                }
+                val requestHistory = preparedHistory.history
+                awaitPromptInjectionLoaded()
                 val activeInjection = if (promptInjectionEnabled) promptInjectionPreset else null
                 val result = repository.streamChat(
                     profile = profile,
@@ -1164,9 +1336,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 when {
                     chatStopRequested -> {
                         if (partial.isBlank() && reasonedText.isBlank()) {
-                            messages.indexOfFirst { it.id == assistantId }
-                                .takeIf { it >= 0 }
-                                ?.let(messages::removeAt)
+                            val removedIndex = messages.indexOfFirst { it.id == assistantId }
+                            if (removedIndex >= 0) {
+                                messages.removeAt(removedIndex)
+                                val prevIndex = removedIndex - 1
+                                if (prevIndex >= 0 &&
+                                    messages[prevIndex].role == "user" &&
+                                    messages[prevIndex].isContinuation
+                                ) {
+                                    messages.removeAt(prevIndex)
+                                    val priorAssistantIndex = prevIndex - 1
+                                    if (priorAssistantIndex >= 0 &&
+                                        messages[priorAssistantIndex].role == "assistant"
+                                    ) {
+                                        messages[priorAssistantIndex] = messages[priorAssistantIndex].copy(
+                                            isStopped = true,
+                                            isInterrupted = false
+                                        )
+                                    }
+                                }
+                            }
                             notice = "\u5df2\u505c\u6b62\u751f\u6210"
                         } else {
                             replaceMessage(assistantId) {
@@ -1234,7 +1423,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         replaceMessage(assistantId) {
                             it.copy(
-                                content = friendlyError(error) + "\n\n[$model · $protocol · ${profile.baseUrl.trimEnd('/')}$endpoint]",
+                                content = if (error is ChatPreflightException) friendlyError(error) else
+                                    friendlyError(error) + "\n\n[$model · $protocol · ${profile.baseUrl.trimEnd('/')}$endpoint]",
+                                failedBeforeDispatch = error is ChatPreflightException,
                                 isError = true,
                                 isStreaming = false,
                                 isInterrupted = false,
@@ -1447,6 +1638,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 require(drawingProfile.hasValidBaseUrl() && drawingProfile.apiKey.isNotBlank()) { "请配置原绘图渠道与密钥后重试" }
                 if (image.prompt.isBlank()) {
                     update(image.copy(status = IllustrationStatus.Planning))
+                    awaitPromptInjectionLoaded()
                     val activeInjection = if (promptInjectionEnabled) promptInjectionPreset else null
                     val plan = repository.planChatIllustration(
                         profile = textProfile,
@@ -1539,9 +1731,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun discardChatIllustrations(discarded: List<ChatMessage>) {
-        discarded.mapNotNull { it.illustration }.forEach { image ->
+        val discardedImages = discarded.mapNotNull { it.illustration }
+        if (discardedImages.isEmpty()) return
+        val retainedSources = sequence {
+            yieldAll(messages)
+            for (conversation in conversations) {
+                // The active conversation's stored snapshot still contains the removed messages.
+                if (conversation.id != activeConversationId) yieldAll(conversation.messages)
+            }
+            recentlyDeletedConversation?.first?.let { yieldAll(it.messages) }
+        }.mapNotNull { it.illustration?.source }.toSet()
+        discardedImages.forEach { image ->
             illustrationJobs.remove(image.id)?.job?.cancel()
-            if (image.source.isNotBlank()) viewModelScope.launch(Dispatchers.IO) {
+            if (image.source.startsWith("file://") && image.source !in retainedSources) viewModelScope.launch(Dispatchers.IO) {
                 chatIllustrationStore.delete(GeneratedImage(prompt = image.prompt, source = image.source))
             }
         }
@@ -1594,9 +1796,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val user = messages[userIndex]
         // 旧回复整体带进新消息，详情里可回看，避免「重试更差」时无从比较。
         val stash = assistant.copy(previousContent = assistant.content, previousReasoning = assistant.reasoning)
-        discardChatIllustrations(listOf(assistant))
         messages.removeAt(assistantIndex)
         messages.removeAt(userIndex)
+        discardChatIllustrations(listOf(assistant))
         persistCurrentConversation()
         sendMessage(user.content, assistantSeed = stash, systemNote = user.isContinuation, attachmentsOverride = user.attachments)
     }
@@ -1613,13 +1815,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val images = messages[index].attachments
         stashCurrentDraft()
         clearInputSuggestion()
-        discardChatIllustrations(messages.drop(index))
+        val discarded = messages.drop(index)
         messages.removeRange(index, messages.size)
+        discardChatIllustrations(discarded)
         updateChatInput(content)
         // 编辑历史消息时恢复该消息的附件，避免混入当前未发送草稿的图片。
         chatAttachments.clear()
         val restoring = images.take(MAX_CHAT_IMAGES)
         chatAttachments.addAll(restoring)
+        chatSessionStore.saveDraftImages(currentChatKey(), restoring)
         val droppedImages = images.size - restoring.size
         scheduleSessionSave(immediate = true)
         persistCurrentConversation()
@@ -1646,9 +1850,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (!messages[index].isError) return
         val previousUser = messages.take(index).lastOrNull { it.role == "user" } ?: return
-        messages.removeAt(index)
+        val failedReply = messages.removeAt(index)
         messages.indexOfLast { it.id == previousUser.id }.takeIf { it >= 0 }?.let(messages::removeAt)
-        sendMessage(previousUser.content, systemNote = previousUser.isContinuation, attachmentsOverride = previousUser.attachments)
+        sendMessage(previousUser.content, assistantSeed = failedReply, systemNote = previousUser.isContinuation, attachmentsOverride = previousUser.attachments)
     }
 
     fun newConversation() {
@@ -1663,22 +1867,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val alreadyOnNewConversation = activeConversationId == null
         stashCurrentDraft()
         clearInputSuggestion()
+        pendingScrollToMessageId = null
         activeConversationId = null
         lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
         messages.clear()
-        // 附件跟着草稿走，不跟着输入框留着：否则上个对话选的图会混进新对话一起发出去。
-        val droppedAttachments = chatAttachments.size
         chatAttachments.clear()
         if (alreadyOnNewConversation) {
             chatDrafts.remove(lastActiveChatKey)
+            chatSessionStore.saveDraftImages(lastActiveChatKey, emptyList())
             chatInput = ""
         } else {
+            chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
             chatInput = chatDrafts[lastActiveChatKey].orEmpty()
         }
         scheduleSessionSave(immediate = true)
         notice = when {
-            droppedAttachments > 0 -> "已开始新对话，未发送的 $droppedAttachments 张图片已移除"
-            chatInput.isBlank() -> "已开始新对话"
+            chatInput.isBlank() && chatAttachments.isEmpty() -> "已开始新对话"
             else -> "已恢复新对话草稿"
         }
     }
@@ -1690,9 +1894,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * main-app conversation so the user can continue asking follow-up questions in depth.
      */
     fun startConversationFromStarIsland(source: String, result: String, actionLabel: String) {
-        if (isChatLoading) return
+        if (isChatLoading || isChatAttachmentLoading) return
         stashCurrentDraft()
         clearInputSuggestion()
+        pendingScrollToMessageId = null
         activeConversationId = null
         lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
         messages.clear()
@@ -1715,6 +1920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatInput = ""
             notice = "已从星岛带入对话，可继续深入追问"
         } else if (trimmedSource.isNotBlank()) {
+            chatSessionStore.saveDraftImages(lastActiveChatKey, emptyList())
             updateChatInput(trimmedSource)
             notice = "已将星岛内容填入输入框"
         }
@@ -1723,7 +1929,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** Build a clean Markdown document for the active conversation. */
     fun buildConversationMarkdownExport(): Pair<String, ByteArray>? {
         if (messages.isEmpty()) return null
-        val title = conversations.firstOrNull { it.id == activeConversationId }?.title
+        val title = conversations.firstOrNull { it.id == activeConversationId }?.title?.let(::stripNameMarks)
             ?.takeIf { it.isNotBlank() } ?: "Aster-对话记录"
         val safeFileName = title.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").take(36).ifBlank { "Aster-对话记录" } + ".md"
         val md = buildString {
@@ -1733,13 +1939,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 append(roleHeader).append("\n\n")
                 if (msg.reasoning.isNotBlank()) {
                     append("<details><summary>思考过程</summary>\n\n")
-                    append(msg.reasoning.trim()).append("\n\n</details>\n\n")
+                    append(stripNameMarks(msg.reasoning.trim())).append("\n\n</details>\n\n")
                 }
-                append(msg.content.trim()).append("\n\n")
+                append(stripNameMarks(msg.content.trim())).append("\n\n")
                 if (msg.citations.isNotEmpty()) {
                     append("**参考来源：**\n")
                     msg.citations.forEachIndexed { idx, c ->
-                        append("${idx + 1}. [${c.title}](${c.url})\n")
+                        append("${idx + 1}. [${stripNameMarks(c.title)}](${c.url})\n")
                     }
                     append("\n")
                 }
@@ -1762,19 +1968,84 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         conversations.firstOrNull { it.id == id }?.let { conversation ->
             stashCurrentDraft()
             clearInputSuggestion()
+            pendingScrollToMessageId = null
             activeConversationId = id
             lastActiveChatKey = id
             messages.clear()
             messages.addAll(conversation.messages)
             chatInput = chatDrafts[id].orEmpty()
-            // 与 newConversation 同一条理由：图片属于还没发出去的那个草稿，不属于新会话。
-            val droppedAttachments = chatAttachments.size
             chatAttachments.clear()
+            chatAttachments.addAll(chatSessionStore.draftImages(id))
             scheduleSessionSave(immediate = true)
-            if (droppedAttachments > 0) {
-                notice = "\u5df2\u5207\u6362\u5230\u201c${conversation.title}\u201d\uff0c\u672a\u53d1\u9001\u7684 $droppedAttachments \u5f20\u56fe\u7247\u5df2\u79fb\u9664"
-            }
         }
+    }
+
+    fun forkConversationFromMessage(messageId: Long): String? {
+        if (isChatLoading || isChatAttachmentLoading) {
+            notice = "请等待当前回复或附件读取完成后再分叉"
+            return null
+        }
+        val index = messages.indexOfFirst { it.id == messageId }
+        val target = messages.getOrNull(index) ?: return null
+        if (target.isContinuation || target.isStreaming || target.isError) return null
+
+        if (conversations.none { it.id == activeConversationId }) persistCurrentConversation()
+        val source = conversations.firstOrNull { it.id == activeConversationId }
+        val profile = chatProfile
+        messages.forEach { ChatMessageIds.observe(it.id) }
+        val history = messages.take(index + 1).map { message ->
+            message.copy(
+                id = ChatMessageIds.next(),
+                attachments = message.attachments.map { it.copy(bytes = it.bytes?.copyOf()) },
+                citations = message.citations.toList(),
+                generatedFiles = message.generatedFiles.toList(),
+                toolActivities = message.toolActivities.toList(),
+                isStreaming = false,
+                isRecovering = false,
+                illustration = message.illustration?.takeUnless { it.isRunning }
+            )
+        }
+        val fork = Conversation(
+            title = buildForkedConversationTitle(
+                source?.title ?: automaticConversationTitle(messages),
+                conversations.map { it.title }
+            ),
+            messages = history,
+            profileId = source?.profileId ?: profile.id,
+            model = source?.model ?: profile.chatModel,
+            titleSummarized = true,
+            tags = source?.tags.orEmpty().toList(),
+            illustrationsEnabled = source?.illustrationsEnabled ?: chatIllustrationsEnabled
+        )
+        source?.let {
+            val skills = SkillRuntime.persistent(getApplication())
+            val selection = skills.selection("adchat-${it.id}")
+            if (selection.isNotEmpty()) skills.select("adchat-${fork.id}", selection)
+        }
+
+        stashCurrentDraft()
+        clearInputSuggestion()
+        pendingScrollToMessageId = null
+        chatAttachments.clear()
+        conversations.add(fork)
+        sortAndSaveConversations()
+        activeConversationId = fork.id
+        lastActiveChatKey = fork.id
+        messages.clear()
+        messages.addAll(history)
+        chatInput = ""
+        scheduleSessionSave(immediate = true)
+        notice = "已从此处分叉新对话"
+        return fork.id
+    }
+
+    /** Switch to (or stay on) [conversationId] and ask ChatScreen to scroll directly to [messageId]. */
+    fun openConversationAtMessage(conversationId: String, messageId: Long) {
+        if (conversationId != activeConversationId) {
+            selectConversation(conversationId)
+            if (activeConversationId != conversationId) return
+        }
+        pendingScrollToMessageId = messageId
     }
 
     fun deleteConversation(id: String) {
@@ -1794,24 +2065,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else message
         })
         recentlyDeletedDraft = chatDrafts[id].orEmpty()
+        recentlyDeletedImages = if (id == activeConversationId) chatAttachments.toList() else chatSessionStore.draftImages(id)
+        chatSessionStore.saveDraftImages(id, emptyList())
         recentlyDeletedConversation = conversations.removeAt(index) to index
         chatDrafts.remove(id)
         if (activeConversationId == id) {
             activeConversationId = null
             lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
+            pendingScrollToMessageId = null
             messages.clear()
-            chatInput = ""
+            chatAttachments.clear()
+            chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
+            chatInput = chatDrafts[lastActiveChatKey].orEmpty()
             clearInputSuggestion()
         }
+        clearRecoveryCheckpointForConversation(id)
         scheduleConversationSave(conversations.toList())
         scheduleSessionSave(immediate = true)
         notice = "已删除对话"
+    }
+
+    private fun clearRecoveryCheckpointForConversation(conversationId: String) {
+        conversationStore.clearRecoveryForConversation(conversationId)
     }
 
     /** 最近一次删除的会话与其在列表中的位置，供 Snackbar 撤销；再次删除会覆盖之前的。 */
     var recentlyDeletedConversation by mutableStateOf<Pair<Conversation, Int>?>(null)
         private set
     private var recentlyDeletedDraft: String = ""
+    private var recentlyDeletedImages: List<ChatImageAttachment> = emptyList()
 
     fun undoDeleteConversation() {
         val (conversation, index) = recentlyDeletedConversation ?: return
@@ -1819,6 +2101,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         conversations.add(index.coerceAtMost(conversations.size), conversation)
         if (recentlyDeletedDraft.isNotBlank()) chatDrafts[conversation.id] = recentlyDeletedDraft
         recentlyDeletedDraft = ""
+        chatSessionStore.saveDraftImages(conversation.id, recentlyDeletedImages)
+        recentlyDeletedImages = emptyList()
         scheduleConversationSave(conversations.toList())
         notice = "已恢复对话"
     }
@@ -2157,8 +2441,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteImage(imageId: Long) {
         val index = images.indexOfFirst { it.id == imageId }
-        if (index < 0) return
+        if (index < 0) {
+            if (!artworksLoaded) {
+                deletedArtworkIdsBeforeLoad += imageId
+                artworksMutatedBeforeLoad = true
+            }
+            return
+        }
         val image = images.removeAt(index)
+        if (!artworksLoaded) {
+            deletedArtworkIdsBeforeLoad += imageId
+        }
         artworkStore.delete(image)
         persistArtworkSnapshot()
         notice = "\u5df2\u5220\u9664\u4f5c\u54c1"
@@ -2376,12 +2669,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return LoadedReferenceImage(attachment, renderInput, analysisInput)
     }
 
-    private fun prepareChatHistory(history: List<ChatMessage>): List<ChatMessage> = history.map { message ->
-        if (message.attachments.isEmpty()) return@map message
-        message.copy(attachments = message.attachments.map { attachment ->
-            if (attachment.bytes != null) attachment
-            else loadChatImage(Uri.parse(attachment.uri)).copy(id = attachment.id)
-        })
+    private data class PreparedChatHistoryResult(
+        val history: List<ChatMessage>,
+        val skippedUnavailableImages: Int
+    )
+
+    private fun prepareChatHistory(
+        history: List<ChatMessage>,
+        systemPrompt: String,
+        limits: ModelContextLimits?
+    ): PreparedChatHistoryResult {
+        val retainedIds = limits?.let {
+            runCatching {
+                ModelContextPolicy.prepare(systemPrompt, history, it, trimHistory = true)
+                    .history.mapTo(hashSetOf()) { msg -> msg.id }
+            }.getOrNull()
+        }
+        val latestUserId = history.lastOrNull { it.role == "user" }?.id
+        var skippedUnavailable = 0
+        val prepared = history.map { message ->
+            if (message.attachments.isEmpty()) return@map message
+            // Skip reading attachments for older turns that context trimming will omit.
+            if (retainedIds != null && message.id !in retainedIds) return@map message
+            val loadedAttachments = mutableListOf<ChatImageAttachment>()
+            var failedHere = 0
+            message.attachments.forEach { attachment ->
+                if (attachment.bytes != null) {
+                    loadedAttachments += attachment
+                } else {
+                    val cached = readCachedChatImage(attachment)
+                    if (cached != null) {
+                        loadedAttachments += cached
+                    } else {
+                        val loaded = runCatching {
+                            loadChatImage(Uri.parse(attachment.uri)).copy(id = attachment.id)
+                        }.getOrNull()
+                        if (loaded != null) {
+                            loadedAttachments += loaded
+                        } else {
+                            failedHere++
+                            skippedUnavailable++
+                        }
+                    }
+                }
+            }
+            if (message.id == latestUserId && message.content.isBlank() && loadedAttachments.isEmpty() && failedHere > 0) {
+                throw IllegalArgumentException("无法读取对话图片，请重新选择后再发送")
+            }
+            val fallbackContent = if (message.content.isBlank() && loadedAttachments.isEmpty() && failedHere > 0) {
+                "[历史图片已失效]"
+            } else {
+                message.content
+            }
+            message.copy(content = fallbackContent, attachments = loadedAttachments)
+        }
+        return PreparedChatHistoryResult(prepared, skippedUnavailable)
     }
 
     private fun loadChatImage(uri: Uri): ChatImageAttachment {
@@ -2401,9 +2743,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (declaredSize != null && declaredSize!! > MAX_CHAT_RAW_BYTES) {
             throw IllegalArgumentException("单张对话图片不能超过 20 MB")
         }
-        val bytes = resolver.openInputStream(uri)?.use { it.readBytes() }
-            ?: throw IllegalArgumentException("无法读取对话图片")
-        if (bytes.size > MAX_CHAT_RAW_BYTES) throw IllegalArgumentException("单张对话图片不能超过 20 MB")
+        val bytes = resolver.openInputStream(uri)?.use {
+            DocumentImport.boundedBytes(it, MAX_CHAT_RAW_BYTES, "单张对话图片不能超过 20 MB")
+        } ?: throw IllegalArgumentException("无法读取对话图片")
         val mime = resolver.getType(uri).orEmpty().ifBlank { "image/jpeg" }
         if (!mime.startsWith("image/", ignoreCase = true)) throw IllegalArgumentException("所选文件不是图片")
 
@@ -2422,6 +2764,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             enforceDimension = true,
             suffix = "chat"
         )
+        writeCachedChatImage(uri.toString(), optimized.bytes)
         return ChatImageAttachment(
             uri = uri.toString(),
             name = name,
@@ -2431,6 +2774,71 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             height = height,
             bytes = optimized.bytes
         )
+    }
+
+    private fun chatImageCacheFile(uriString: String): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("v1|$CHAT_IMAGE_MAX_DIMENSION|$CHAT_IMAGE_JPEG_QUALITY|$uriString".toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        val alphabet = "0123456789abcdef"
+        for (i in digest.indices) {
+            val b = digest[i].toInt() and 0xff
+            hex[i * 2] = alphabet[b ushr 4]
+            hex[i * 2 + 1] = alphabet[b and 0x0f]
+        }
+        return File(chatImageCacheDir, "${String(hex)}.jpg")
+    }
+
+    private fun readCachedChatImage(attachment: ChatImageAttachment): ChatImageAttachment? {
+        val file = chatImageCacheFile(attachment.uri)
+        if (!file.isFile || file.length() <= 0L) return null
+        val bytes = runCatching { file.readBytes() }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return null
+        runCatching { file.setLastModified(System.currentTimeMillis()) }
+        return attachment.copy(
+            mimeType = detectImageMimeType(bytes, attachment.mimeType),
+            size = bytes.size.toLong(),
+            bytes = bytes
+        )
+    }
+
+    private fun writeCachedChatImage(uriString: String, bytes: ByteArray) {
+        if (bytes.isEmpty() || bytes.size > CHAT_IMAGE_CACHE_MAX_BYTES) return
+        synchronized(chatImageCacheLock) {
+            runCatching {
+                chatImageCacheDir.mkdirs()
+                val target = chatImageCacheFile(uriString)
+                val temp = File(chatImageCacheDir, "${target.name}.tmp")
+                FileOutputStream(temp).use { out ->
+                    out.write(bytes)
+                    out.flush()
+                }
+                if (!temp.renameTo(target)) {
+                    if (target.exists()) target.delete()
+                    temp.renameTo(target)
+                }
+                target.setLastModified(System.currentTimeMillis())
+                pruneChatImageCacheLocked()
+            }
+        }
+    }
+
+    private fun pruneChatImageCacheLocked() {
+        val files = chatImageCacheDir.listFiles { file -> file.isFile && file.name.endsWith(".jpg") } ?: return
+        var total = files.sumOf { it.length() }
+        if (total <= CHAT_IMAGE_CACHE_MAX_BYTES) return
+        files.sortedBy { it.lastModified() }.forEach { file ->
+            if (total <= CHAT_IMAGE_CACHE_MAX_BYTES) return@forEach
+            val length = file.length()
+            if (file.delete()) total -= length
+        }
+    }
+
+    private fun detectImageMimeType(bytes: ByteArray, fallback: String): String = when {
+        bytes.size >= 3 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte() && bytes[2] == 0xFF.toByte() -> "image/jpeg"
+        bytes.size >= 4 && bytes[0] == 0x89.toByte() && bytes[1] == 0x50.toByte() && bytes[2] == 0x4E.toByte() && bytes[3] == 0x47.toByte() -> "image/png"
+        bytes.size >= 12 && bytes[0] == 'R'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[8] == 'W'.code.toByte() && bytes[9] == 'E'.code.toByte() -> "image/webp"
+        bytes.size >= 3 && bytes[0] == 'G'.code.toByte() && bytes[1] == 'I'.code.toByte() && bytes[2] == 'F'.code.toByte() -> "image/gif"
+        else -> fallback.ifBlank { "image/jpeg" }
     }
 
     private fun persistReadPermission(uriString: String) {
@@ -2552,6 +2960,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (wasNewConversation) {
             lastActiveChatKey = id
             chatDrafts.remove(ChatSessionStore.NEW_CONVERSATION_KEY)
+            chatSessionStore.saveDraftImages(ChatSessionStore.NEW_CONVERSATION_KEY, emptyList())
         }
         val index = conversations.indexOfFirst { it.id == id }
         val existing = conversations.getOrNull(index)
@@ -2609,14 +3018,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } catch (_: Exception) {
                     null
                 }
-                val index = conversations.indexOfFirst { it.id == id }
-                if (index >= 0 && !conversations[index].titleSummarized) {
-                    val current = conversations[index]
-                    conversations[index] = current.copy(
-                        title = title?.takeIf(String::isNotBlank) ?: current.title,
-                        titleSummarized = true
-                    )
-                    sortAndSaveConversations()
+                val resolvedTitle = title?.trim()?.takeIf(String::isNotBlank)
+                if (resolvedTitle != null) {
+                    val index = conversations.indexOfFirst { it.id == id }
+                    if (index >= 0 && !conversations[index].titleSummarized) {
+                        val current = conversations[index]
+                        conversations[index] = current.copy(
+                            title = resolvedTitle,
+                            titleSummarized = true
+                        )
+                        sortAndSaveConversations()
+                    }
                 }
             } finally {
                 if (titleSummaryJobs[id] === coroutineContext[Job]) titleSummaryJobs.remove(id)
@@ -2645,22 +3057,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun sortAndSaveConversations(clearRecoveryMessageId: Long? = null) {
-        val sorted = conversations.sortedByDescending { it.updatedAt }
-        conversations.clear()
-        conversations.addAll(sorted)
-        scheduleConversationSave(sorted, clearRecoveryMessageId)
+        val alreadySorted = (0 until conversations.size - 1).all { i ->
+            conversations[i].updatedAt >= conversations[i + 1].updatedAt
+        }
+        val snapshot = if (alreadySorted) {
+            conversations.toList()
+        } else {
+            val sorted = conversations.sortedByDescending { it.updatedAt }
+            conversations.clear()
+            conversations.addAll(sorted)
+            sorted
+        }
+        scheduleConversationSave(snapshot, clearRecoveryMessageId)
     }
 
     private fun scheduleConversationSave(snapshot: List<Conversation>, clearRecoveryMessageId: Long? = null) {
         if (clearRecoveryMessageId != null) pendingStreamRecoveryClearId = clearRecoveryMessageId
-        val revision = ++conversationSaveRevision
+        latestConversationSnapshot = snapshot
+        val revision = conversationSaveRevision.incrementAndGet()
         viewModelScope.launch(Dispatchers.IO) {
-            conversationSaveMutex.withLock {
-                if (revision == conversationSaveRevision) {
-                    val pendingClear = pendingStreamRecoveryClearId
-                    conversationStore.save(snapshot, pendingClear)
-                    if (pendingStreamRecoveryClearId == pendingClear) pendingStreamRecoveryClearId = null
-                }
+            flushConversationSave(snapshot, revision)
+        }
+    }
+
+    private fun flushConversationSave(snapshot: List<Conversation>, revision: Long) {
+        synchronized(conversationSaveLock) {
+            if (revision == conversationSaveRevision.get() && persistedConversationRevision.get() < revision) {
+                val pendingClear = pendingStreamRecoveryClearId
+                conversationStore.save(snapshot, pendingClear)
+                persistedConversationRevision.set(revision)
+                if (pendingStreamRecoveryClearId == pendingClear) pendingStreamRecoveryClearId = null
             }
         }
     }
@@ -2669,12 +3095,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun stashCurrentDraft() {
         val key = currentChatKey()
+        chatSessionStore.saveDraftImages(key, chatAttachments)
         if (chatInput.isBlank()) chatDrafts.remove(key) else chatDrafts[key] = chatInput
     }
 
     private fun clearCurrentDraft() {
         chatInput = ""
         chatDrafts.remove(currentChatKey())
+        chatSessionStore.saveDraftImages(currentChatKey(), emptyList())
         scheduleSessionSave(immediate = true)
     }
 
@@ -2686,13 +3114,38 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val illustrationsSnapshot = newConversationIllustrationsEnabled
         sessionSaveJob = viewModelScope.launch(Dispatchers.IO) {
             if (!immediate) delay(220)
-            chatSessionStore.save(draftsSnapshot, activeKeySnapshot, illustrationsSnapshot)
+            synchronized(sessionSaveLock) {
+                ensureActive()
+                chatSessionStore.save(draftsSnapshot, activeKeySnapshot, illustrationsSnapshot)
+            }
         }
     }
 
     override fun onCleared() {
         stashCurrentDraft()
-        chatSessionStore.save(chatDrafts.toMap(), currentChatKey(), newConversationIllustrationsEnabled)
+        sessionSaveJob?.cancel()
+        synchronized(sessionSaveLock) {
+            chatSessionStore.save(chatDrafts.toMap(), currentChatKey(), newConversationIllustrationsEnabled)
+        }
+        if (systemPromptSaveJob?.isActive == true) {
+            systemPromptSaveJob?.cancel()
+            store.save(appConfig)
+            profilesWithUndecryptableKeys = store.profilesWithUndecryptableKeys()
+        }
+        val convRevision = conversationSaveRevision.get()
+        val convSnapshot = latestConversationSnapshot
+        if (convSnapshot != null && persistedConversationRevision.get() < convRevision) {
+            flushConversationSave(convSnapshot, convRevision)
+        }
+        if (!artworksLoaded && artworksMutatedBeforeLoad) {
+            artworksLoadJob?.cancel()
+            mergeLoadedArtworks(artworkStore.load(), scheduleAsyncPersist = false)
+        }
+        val artRevision = artworkSaveRevision.get()
+        val artSnapshot = latestArtworkSnapshot
+        if (artSnapshot != null && persistedArtworkRevision.get() < artRevision) {
+            flushArtworkSave(artSnapshot, artRevision)
+        }
         super.onCleared()
     }
 
@@ -2704,17 +3157,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         imageTaskStates[id]?.let { state -> imageTaskStates[id] = transform(state) }
     }
 
-    private fun persistArtworkSnapshot() {
-        val snapshot = images.toList()
-        val revision = ++artworkSaveRevision
-        viewModelScope.launch(Dispatchers.IO) {
-            artworkSaveMutex.withLock {
-                if (revision == artworkSaveRevision) artworkStore.save(snapshot)
+    private fun mergeLoadedArtworks(loaded: List<GeneratedImage>, scheduleAsyncPersist: Boolean = true) {
+        if (artworksLoaded) return
+        artworksLoaded = true
+        val existingIds = images.mapTo(hashSetOf()) { it.id }
+        val toAppend = loaded.filter { it.id !in existingIds && it.id !in deletedArtworkIdsBeforeLoad }
+        if (toAppend.isNotEmpty()) {
+            images.addAll(toAppend)
+        }
+        deletedArtworkIdsBeforeLoad.clear()
+        if (artworksMutatedBeforeLoad) {
+            artworksMutatedBeforeLoad = false
+            if (scheduleAsyncPersist) {
+                persistArtworkSnapshot()
+            } else {
+                latestArtworkSnapshot = images.toList()
+                artworkSaveRevision.incrementAndGet()
             }
         }
     }
 
-    private fun persist() = store.save(appConfig)
+    private fun persistArtworkSnapshot() {
+        if (!artworksLoaded) {
+            artworksMutatedBeforeLoad = true
+            return
+        }
+        val snapshot = images.toList()
+        latestArtworkSnapshot = snapshot
+        val revision = artworkSaveRevision.incrementAndGet()
+        viewModelScope.launch(Dispatchers.IO) {
+            flushArtworkSave(snapshot, revision)
+        }
+    }
+
+    private fun flushArtworkSave(snapshot: List<GeneratedImage>, revision: Long) {
+        synchronized(artworkSaveLock) {
+            if (revision == artworkSaveRevision.get() && persistedArtworkRevision.get() < revision) {
+                artworkStore.save(snapshot)
+                persistedArtworkRevision.set(revision)
+            }
+        }
+    }
+
+    private fun persist() {
+        systemPromptSaveJob?.cancel()
+        store.save(appConfig)
+        profilesWithUndecryptableKeys = store.profilesWithUndecryptableKeys()
+    }
 
     private fun friendlyError(error: Throwable): String {
         val raw = error.message.orEmpty()
@@ -2764,6 +3253,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         const val CHAT_IMAGE_MAX_DIMENSION = 2_048
         const val CHAT_IMAGE_JPEG_QUALITY = 88
         const val CHAT_IMAGE_REENCODE_BYTES = 3 * 1024 * 1024
+        const val CHAT_IMAGE_CACHE_DIR = "chat_images"
+        const val CHAT_IMAGE_CACHE_MAX_BYTES = 32L * 1024L * 1024L
         const val MAX_MANGA_IMAGES = MAX_MANGA_BATCH_IMAGES
         const val MANGA_RENDER_MAX_DIMENSION = 4_096
         const val MANGA_RENDER_JPEG_QUALITY = 94
@@ -2786,6 +3277,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             setOf("default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "off", "on")
         const val REASONING_DEFAULT = "default"
     }
+}
+
+private val FORK_TITLE_SUFFIX = Regex(""" · 分支(?: \d+)?$""")
+
+internal fun buildForkedConversationTitle(baseTitle: String, existingTitles: Collection<String>): String {
+    val cleanTitle = baseTitle.replace(FORK_TITLE_SUFFIX, "")
+    val base = "$cleanTitle · 分支"
+    val taken = existingTitles.toHashSet()
+    var candidate = base
+    var suffix = 2
+    while (candidate in taken) {
+        candidate = "$base ${suffix++}"
+    }
+    return candidate
 }
 
 /** 输入框上下文按钮背后的估算快照；全部是客户端本地估算，不等于供应商真实计费。 */

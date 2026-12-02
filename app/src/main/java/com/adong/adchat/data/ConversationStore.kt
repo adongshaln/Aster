@@ -2,23 +2,70 @@ package com.adong.adchat.data
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 
-class ConversationStore(context: Context) {
-    private val prefs = context.getSharedPreferences("adchat_conversations", Context.MODE_PRIVATE)
-    private val recoveryPrefs = context.getSharedPreferences("adchat_stream_recovery", Context.MODE_PRIVATE)
+/**
+ * Atomic per-conversation file persistence under `filesDir/conversations/`:
+ * - `index.json`: versioned metadata summary & ordering
+ * - `<safeId>.json`: complete JSON for a single conversation
+ * - `recovery.json`: in-flight stream recovery checkpoint
+ *
+ * Legacy SharedPreferences blobs (`adchat_conversations` / `conversations_v1` and
+ * `adchat_stream_recovery` / `active_stream_v1`) are migrated once with full write + read-back
+ * verification before the old keys are removed.
+ */
+class ConversationStore internal constructor(
+    private val dir: File,
+    private val prefs: SharedPreferences,
+    private val recoveryPrefs: SharedPreferences
+) {
+    constructor(context: Context) : this(
+        dir = File(context.applicationContext.filesDir, DIR_NAME),
+        prefs = context.applicationContext.getSharedPreferences(LEGACY_PREFS_NAME, Context.MODE_PRIVATE),
+        recoveryPrefs = context.applicationContext.getSharedPreferences(LEGACY_RECOVERY_PREFS_NAME, Context.MODE_PRIVATE)
+    )
+
+    private val dirLock: Any = lockFor(dir)
+    private val lastSavedSignatureById = ConcurrentHashMap<String, String>()
+    private val lastSavedSnapshotById = ConcurrentHashMap<String, Conversation>()
+    @Volatile private var lastIndexSignature: String? = null
 
     @SuppressLint("ApplySharedPref")
-    fun load(): List<Conversation> {
-        val stored = decodeConversations(prefs.getString(KEY, "[]").orEmpty()).toMutableList()
-        val recoveryRaw = recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() }
-        val recovery = recoveryRaw
-            ?.let { raw -> runCatching { decodeConversation(JSONObject(raw)) }.getOrNull() }
-            ?.takeIf { it.messages.isNotEmpty() }
-        if (recoveryRaw != null && recovery == null) {
-            recoveryPrefs.edit().remove(RECOVERY_KEY).apply()
+    fun load(): List<Conversation> = synchronized(dirLock) {
+        val migrationFallback = migrateLegacyConversationsIfNeeded()
+        migrateLegacyRecoveryIfNeeded()
+
+        val loadedById = linkedMapOf<String, Conversation>()
+        val loadedRawSignatureById = hashMapOf<String, String>()
+        listConversationFiles().forEach { file ->
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+            val decoded = runCatching { decodeConversation(JSONObject(raw)) }
+                .getOrNull()
+                ?.takeIf { it.id.isNotBlank() }
+                ?: return@forEach
+            val previous = loadedById[decoded.id]
+            if (previous == null || decoded.updatedAt >= previous.updatedAt) {
+                loadedById[decoded.id] = decoded
+                loadedRawSignatureById[decoded.id] = sha256Hex(raw)
+            }
         }
+        // Keep any legacy conversations in memory if a previous migration failed verification.
+        migrationFallback.forEach { fallback ->
+            if (fallback.id.isNotBlank() && fallback.id !in loadedById) {
+                loadedById[fallback.id] = fallback
+            }
+        }
+
+        val stored = loadedById.values.toMutableList()
+        var indexDirty = false
+
+        val recovery = readRecoveryConversation()
         if (recovery != null) {
             val index = stored.indexOfFirst { it.id == recovery.id }
             val existing = stored.getOrNull(index)
@@ -44,65 +91,513 @@ class ConversationStore(context: Context) {
                 recoveryMerged = true
             }
             if (recoveryMerged) {
-                val committed = prefs.edit()
-                    .putString(KEY, encodeConversations(stored).toString())
-                    .commit()
-                if (committed) recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+                val persisted = runCatching {
+                    val encoded = encodeConversation(restored, includeStreaming = false).toString()
+                    atomicWrite(conversationFile(restored.id), encoded)
+                    loadedRawSignatureById[restored.id] = sha256Hex(encoded)
+                    indexDirty = true
+                }.isSuccess
+                if (persisted) {
+                    clearRecoveryInternal()
+                }
             } else {
-                recoveryPrefs.edit().remove(RECOVERY_KEY).apply()
+                clearRecoveryInternal()
             }
         }
-        return stored.sortedByDescending { it.updatedAt }
+
+        val deduped = dedupeIds(stored)
+        deduped.forEachIndexed { idx, conversation ->
+            val before = stored[idx]
+            if (conversation !== before) {
+                runCatching {
+                    val encoded = encodeConversation(conversation, includeStreaming = false).toString()
+                    atomicWrite(conversationFile(conversation.id), encoded)
+                    loadedRawSignatureById[conversation.id] = sha256Hex(encoded)
+                    indexDirty = true
+                }
+            }
+        }
+
+        val sorted = deduped.sortedByDescending { it.updatedAt }
+        if (indexDirty || (sorted.isNotEmpty() && !indexFile().isFile)) {
+            runCatching { writeIndex(sorted) }
+        }
+
+        lastSavedSnapshotById.clear()
+        lastSavedSignatureById.clear()
+        sorted.forEach { conversation ->
+            lastSavedSnapshotById[conversation.id] = conversation
+            loadedRawSignatureById[conversation.id]?.let { sig ->
+                lastSavedSignatureById[conversation.id] = sig
+            }
+        }
+        sorted
     }
 
     @SuppressLint("ApplySharedPref")
-    fun save(conversations: List<Conversation>, clearRecoveryMessageId: Long? = null) {
-        val editor = prefs.edit().putString(KEY, encodeConversations(conversations).toString())
-        if (clearRecoveryMessageId != null) {
-            // These are separate preference files. Keep the recovery checkpoint until the
-            // completed conversation is durable; two apply() calls can reach disk out of order.
-            if (editor.commit() && recoveryMessageId() == clearRecoveryMessageId) {
-                recoveryPrefs.edit().remove(RECOVERY_KEY).apply()
+    fun save(conversations: List<Conversation>, clearRecoveryMessageId: Long? = null) = synchronized(dirLock) {
+        val retained = selectRetainedConversations(conversations)
+        val retainedFiles = HashSet<String>(retained.size)
+        var anyFileChanged = false
+
+        retained.forEach { conversation ->
+            if (conversation.id.isBlank()) return@forEach
+            val file = conversationFile(conversation.id)
+            retainedFiles += file.name
+            if (writeConversationIfDirty(conversation, file)) {
+                anyFileChanged = true
             }
+        }
+
+        // Remove files belonging to deleted or evicted conversations.
+        listConversationFiles().forEach { file ->
+            if (file.name !in retainedFiles) {
+                if (file.delete()) {
+                    anyFileChanged = true
+                }
+            }
+        }
+        val retainedIds = retained.mapTo(HashSet(retained.size)) { it.id }
+        lastSavedSnapshotById.keys.retainAll(retainedIds)
+        lastSavedSignatureById.keys.retainAll(retainedIds)
+
+        val sorted = retained.sortedByDescending { it.updatedAt }
+        if (anyFileChanged || !indexFile().isFile || hasIndexChanged(sorted)) {
+            writeIndex(sorted)
+        }
+
+        if (clearRecoveryMessageId != null && recoveryMessageIdInternal() == clearRecoveryMessageId) {
+            clearRecoveryInternal()
+        }
+    }
+
+    /** Atomically writes one conversation file (skipping disk I/O if unchanged) and updates `index.json`. */
+    fun saveConversation(conversation: Conversation) = synchronized(dirLock) {
+        if (conversation.id.isBlank()) return@synchronized
+        val file = conversationFile(conversation.id)
+        val changed = writeConversationIfDirty(conversation, file)
+        val summaries = readOrRebuildIndexSummaries().toMutableList()
+        val updatedSummary = summaryOf(conversation)
+        val existingIdx = summaries.indexOfFirst { it.id == conversation.id }
+        val summaryChanged = if (existingIdx >= 0) {
+            val prev = summaries[existingIdx]
+            summaries[existingIdx] = updatedSummary
+            prev != updatedSummary
         } else {
-            editor.apply()
+            summaries += updatedSummary
+            true
+        }
+        if (changed || summaryChanged || !indexFile().isFile) {
+            writeIndexSummaries(summaries.sortedByDescending { it.updatedAt })
+        }
+    }
+
+    /** Deletes a single conversation file, updates `index.json`, and clears any matching recovery checkpoint. */
+    @SuppressLint("ApplySharedPref")
+    fun deleteConversationFile(id: String) = synchronized(dirLock) {
+        if (id.isBlank()) return@synchronized
+        val file = conversationFile(id)
+        if (file.exists()) {
+            file.delete()
+        }
+        lastSavedSnapshotById.remove(id)
+        lastSavedSignatureById.remove(id)
+        clearRecoveryForConversationInternal(id)
+
+        val summaries = readOrRebuildIndexSummaries().filterNot { it.id == id }
+        if (indexFile().isFile || summaries.isNotEmpty()) {
+            writeIndexSummaries(summaries.sortedByDescending { it.updatedAt })
         }
     }
 
     @SuppressLint("ApplySharedPref")
-    fun saveStreamRecovery(conversation: Conversation) {
-        // This runs on Dispatchers.IO and intentionally commits a paid partial response
+    fun saveStreamRecovery(conversation: Conversation) = synchronized(dirLock) {
+        // This runs on Dispatchers.IO and atomically persists a paid partial response
         // before acknowledging the checkpoint to the streaming loop.
-        recoveryPrefs.edit().putString(RECOVERY_KEY, encodeConversation(conversation, includeStreaming = true).toString()).commit()
+        val encoded = encodeConversation(conversation, includeStreaming = true).toString()
+        atomicWrite(recoveryFile(), encoded)
+        if (recoveryPrefs.contains(RECOVERY_KEY)) {
+            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+        }
     }
 
-    private fun recoveryMessageId(): Long? {
-        val raw = recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
+    /** Clears both the new `recovery.json` and legacy `adchat_stream_recovery` if they match [conversationId]. */
+    @SuppressLint("ApplySharedPref")
+    fun clearRecoveryForConversation(conversationId: String) = synchronized(dirLock) {
+        clearRecoveryForConversationInternal(conversationId)
+    }
+
+    /** Unconditionally clears both new and legacy recovery checkpoints. */
+    @SuppressLint("ApplySharedPref")
+    fun clearRecovery() = synchronized(dirLock) {
+        clearRecoveryInternal()
+    }
+
+    internal fun conversationFile(id: String): File = File(dir, safeFileName(id))
+
+    internal fun indexFile(): File = File(dir, INDEX_FILE)
+
+    internal fun recoveryFile(): File = File(dir, RECOVERY_FILE)
+
+    private fun writeConversationIfDirty(conversation: Conversation, file: File): Boolean {
+        val prevSnapshot = lastSavedSnapshotById[conversation.id]
+        if (prevSnapshot != null && prevSnapshot == conversation && file.isFile) {
+            return false
+        }
+        val encoded = encodeConversation(conversation, includeStreaming = false).toString()
+        val signature = sha256Hex(encoded)
+        if (lastSavedSignatureById[conversation.id] == signature && file.isFile) {
+            lastSavedSnapshotById[conversation.id] = conversation
+            return false
+        }
+        atomicWrite(file, encoded)
+        lastSavedSignatureById[conversation.id] = signature
+        lastSavedSnapshotById[conversation.id] = conversation
+        return true
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun migrateLegacyConversationsIfNeeded(): List<Conversation> {
+        val legacyRaw = prefs.getString(KEY, null) ?: return emptyList()
+        if (legacyRaw.isBlank()) {
+            prefs.edit().remove(KEY).commit()
+            return emptyList()
+        }
+        val array = runCatching { JSONArray(legacyRaw) }.getOrNull() ?: return emptyList()
+        val expectedById = linkedMapOf<String, Conversation>()
+        for (i in 0 until array.length()) {
+            val item = array.optJSONObject(i) ?: continue
+            val decoded = runCatching { decodeConversation(item) }.getOrNull()
+                ?.takeIf { it.id.isNotBlank() }
+                ?: continue
+            val prev = expectedById[decoded.id]
+            if (prev == null || decoded.updatedAt >= prev.updatedAt) {
+                expectedById[decoded.id] = decoded
+            }
+        }
+        if (expectedById.isEmpty()) {
+            if (array.length() == 0) {
+                prefs.edit().remove(KEY).commit()
+            }
+            return emptyList()
+        }
+
+        dir.mkdirs()
+        var allOk = true
+        expectedById.forEach { (id, conversation) ->
+            val file = conversationFile(id)
+            val alreadyValid = file.isFile && readValidConversation(file)?.id == id
+            if (!alreadyValid) {
+                val writeResult = runCatching {
+                    val encoded = encodeConversation(conversation, includeStreaming = false).toString()
+                    atomicWrite(file, encoded)
+                }
+                if (writeResult.isFailure) {
+                    allOk = false
+                }
+            }
+        }
+
+        if (allOk) {
+            val allOnDisk = listConversationFiles().mapNotNull(::readValidConversation)
+            val indexWrite = runCatching { writeIndex(allOnDisk.sortedByDescending { it.updatedAt }) }
+            if (indexWrite.isFailure) {
+                allOk = false
+            }
+        }
+
+        // Strict read-back verification before touching the legacy SharedPreferences blob.
+        if (allOk) {
+            for (id in expectedById.keys) {
+                val verified = readValidConversation(conversationFile(id))
+                if (verified == null || verified.id != id) {
+                    allOk = false
+                    break
+                }
+            }
+        }
+        if (allOk) {
+            val verifiedIndexIds = readIndexIds()
+            if (verifiedIndexIds == null || !verifiedIndexIds.containsAll(expectedById.keys)) {
+                allOk = false
+            }
+        }
+
+        return if (allOk) {
+            prefs.edit().remove(KEY).commit()
+            emptyList()
+        } else {
+            expectedById.values.toList()
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun migrateLegacyRecoveryIfNeeded() {
+        val legacyRaw = recoveryPrefs.getString(RECOVERY_KEY, null) ?: return
+        if (legacyRaw.isBlank()) {
+            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+            return
+        }
+        val legacyRecovery = runCatching { decodeConversation(JSONObject(legacyRaw)) }
+            .getOrNull()
+            ?.takeIf { it.id.isNotBlank() && it.messages.isNotEmpty() }
+        if (legacyRecovery == null) {
+            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+            return
+        }
+
+        val target = recoveryFile()
+        val existingNew = readValidConversation(target)?.takeIf { it.messages.isNotEmpty() }
+        val shouldWrite = existingNew == null || legacyRecovery.updatedAt > existingNew.updatedAt
+        val migratedOk = runCatching {
+            if (shouldWrite) {
+                atomicWrite(target, encodeConversation(legacyRecovery, includeStreaming = true).toString())
+            }
+            val verified = readValidConversation(target)
+            verified != null && verified.messages.isNotEmpty() &&
+                (if (shouldWrite) verified.id == legacyRecovery.id && verified.messages.size == legacyRecovery.messages.size else true)
+        }.getOrDefault(false)
+
+        if (migratedOk) {
+            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+        }
+    }
+
+    private fun readRecoveryConversation(): Conversation? {
+        val file = recoveryFile()
+        if (file.isFile) {
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+            val parsed = raw?.let { runCatching { decodeConversation(JSONObject(it)) }.getOrNull() }
+                ?.takeIf { it.messages.isNotEmpty() }
+            if (raw != null && parsed == null) {
+                file.delete()
+            }
+            if (parsed != null) return parsed
+        }
+        val legacyRaw = recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
+        val parsed = runCatching { decodeConversation(JSONObject(legacyRaw)) }
+            .getOrNull()
+            ?.takeIf { it.messages.isNotEmpty() }
+        if (parsed == null) {
+            clearRecoveryInternal()
+        }
+        return parsed
+    }
+
+    private fun recoveryMessageIdInternal(): Long? {
+        val fileRaw = recoveryFile().takeIf { it.isFile }
+            ?.let { runCatching { it.readText(Charsets.UTF_8) }.getOrNull() }
+            ?.takeIf { it.isNotBlank() }
+        val raw = fileRaw ?: recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
         return runCatching {
             val messages = JSONObject(raw).optJSONArray("messages") ?: return@runCatching null
+            if (messages.length() == 0) return@runCatching null
             messages.optJSONObject(messages.length() - 1)?.optLong("id")
         }.getOrNull()
     }
 
-    private fun decodeConversations(raw: String): List<Conversation> = runCatching {
-        val array = JSONArray(raw)
-        buildList {
-            for (i in 0 until array.length()) {
-                array.optJSONObject(i)
-                    ?.let(::decodeConversation)
-                    ?.takeIf { it.id.isNotBlank() }
-                    ?.let(::add)
+    @SuppressLint("ApplySharedPref")
+    private fun clearRecoveryInternal() {
+        val file = recoveryFile()
+        if (file.exists()) {
+            file.delete()
+        }
+        if (recoveryPrefs.contains(RECOVERY_KEY)) {
+            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+        }
+    }
+
+    @SuppressLint("ApplySharedPref")
+    private fun clearRecoveryForConversationInternal(conversationId: String) {
+        val file = recoveryFile()
+        if (file.isFile) {
+            val matchesFile = runCatching {
+                JSONObject(file.readText(Charsets.UTF_8)).optString("id") == conversationId
+            }.getOrDefault(false)
+            if (matchesFile) {
+                file.delete()
             }
         }
-    }.getOrDefault(emptyList())
+        val legacyRaw = recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() }
+        if (legacyRaw != null) {
+            val matchesLegacy = runCatching {
+                JSONObject(legacyRaw).optString("id") == conversationId
+            }.getOrDefault(false)
+            if (matchesLegacy) {
+                recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+            }
+        }
+    }
+
+    private fun dedupeIds(conversations: List<Conversation>): List<Conversation> {
+        conversations.forEach { conversation ->
+            conversation.messages.forEach { message ->
+                ChatMessageIds.observe(message.id)
+            }
+        }
+        return conversations.map { conversation ->
+            val seen = HashSet<Long>(conversation.messages.size)
+            if (conversation.messages.all { seen.add(it.id) }) {
+                conversation
+            } else {
+                val unique = HashSet<Long>(conversation.messages.size)
+                val fixed = conversation.messages.map { message ->
+                    if (unique.add(message.id)) {
+                        message
+                    } else {
+                        message.copy(id = ChatMessageIds.next()).also { unique.add(it.id) }
+                    }
+                }
+                conversation.copy(messages = fixed)
+            }
+        }
+    }
+
+    private fun listConversationFiles(): List<File> =
+        dir.listFiles { file ->
+            file.isFile &&
+                file.name.endsWith(".json") &&
+                file.name != INDEX_FILE &&
+                file.name != RECOVERY_FILE
+        }.orEmpty().toList()
+
+    private fun readValidConversation(file: File): Conversation? {
+        if (!file.isFile) return null
+        return runCatching {
+            decodeConversation(JSONObject(file.readText(Charsets.UTF_8)))
+        }.getOrNull()?.takeIf { it.id.isNotBlank() }
+    }
+
+    private fun selectRetainedConversations(conversations: List<Conversation>): List<Conversation> {
+        val deduplicated = linkedMapOf<String, Conversation>()
+        conversations.forEach { conversation ->
+            if (conversation.id.isNotBlank()) {
+                deduplicated[conversation.id] = conversation
+            }
+        }
+        val list = deduplicated.values.toList()
+        val protected = list.filter { it.pinned || it.archived || it.favorite }
+        val recent = list.filterNot { it.pinned || it.archived || it.favorite }
+            .sortedByDescending { it.updatedAt }
+            .take(MAX_CONVERSATIONS)
+        return protected + recent
+    }
+
+    private data class IndexSummary(
+        val id: String,
+        val fileName: String,
+        val title: String,
+        val createdAt: Long,
+        val updatedAt: Long,
+        val pinned: Boolean,
+        val archived: Boolean,
+        val favorite: Boolean,
+        val messageCount: Int
+    )
+
+    private fun summaryOf(conversation: Conversation) = IndexSummary(
+        id = conversation.id,
+        fileName = safeFileName(conversation.id),
+        title = conversation.title,
+        createdAt = conversation.createdAt,
+        updatedAt = conversation.updatedAt,
+        pinned = conversation.pinned,
+        archived = conversation.archived,
+        favorite = conversation.favorite,
+        messageCount = conversation.messages.count { !it.isStreaming }
+    )
+
+    private fun encodeIndex(summaries: List<IndexSummary>): String = JSONObject()
+        .put("version", INDEX_VERSION)
+        .put("items", JSONArray().apply {
+            summaries.forEach { item ->
+                put(JSONObject()
+                    .put("id", item.id)
+                    .put("fileName", item.fileName)
+                    .put("title", item.title)
+                    .put("createdAt", item.createdAt)
+                    .put("updatedAt", item.updatedAt)
+                    .put("pinned", item.pinned)
+                    .put("archived", item.archived)
+                    .put("favorite", item.favorite)
+                    .put("messageCount", item.messageCount))
+            }
+        })
+        .toString()
+
+    private fun hasIndexChanged(conversations: List<Conversation>): Boolean {
+        val encoded = encodeIndex(conversations.map(::summaryOf))
+        return sha256Hex(encoded) != lastIndexSignature
+    }
+
+    private fun writeIndex(conversations: List<Conversation>) {
+        writeIndexSummaries(conversations.map(::summaryOf))
+    }
+
+    private fun writeIndexSummaries(summaries: List<IndexSummary>) {
+        val encoded = encodeIndex(summaries)
+        val signature = sha256Hex(encoded)
+        if (signature == lastIndexSignature && indexFile().isFile) return
+        atomicWrite(indexFile(), encoded)
+        lastIndexSignature = signature
+    }
+
+    private fun readIndexIds(): Set<String>? = runCatching<Set<String>?> {
+        val file = indexFile()
+        if (!file.isFile) return@runCatching null
+        val root = JSONObject(file.readText(Charsets.UTF_8))
+        if (root.optInt("version", 0) != INDEX_VERSION) return@runCatching null
+        val items = root.optJSONArray("items") ?: return@runCatching null
+        buildSet {
+            for (i in 0 until items.length()) {
+                val id = items.optJSONObject(i)?.optString("id").orEmpty()
+                if (id.isNotBlank()) add(id)
+            }
+        }
+    }.getOrNull()
+
+    private fun readOrRebuildIndexSummaries(): List<IndexSummary> {
+        val file = indexFile()
+        if (file.isFile) {
+            val parsed = runCatching {
+                val root = JSONObject(file.readText(Charsets.UTF_8))
+                val items = root.optJSONArray("items") ?: JSONArray()
+                buildList {
+                    for (i in 0 until items.length()) {
+                        val obj = items.optJSONObject(i) ?: continue
+                        val id = obj.optString("id")
+                        if (id.isBlank()) continue
+                        add(IndexSummary(
+                            id = id,
+                            fileName = obj.optString("fileName").ifBlank { safeFileName(id) },
+                            title = obj.optString("title"),
+                            createdAt = obj.optLong("createdAt"),
+                            updatedAt = obj.optLong("updatedAt"),
+                            pinned = obj.optBoolean("pinned"),
+                            archived = obj.optBoolean("archived"),
+                            favorite = obj.optBoolean("favorite"),
+                            messageCount = obj.optInt("messageCount")
+                        ))
+                    }
+                }
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        return listConversationFiles().mapNotNull(::readValidConversation).map(::summaryOf)
+    }
 
     private fun decodeConversation(item: JSONObject): Conversation {
         val messagesJson = item.optJSONArray("messages") ?: JSONArray()
         val messages = buildList {
             for (j in 0 until messagesJson.length()) {
                 val message = messagesJson.optJSONObject(j) ?: continue
+                val messageId = if (message.has("id") && !message.isNull("id")) {
+                    message.optLong("id")
+                } else {
+                    ChatMessageIds.next()
+                }
                 add(ChatMessage(
-                    id = message.optLong("id", System.nanoTime()),
+                    id = messageId,
                     role = message.optString("role"),
                     content = message.optString("content"),
                     reasoning = message.optString("reasoning"),
@@ -118,6 +613,7 @@ class ConversationStore(context: Context) {
                     isContinuation = message.optBoolean("isContinuation"),
                     attachments = decodeAttachments(message.optJSONArray("attachments")),
                     isError = message.optBoolean("isError"),
+                    failedBeforeDispatch = message.optBoolean("failedBeforeDispatch"),
                     isStreaming = false,
                     isInterrupted = message.optBoolean("isInterrupted"),
                     isStopped = message.optBoolean("isStopped"),
@@ -156,16 +652,6 @@ class ConversationStore(context: Context) {
         )
     }
 
-    private fun encodeConversations(conversations: List<Conversation>): JSONArray = JSONArray().apply {
-        val protected = conversations.filter { it.pinned || it.archived || it.favorite }
-        val recent = conversations.filterNot { it.pinned || it.archived || it.favorite }
-            .sortedByDescending { it.updatedAt }
-            .take(MAX_CONVERSATIONS)
-        (protected + recent).forEach { conversation ->
-            put(encodeConversation(conversation, includeStreaming = false))
-        }
-    }
-
     private fun encodeConversation(conversation: Conversation, includeStreaming: Boolean): JSONObject = JSONObject()
         .put("id", conversation.id)
         .put("title", conversation.title)
@@ -198,6 +684,7 @@ class ConversationStore(context: Context) {
                     .put("isContinuation", message.isContinuation)
                     .put("attachments", encodeAttachments(message.attachments))
                     .put("isError", message.isError)
+                    .apply { if (message.failedBeforeDispatch) put("failedBeforeDispatch", true) }
                     .put("isInterrupted", message.isInterrupted)
                     .put("isStopped", message.isStopped)
                     .put("streamRecoveryCount", message.streamRecoveryCount)
@@ -210,36 +697,6 @@ class ConversationStore(context: Context) {
                     .put("illustration", message.illustration?.toJson()))
             }
         })
-
-    private fun encodeAttachments(attachments: List<ChatImageAttachment>): JSONArray = JSONArray().apply {
-        attachments.forEach { attachment ->
-            put(JSONObject()
-                .put("id", attachment.id)
-                .put("uri", attachment.uri)
-                .put("name", attachment.name)
-                .put("mimeType", attachment.mimeType)
-                .put("size", attachment.size)
-                .put("width", attachment.width)
-                .put("height", attachment.height))
-        }
-    }
-
-    private fun decodeAttachments(array: JSONArray?): List<ChatImageAttachment> = buildList {
-        if (array == null) return@buildList
-        for (index in 0 until array.length()) {
-            val item = array.optJSONObject(index) ?: continue
-            val uri = item.optString("uri").takeIf { it.isNotBlank() } ?: continue
-            add(ChatImageAttachment(
-                id = item.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
-                uri = uri,
-                name = item.optString("name").ifBlank { "image" },
-                mimeType = item.optString("mimeType").ifBlank { "image/jpeg" },
-                size = item.optLong("size"),
-                width = item.optInt("width"),
-                height = item.optInt("height")
-            ))
-        }
-    }
 
     private fun encodeCitations(citations: List<ChatCitation>): JSONArray = JSONArray().apply {
         citations.forEach { citation ->
@@ -346,11 +803,61 @@ class ConversationStore(context: Context) {
         providerUsageReported = item.optBoolean("providerUsageReported")
     )
 
-    private companion object {
+    internal companion object {
+        const val LEGACY_PREFS_NAME = "adchat_conversations"
+        const val LEGACY_RECOVERY_PREFS_NAME = "adchat_stream_recovery"
         const val KEY = "conversations_v1"
         const val RECOVERY_KEY = "active_stream_v1"
-        const val MAX_CONVERSATIONS = 100
-        const val MAX_TAGS = 5
-        const val MAX_TAG_LENGTH = 24
+        const val DIR_NAME = "conversations"
+        const val INDEX_FILE = "index.json"
+        const val RECOVERY_FILE = "recovery.json"
+        const val INDEX_VERSION = 1
+        private const val MAX_CONVERSATIONS = 100
+        private const val MAX_TAGS = 5
+        private const val MAX_TAG_LENGTH = 24
+        private val SAFE_SIMPLE_ID = Regex("^[A-Za-z0-9_-]{1,80}$")
+        private val RESERVED_NAMES = setOf("index", "recovery")
+        private val dirLocks = ConcurrentHashMap<String, Any>()
+
+        private fun lockFor(dir: File): Any {
+            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            return dirLocks.computeIfAbsent(key) { Any() }
+        }
+
+        internal fun safeFileName(id: String): String {
+            if (SAFE_SIMPLE_ID.matches(id) && id.lowercase() !in RESERVED_NAMES) {
+                return "$id.json"
+            }
+            val prefix = id.replace(Regex("[^A-Za-z0-9_-]"), "_").trim('_').take(24).ifBlank { "id" }
+            return "conv_${prefix}_${sha256Hex(id).take(16)}.json"
+        }
+
+        internal fun sha256Hex(value: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            val chars = CharArray(digest.size * 2)
+            val hex = "0123456789abcdef"
+            for (i in digest.indices) {
+                val b = digest[i].toInt() and 0xff
+                chars[i * 2] = hex[b ushr 4]
+                chars[i * 2 + 1] = hex[b and 0x0f]
+            }
+            return String(chars)
+        }
+
+        /** Writes via sibling `.tmp` + `fd.sync()` + atomic `renameTo` so readers never observe torn files. */
+        internal fun atomicWrite(file: File, content: String) {
+            file.parentFile?.mkdirs()
+            val temp = File(file.parentFile, "${file.name}.tmp")
+            val bytes = content.toByteArray(Charsets.UTF_8)
+            FileOutputStream(temp).use { out ->
+                out.write(bytes)
+                out.flush()
+                out.fd.sync()
+            }
+            if (!temp.renameTo(file)) {
+                if (file.exists()) file.delete()
+                check(temp.renameTo(file)) { "无法原子写入 ${file.name}" }
+            }
+        }
     }
 }

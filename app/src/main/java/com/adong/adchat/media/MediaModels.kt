@@ -1,5 +1,6 @@
 package com.adong.adchat.media
 
+import androidx.compose.runtime.Immutable
 import java.io.File
 import java.util.UUID
 
@@ -20,6 +21,7 @@ data class MediaInput(
     val mediaId: String
 )
 
+@Immutable
 data class MediaVariant(
     val id: String,
     val label: String,
@@ -37,6 +39,7 @@ data class MediaVariant(
     val variantUserAgent: String? = null
 )
 
+@Immutable
 data class ResolvedMedia(
     val videoId: String,
     val title: String,
@@ -87,6 +90,7 @@ data class DouyinResolveRequest(
     val message: String = "正在建立安全解析环境"
 )
 
+@Immutable
 data class MediaDownloadRecord(
     val id: String = UUID.randomUUID().toString(),
     val videoId: String,
@@ -106,6 +110,7 @@ data class MediaDownloadRecord(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class MediaDownloadProgress(
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = 0L,

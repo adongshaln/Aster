@@ -12,7 +12,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.adong.adchat.data.applyNetworkTrust
+import com.adong.adchat.data.SharedHttp
 import com.adong.adchat.data.withCancellableResponse
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -21,11 +21,13 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 class RemoteMediaResolver internal constructor(
-    private val client: OkHttpClient = defaultClient(),
+    client: OkHttpClient? = null,
     private val biliAuthProvider: () -> BilibiliTvSession? = { BilibiliTvAuthStore.currentSession() }
 ) {
-    constructor() : this(defaultClient())
-    constructor(biliAuthProvider: () -> BilibiliTvSession?) : this(defaultClient(), biliAuthProvider)
+    constructor() : this(null)
+    constructor(biliAuthProvider: () -> BilibiliTvSession?) : this(null, biliAuthProvider)
+
+    private val client: OkHttpClient by lazy { client ?: defaultClient }
 
     @Volatile private var biliCookieHeader: String = ""
 
@@ -669,15 +671,16 @@ class RemoteMediaResolver internal constructor(
     }
 
     private companion object {
-        private fun defaultClient(): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .callTimeout(35, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .applyNetworkTrust()
-            .build()
+        private val defaultClient: OkHttpClient by lazy {
+            SharedHttp.baseClient.newBuilder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .callTimeout(35, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
 
         const val MOBILE_USER_AGENT = "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36 (KHTML, like Gecko) Chrome Mobile Safari/537.36"
         const val DESKTOP_USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"

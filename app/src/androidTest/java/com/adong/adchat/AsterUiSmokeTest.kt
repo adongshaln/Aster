@@ -2,6 +2,8 @@ package com.adong.adchat
 
 import android.graphics.Bitmap
 import android.view.KeyEvent
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.view.ViewCompat
@@ -26,13 +28,14 @@ class AsterUiSmokeTest {
         lateinit var vm: MainViewModel
         rule.runOnIdle {
             vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
+            vm.skipUserNamePrompt()
             vm.newConversation()
             vm.selectChatModel(vm.chatProfile.id, "gpt-5.6")
         }
-        rule.onNodeWithText("理清思路").assertIsDisplayed()
+        rule.onNodeWithText("一起想想").assertIsDisplayed()
         screenshot("01-chat-home")
         val compactHeight = rule.onNodeWithTag("chat-composer").fetchSemanticsNode().boundsInRoot.height
-        rule.onNodeWithText("理清思路").performClick()
+        rule.onNodeWithText("一起想想").performClick()
         rule.onNodeWithTag("chat-input").assertIsFocused()
         rule.waitUntil(10_000) { imeVisible() }
         rule.runOnIdle {
@@ -55,7 +58,7 @@ class AsterUiSmokeTest {
                 ChatMessage(role = "assistant", content = "## 从一个值得解决的问题开始\n\n先把目标缩小到：**一周内，做出自己愿意每天使用的东西。**\n\n1. 找到日常生活里一个反复出现的小麻烦。\n2. 只保留解决它所需的核心操作。\n3. 做出第一版，在真实使用中慢慢打磨。\n\n> 质感，来自每一个被认真对待的细节。", model = "gpt-5.6")
             ))
         }
-        rule.onNodeWithText("复制").assertExists()
+        rule.onAllNodesWithContentDescription("复制").assertCountEquals(2)
         screenshot("03-chat-reading")
         rule.onNodeWithContentDescription("打开侧栏").performClick()
         screenshot("04-navigation")
@@ -87,9 +90,34 @@ class AsterUiSmokeTest {
         screenshot("10-assistant-settings")
     }
 
+    @Test fun scrollingWideCodeAndTablesKeepsTheDrawerClosed() {
+        val code = "val route = " + "walkEast().".repeat(35)
+        val table = "| 路标 | 方向 | 建筑 | 距离 | 河岸 | 路面 |\n|---|---|---|---|---|---|\n" +
+            "| 旧城钟楼 | 沿街向东 | 石桥入口 | 一千二百米 | 南岸步道 | 花岗岩路面 |"
+        rule.runOnIdle {
+            val vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
+            vm.skipUserNamePrompt()
+            vm.newConversation()
+            vm.messages += ChatMessage(role = "assistant", content = "```kotlin\n$code\n```\n\n$table")
+        }
+        val range = SemanticsProperties.HorizontalScrollAxisRange
+        val wide = rule.onAllNodes(SemanticsMatcher("有可横向滚动的内容") { node ->
+            (node.config.getOrNull(range)?.maxValue?.invoke() ?: 0f) > 0f
+        })
+        wide.assertCountEquals(2)
+        for (index in 0..1) {
+            val reader = wide[index]
+            reader.performTouchInput { swipeLeft(startX = width * .80f, endX = width * .22f) }
+            assertTrue(reader.fetchSemanticsNode().config[range].value() > 0f)
+            reader.performTouchInput { swipeRight(startX = width * .22f, endX = width * .80f) }
+            rule.onNodeWithContentDescription("关闭侧栏").assertIsNotDisplayed()
+            rule.onNodeWithTag("chat-composer").assertIsDisplayed()
+        }
+    }
+
     @Test fun settingsEditorKeepsAdvancedOptionsCollapsed() {
-        val profileName = rule.runOnIdle {
-            ViewModelProvider(rule.activity)[MainViewModel::class.java].profiles.first().name
+        rule.runOnIdle {
+            ViewModelProvider(rule.activity)[MainViewModel::class.java].skipUserNamePrompt()
         }
         rule.onNodeWithContentDescription("打开侧栏").performClick()
         rule.onNodeWithText("设置").performClick()
@@ -97,12 +125,14 @@ class AsterUiSmokeTest {
         screenshot("11-settings-home")
         rule.onNodeWithText("服务与连接").performClick()
         rule.onNodeWithText("我的服务").performScrollTo().assertIsDisplayed()
-        rule.onAllNodesWithText(profileName)[0].performScrollTo().performClick()
-        rule.onNodeWithText("连接信息").assertIsDisplayed()
+        rule.onAllNodesWithContentDescription("更多")[0].performScrollTo().performClick()
+        rule.onNodeWithText("地址、密钥与模型参数").performClick()
+        rule.onNodeWithText("连接信息").performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("GPT-5.6 Sol 优化").assertDoesNotExist()
         rule.onNodeWithText("额外请求头").assertDoesNotExist()
         screenshot("12-settings-editor")
-        rule.onNodeWithText("高级设置").performScrollTo().performClick()
+        rule.onNodeWithTag("profile-editor-list").performScrollToNode(hasText("高级设置"))
+        rule.onNode(hasText("高级设置") and hasClickAction()).performClick()
         rule.onNodeWithText("额外请求头").performScrollTo().assertIsDisplayed()
         screenshot("13-settings-advanced")
         rule.onNodeWithContentDescription("返回").performClick()

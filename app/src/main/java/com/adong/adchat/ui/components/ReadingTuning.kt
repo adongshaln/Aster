@@ -1,10 +1,9 @@
 package com.adong.adchat.ui.components
 
-/**
- * Centralized prose tuning values for Aster's chat reader.
- * Tuned for dense mobile novel reading: comfortable line separation without
- * turning each paragraph into a large visual block.
- */
+/** Shared CJK and Latin prose metrics for Chat, Story and RP. */
 internal const val READING_BODY_FONT_SP = 16f
-internal const val READING_BODY_LINE_SP = 26f
-internal const val READING_BLOCK_GAP_DP = 10
+internal const val READING_BODY_LINE_SP = 27.5f
+internal const val READING_BODY_LETTER_SPACING_SP = 0f
+internal const val READING_BLOCK_GAP_DP = 13
+internal const val READING_LIST_ITEM_GAP_DP = 6
+internal const val READING_LIST_GROUP_GAP_DP = 10

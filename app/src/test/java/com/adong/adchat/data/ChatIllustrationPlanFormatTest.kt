@@ -38,4 +38,23 @@ class ChatIllustrationPlanFormatTest {
         assertTrue(thoughtOnly.message.orEmpty().contains("No final scene."))
         assertTrue(runCatching { ChatIllustrationPlanner.parse(json.toString().dropLast(1)) }.isFailure)
     }
+
+    @Test fun malformedPromptJsonAndRawNaiTagsNeverLeakToUserErrorText() {
+        val truncatedJson = """{"title":"雨夜","focus":"灯下回眸","prompt":"1girl, solo, silver hair, blue cloak, lantern"""
+        val truncatedError = runCatching { ChatIllustrationPlanner.parse(truncatedJson) }.exceptionOrNull()!!
+        assertFalse(truncatedError.message.orEmpty().contains("silver hair"))
+        assertFalse(truncatedError.message.orEmpty().contains("1girl"))
+        assertTrue(truncatedError.message.orEmpty().contains("格式不完整"))
+
+        val rawTagSoup = "masterpiece, best quality, 1girl, solo, silver hair, blue cloak, warm light, looking at viewer"
+        val tagError = runCatching { ChatIllustrationPlanner.parse(rawTagSoup) }.exceptionOrNull()!!
+        assertFalse(tagError.message.orEmpty().contains("masterpiece"))
+        assertFalse(tagError.message.orEmpty().contains("silver hair"))
+
+        val persistedLegacyError = "画面提示词提炼失败（服务 · 模型）：提炼模型未返回有效画面数据。\n服务返回：$truncatedJson"
+        val sanitized = illustrationErrorMessage(persistedLegacyError)
+        assertFalse(sanitized.contains("silver hair"))
+        assertFalse(sanitized.contains("1girl"))
+        assertTrue(sanitized.contains("格式不完整"))
+    }
 }

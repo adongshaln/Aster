@@ -37,6 +37,9 @@ internal fun repairWrappedUrls(text: String): String {
 
 /** Pulls real image addresses out of prose so they can be shown instead of left as raw markup. */
 internal fun splitInlineImages(text: String): List<InlinePiece> {
+    if (!text.contains("http", ignoreCase = true)) {
+        return if (text.isBlank()) emptyList() else listOf(InlinePiece.Prose(text))
+    }
     val source = repairWrappedUrls(text).replace(Regex("""(https?://\S+)\s*\n\s*(\S+)""")) { match ->
         val joined = match.groupValues[1] + match.groupValues[2]
         if (BARE_IMAGE.containsMatchIn(joined)) joined else match.value
@@ -52,15 +55,10 @@ internal fun splitInlineImages(text: String): List<InlinePiece> {
         hits += ImageHit(match.range.first, match.range.last + 1, match.value, "")
     }
     val ordered = hits.sortedWith(compareBy<ImageHit> { it.start }.thenByDescending { it.end })
-    val taken = mutableListOf<ImageHit>()
-    for (hit in ordered) {
-        if (taken.any { hit.start < it.end && hit.end > it.start }) continue
-        taken += hit
-    }
-    taken.sortBy { it.start }
     val pieces = mutableListOf<InlinePiece>()
     var cursor = 0
-    taken.forEach { hit ->
+    for (hit in ordered) {
+        if (hit.start < cursor) continue
         if (hit.start > cursor) pieces += InlinePiece.Prose(source.substring(cursor, hit.start))
         pieces += InlinePiece.RemoteImage(hit.url, hit.alt)
         cursor = hit.end
@@ -82,16 +80,11 @@ private fun splitPixivArtworks(text: String): List<InlinePiece> {
         hits += PixivHit(match.range.first, match.range.last + 1, match.value, match.groupValues[1])
     }
     val ordered = hits.sortedWith(compareBy<PixivHit> { it.start }.thenByDescending { it.end })
-    val taken = mutableListOf<PixivHit>()
-    for (hit in ordered) {
-        if (taken.any { hit.start < it.end && hit.end > it.start }) continue
-        taken += hit
-    }
-    taken.sortBy { it.start }
-    if (taken.isEmpty()) return listOf(InlinePiece.Prose(text))
+    if (ordered.isEmpty()) return listOf(InlinePiece.Prose(text))
     val pieces = mutableListOf<InlinePiece>()
     var cursor = 0
-    taken.forEach { hit ->
+    for (hit in ordered) {
+        if (hit.start < cursor) continue
         if (hit.start > cursor) pieces += InlinePiece.Prose(text.substring(cursor, hit.start))
         pieces += InlinePiece.PixivArtwork(hit.pageUrl, hit.id)
         cursor = hit.end

@@ -28,7 +28,7 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
             field = value
             invalidate()
         }
-    var borderClayMix = 0.28f
+    var borderClayMix = 0.58f
         set(value) {
             val bounded = value.coerceIn(0f, 1f)
             if (field != bounded) {
@@ -37,7 +37,7 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
                 invalidate()
             }
         }
-    var borderAlphaDrop = 0.12f
+    var borderAlphaDrop = 0.16f
         set(value) {
             val bounded = value.coerceIn(0f, 1f)
             if (field != bounded) {

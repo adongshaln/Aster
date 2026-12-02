@@ -94,7 +94,19 @@ class RpLorebookStore internal constructor(private val dir: File) {
 
     /* ---- global activation ---- */
 
-    private fun settings(): JSONObject = runCatching { JSONObject(settingsFile.readText()) }.getOrDefault(JSONObject())
+    @Volatile
+    private var cachedSettingsStamp: Long = Long.MIN_VALUE
+    @Volatile
+    private var cachedSettings: JSONObject = JSONObject()
+
+    private fun settings(): JSONObject {
+        val stamp = if (settingsFile.exists()) settingsFile.lastModified() else -1L
+        if (stamp == cachedSettingsStamp) return cachedSettings
+        val parsed = if (stamp >= 0L) runCatching { JSONObject(settingsFile.readText()) }.getOrDefault(JSONObject()) else JSONObject()
+        cachedSettings = parsed
+        cachedSettingsStamp = stamp
+        return parsed
+    }
 
     fun globalIds(): Set<String> = settings().optJSONArray("global")?.let { a ->
         (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet()
@@ -104,7 +116,10 @@ class RpLorebookStore internal constructor(private val dir: File) {
     fun setGlobal(id: String, enabled: Boolean) {
         val ids = globalIds().toMutableSet().apply { if (enabled) add(id) else remove(id) }
         dir.mkdirs()
-        write(settingsFile, settings().put("global", JSONArray(ids.toList())).toString())
+        val updated = JSONObject(settings().toString()).put("global", JSONArray(ids.toList()))
+        write(settingsFile, updated.toString())
+        cachedSettings = updated
+        cachedSettingsStamp = settingsFile.lastModified()
     }
 
     fun strategy(): RpWorldStrategy =
@@ -113,7 +128,10 @@ class RpLorebookStore internal constructor(private val dir: File) {
     @Synchronized
     fun setStrategy(strategy: RpWorldStrategy) {
         dir.mkdirs()
-        write(settingsFile, settings().put("strategy", strategy.name).toString())
+        val updated = JSONObject(settings().toString()).put("strategy", strategy.name)
+        write(settingsFile, updated.toString())
+        cachedSettings = updated
+        cachedSettingsStamp = settingsFile.lastModified()
     }
 
     /**
@@ -173,7 +191,7 @@ class RpLorebookStore internal constructor(private val dir: File) {
          * order/disable…) or a character_book (V2 entries array, as embedded in cards).
          */
         fun parseFile(raw: String, fallbackName: String): RpLorebook {
-            val root = JSONObject(raw.trim().removePrefix("﻿"))
+            val root = JSONObject(raw.trim().removePrefix("\uFEFF"))
             // A whole character card: take its embedded book.
             root.optJSONObject("data")?.optJSONObject("character_book")?.let { return parseFile(it.toString(), fallbackName) }
             val entriesNode = root.opt("entries")

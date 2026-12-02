@@ -41,6 +41,7 @@ fun ComposerContextRing(
     modifier: Modifier = Modifier
 ) {
     val interaction = remember { MutableInteractionSource() }
+    val motionEnabled = LocalAsterMotionEnabled.current
     val targetTint = when {
         !configured -> MutedInk
         overflow -> OnDangerSoft
@@ -49,7 +50,7 @@ fun ComposerContextRing(
     }
     val tint by animateColorAsState(
         targetValue = targetTint,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "ContextRingTint"
     )
     val settledPercent by produceState(initialValue = percent, percent) {
@@ -58,7 +59,7 @@ fun ComposerContextRing(
     }
     val progress by animateFloatAsState(
         targetValue = if (configured) (settledPercent / 100f).coerceIn(0f, 1f) else 0f,
-        animationSpec = AsterSpring.spatial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
         label = "context-ring"
     )
     IconButton(
@@ -71,16 +72,20 @@ fun ComposerContextRing(
         Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
             if (configured) CircularProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.size(28.dp),
+                modifier = Modifier.size(30.dp),
                 color = tint,
                 trackColor = SurfaceInset,
                 strokeWidth = 2.dp
             )
             if (configured) Text(
-                "$percent%",
+                "${percent.coerceAtMost(999)}%",
                 color = tint,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = if (percent >= 100) 8.5.sp else 10.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    lineHeight = 11.sp
+                ),
+                maxLines = 1
             ) else Icon(Icons.Rounded.DataUsage, "上下文设置", Modifier.size(20.dp), tint = MutedInk)
         }
     }
@@ -96,18 +101,21 @@ fun ComposerReasoningButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
+    val interaction = remember { MutableInteractionSource() }
     val bg by animateColorAsState(
         targetValue = if (detailed) AccentSoft else SurfaceInset.copy(alpha = 0.65f),
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "ReasoningChipBg"
     )
     val tint by animateColorAsState(
         targetValue = if (detailed) OnAccentSoft else MutedInk,
-        animationSpec = AsterSpring.editorial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "ReasoningChipTint"
     )
     Surface(
-        onClick = onClick,
+        onClick = rememberAsterClick(onClick),
+        interactionSource = interaction,
         color = bg,
         shape = CircleShape,
         border = BorderStroke(
@@ -115,11 +123,11 @@ fun ComposerReasoningButton(
             color = if (detailed) Accent.copy(alpha = 0.35f) else Hairline.copy(alpha = 0.6f)
         ),
         modifier = modifier
-            .height(34.dp)
-            .appleSpringPressable(pressedScale = 0.92f)
+            .heightIn(min = 36.dp)
+            .appleSpringPressable(pressedScale = 0.94f, enableHaptics = false, interactionSource = interaction)
     ) {
         Row(
-            Modifier.padding(horizontal = 10.dp),
+            Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -127,8 +135,10 @@ fun ComposerReasoningButton(
             Text(
                 label,
                 color = tint,
-                fontSize = 11.5.sp,
-                fontWeight = if (detailed) FontWeight.SemiBold else FontWeight.Medium,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = if (detailed) FontWeight.SemiBold else FontWeight.Medium
+                ),
                 maxLines = 1
             )
         }
@@ -153,11 +163,12 @@ fun ComposerContextSheet(
     onReset: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motionEnabled = LocalAsterMotionEnabled.current
     val budget = limits?.inputTokens ?: 0
     val rawProgress = if (budget > 0) (totalTokens.toFloat() / budget).coerceIn(0f, 1f) else 0f
     val progress by animateFloatAsState(
         targetValue = rawProgress,
-        animationSpec = AsterSpring.spatial(),
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
         label = "SheetContextBar"
     )
     val overflow = budget > 0 && totalTokens > budget
@@ -169,7 +180,7 @@ fun ComposerContextSheet(
     ) {
         Surface(
             color = Surface,
-            shape = RoundedCornerShape(20.dp),
+            shape = AsterShape.card,
             border = BorderStroke(1.dp, Hairline),
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -186,12 +197,9 @@ fun ComposerContextSheet(
                         style = MaterialTheme.typography.titleMedium
                     )
                 }
-                LinearProgressIndicator(
-                    progress = { progress },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(8.dp)
-                        .clip(RoundedCornerShape(4.dp)),
+                AsterProgressBar(
+                    progress = progress,
+                    height = 7.dp,
                     color = if (overflow) Danger else Accent,
                     trackColor = SurfaceInset
                 )
@@ -250,41 +258,38 @@ fun ComposerContextSheet(
 
 @Composable
 private fun ModelContextPresetsInline(limits: ModelContextLimits?, onSelect: (Int) -> Unit) {
-    val haptics = LocalHapticFeedback.current
+    val motionEnabled = LocalAsterMotionEnabled.current
     Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
         ContextWindowPresets.values.forEach { (window, label) ->
             val selected = limits?.windowTokens == window
+            val interaction = remember(window) { MutableInteractionSource() }
+            val fill by animateColorAsState(
+                if (selected) AccentSoft else Surface,
+                AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+                label = "ctx-preset-fill"
+            )
             Surface(
-                onClick = {
-                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onSelect(window)
-                },
-                color = if (selected) AccentSoft else Surface,
+                onClick = rememberAsterClick({ onSelect(window) }),
+                interactionSource = interaction,
+                color = fill,
                 contentColor = if (selected) OnAccentSoft else Ink,
-                shape = RoundedCornerShape(16.dp),
+                shape = AsterShape.content,
                 border = BorderStroke(
                     1.dp,
                     if (selected) Accent.copy(alpha = 0.45f) else Hairline
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .appleSpringPressable(pressedScale = 0.97f)
+                    .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = interaction)
             ) {
                 Row(
-                    Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    Modifier
+                        .heightIn(min = 48.dp)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(label, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                    if (selected) {
-                        Surface(color = Accent, shape = CircleShape) {
-                            Text(
-                                "当前",
-                                color = OnAccent,
-                                style = MaterialTheme.typography.labelSmall,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    AsterCheckCircle(selected = selected, size = 22.dp)
                 }
             }
         }

@@ -67,7 +67,7 @@ class MarkdownTableParserTest {
 
     @Test
     fun rejectsOrdinaryTextAndDetectsRealTable() {
-        assertFalse(containsMarkdownTable("这是 A | B 的普通说明。\n下一行仍是正文。"))
-        assertTrue(containsMarkdownTable("A | B\n--- | ---\n1 | 2"))
+        assertFalse(parseMarkdownTableAt(listOf("这是 A | B 的普通说明。", "下一行仍是正文。"), 0) != null)
+        assertTrue(parseMarkdownTableAt(listOf("A | B", "--- | ---", "1 | 2"), 0) != null)
     }
 }

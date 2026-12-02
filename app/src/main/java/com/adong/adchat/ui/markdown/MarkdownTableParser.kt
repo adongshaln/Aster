@@ -63,21 +63,15 @@ internal fun parseMarkdownTableAt(lines: List<String>, headerIndex: Int): Markdo
     )
 }
 
-internal fun containsMarkdownTable(text: String): Boolean {
-    val lines = text.lines()
-    for (index in 0 until lines.lastIndex) {
-        if (parseMarkdownTableAt(lines, index) != null) return true
-    }
-    return false
-}
-
 internal fun markdownTableToTsv(table: MarkdownTable): String = buildString {
-    append(table.header.joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') })
+    append(table.header.joinToString("\t", transform = ::tsvCell))
     table.rows.forEach { row ->
         append('\n')
-        append(row.joinToString("\t") { it.replace('\t', ' ').replace('\n', ' ') })
+        append(row.joinToString("\t", transform = ::tsvCell))
     }
 }
+
+private fun tsvCell(value: String): String = stripNameMarks(value).replace('\t', ' ').replace('\n', ' ')
 
 internal fun splitMarkdownTableRow(line: String): List<String>? {
     val source = line.trim()

@@ -193,7 +193,7 @@ fun ConversationWelcome(
 @Composable
 fun ConversationAuthor(error: Boolean = false, name: String = "Aster", badge: String? = null) {
     Row(
-        modifier = Modifier.padding(bottom = 10.dp),
+        modifier = Modifier.padding(bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Surface(
@@ -203,15 +203,15 @@ fun ConversationAuthor(error: Boolean = false, name: String = "Aster", badge: St
         ) {
             AsterMark(
                 modifier = Modifier
-                    .padding(4.5.dp)
-                    .size(15.dp),
+                    .padding(4.dp)
+                    .size(13.5.dp),
                 tint = if (error) Danger else Accent
             )
         }
         Text(
             text = name,
             modifier = Modifier.padding(start = 8.dp),
-            style = MaterialTheme.typography.titleSmall.copy(fontFamily = FontFamily.Serif),
+            style = MaterialTheme.typography.titleSmall,
             color = if (error) Danger else Ink.copy(alpha = 0.88f),
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
