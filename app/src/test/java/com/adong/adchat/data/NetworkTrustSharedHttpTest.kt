@@ -8,6 +8,7 @@ import org.junit.Test
 import java.lang.reflect.Proxy
 import java.net.InetAddress
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSession
 
 class NetworkTrustSharedHttpTest {
@@ -43,6 +44,7 @@ class NetworkTrustSharedHttpTest {
             SSLSession::class.java.classLoader,
             arrayOf(SSLSession::class.java)
         ) { _, method, _ ->
+            if (method.name == "getPeerCertificates") throw SSLPeerUnverifiedException("No peer certificates")
             when (method.returnType) {
                 java.lang.Boolean.TYPE -> false
                 java.lang.Integer.TYPE -> 0
