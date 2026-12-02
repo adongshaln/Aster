@@ -118,14 +118,13 @@ fun QuickModelSwitcher(
         if (q.isBlank()) allModels
         else allModels.filter { it.id.contains(q, ignoreCase = true) || it.ownedBy.contains(q, ignoreCase = true) }
     }
-    val modelListState = rememberLazyListState()
-    val maximumModelListHeight = modelListMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
-    LaunchedEffect(selectedProfileId) {
-        if (query.isBlank()) {
-            val selectedIdx = models.indexOfFirst { it.id == configuredModel }
-            modelListState.requestScrollToItem((selectedIdx - 1).coerceAtLeast(0))
-        }
+    val modelListState = key(selectedProfile.id) {
+        val configuredIndex = models.indexOfFirst { it.id == configuredModel }
+        rememberLazyListState(
+            initialFirstVisibleItemIndex = if (query.isBlank()) (configuredIndex - 1).coerceAtLeast(0) else 0
+        )
     }
+    val maximumModelListHeight = modelListMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
     fun updateQuery(value: String) {
         if (query == value) return
         query = value
@@ -299,7 +298,8 @@ fun QuickModelSwitcher(
                     description = if (allModels.isEmpty()) "请在 API 管理中测试连接并同步模型" else "尝试更短的关键词",
                     modifier = Modifier.weight(1f, fill = false).padding(vertical = 4.dp)
                 )
-            } else {
+            } else key(selectedProfile.id) {
+                // Model IDs can recur across providers. Give each catalog its own placement animations.
                 val nowMs = remember { System.currentTimeMillis() }
                 LazyColumn(
                     state = modelListState,
@@ -311,7 +311,7 @@ fun QuickModelSwitcher(
                 ) {
                     items(models, key = { it.id }) { model ->
                         val selected = selectedProfile.id == activeProfileId && model.id == activeModel
-                        val description = remember(model.id, selectedProfile.name) {
+                        val description = remember(model.id, model.ownedBy, selectedProfile.name) {
                             ModelCatalogCopy.descriptionFor(model.id, model.ownedBy, selectedProfile.name)
                         }
                         val peakRate = remember(model.id, nowMs / 60_000L) {

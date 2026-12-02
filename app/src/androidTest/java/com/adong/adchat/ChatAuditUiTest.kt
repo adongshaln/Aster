@@ -263,6 +263,54 @@ class ChatAuditUiTest {
         capture("model-search-dark")
     }
 
+    @Test fun switchingProvidersKeepsReorderedModelRowsApartDuringTheTransition() {
+        chat(history = listOf(ChatMessage(role = "assistant", content = "选择下一轮使用的模型。")))
+        val first = "switch-model-first"
+        val second = "switch-model-second"
+        rule.runOnIdle {
+            val profile = vm.profiles.first { it.id != "chat-audit" }
+            val otherProfile = vm.profiles.first { it.id == "chat-audit" }
+            vm.saveProfile(profile.copy(
+                name = "测试供应商甲",
+                chatModel = first,
+                cachedModels = listOf(ApiModel(first, "甲服务"), ApiModel(second, "甲服务"),
+                    ApiModel("model-alpha"), ApiModel("model-beta"), ApiModel("model-gamma"), ApiModel("model-delta"))
+            ))
+            vm.saveProfile(otherProfile.copy(
+                name = "测试供应商乙",
+                chatModel = second,
+                cachedModels = listOf(ApiModel(second, "乙服务"), ApiModel(first, "乙服务"),
+                    ApiModel("model-epsilon"), ApiModel("model-zeta"), ApiModel("model-eta"))
+            ))
+            vm.selectChatModel(profile.id, first)
+        }
+        rule.onNodeWithTag("conversation-model-selector").performClick()
+        val providerA = rule.onNode(hasText("测试供应商甲") and hasClickAction())
+        val providerB = rule.onNode(hasText("测试供应商乙") and hasClickAction()).assertIsDisplayed()
+
+        rule.mainClock.autoAdvance = false
+        try {
+            repeat(3) {
+                for ((provider, order) in listOf(providerB to (second to first), providerA to (first to second))) {
+                    provider.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                    rule.mainClock.advanceTimeByFrame()
+                    rule.mainClock.advanceTimeByFrame()
+                    val top = rule.onNodeWithContentDescription(order.first).getUnclippedBoundsInRoot()
+                    val bottom = rule.onNodeWithContentDescription(order.second).getUnclippedBoundsInRoot()
+                    assertTrue("Rows from the selected provider must be laid out in order: $top $bottom",
+                        top.bottom <= bottom.top)
+                }
+            }
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+        providerB.performClick()
+        capture("provider-switch")
+        rule.onNodeWithContentDescription(second).performClick()
+        rule.waitUntil(5_000) { vm.chatProfile.name == "测试供应商乙" && vm.chatProfile.chatModel == second }
+        rule.onNodeWithText("选择对话模型").assertDoesNotExist()
+    }
+
     @Test fun codeCopiesWithoutTheLiveCursorAndCompletedCodeCanWrapAndExpand() {
         val code = (1..31).joinToString("\n") { "val sample$it = $it" }
         val message = ChatMessage(role = "assistant", content = "```kotlin\n$code", isStreaming = true)
