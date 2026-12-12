@@ -201,23 +201,25 @@ class ChatIllustrationFlowTest {
         assertEquals(1, drawings.get())
     }
 
-    @Test fun editingTheSourceWhilePlanningPreventsStaleDrawingAndRegenerationCanIllustrate() {
+    @Test fun editingCreatesAnIndependentBranchWhileTheOriginalIllustrationFinishes() {
         releasePlan = CountDownLatch(1)
         val vm = createVm()
         vm.setChatIllustrationsEnabled(true)
         send(vm)
         await { plans.get() == 1 && !vm.isChatLoading }
+        val source = vm.activeConversationId
         vm.editUserMessage(vm.messages.first().id)
         releasePlan.countDown()
         await { vm.activeImageCount == 0 }
         assertTrue(vm.messages.isEmpty())
-        assertEquals(0, drawings.get())
+        assertEquals(1, drawings.get())
+        assertEquals(IllustrationStatus.Complete, vm.conversations.first { it.id == source }.messages.last().illustration?.status)
         send(vm)
         await { vm.messages.lastOrNull()?.illustration?.status == IllustrationStatus.Complete }
         val oldSource = vm.messages.last().illustration!!.source
         vm.regenerateMessage(vm.messages.last().id)
         await { vm.messages.lastOrNull()?.illustration?.status == IllustrationStatus.Complete && replies.get() == 3 }
-        assertEquals(2, drawings.get())
+        assertEquals(3, drawings.get())
         assertNotEquals(oldSource, vm.messages.last().illustration!!.source)
         assertTrue(vm.chatIllustrationsEnabled)
     }
@@ -286,7 +288,10 @@ class ChatIllustrationFlowTest {
         assertEquals(0, server.requestCount)
     }
 
-    private fun createVm(): MainViewModel = MainViewModel(app).also { vm -> stores += ViewModelStore().apply { put("main", vm) } }
+    private fun createVm(): MainViewModel = MainViewModel(app).also { vm ->
+        stores += ViewModelStore().apply { put("main", vm) }
+        await { vm.conversationsLoaded }
+    }
     private fun send(vm: MainViewModel) { vm.updateChatInput("Continue the scene."); vm.sendMessage() }
     private fun await(condition: () -> Boolean) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(8)

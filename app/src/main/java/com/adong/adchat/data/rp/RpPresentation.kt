@@ -4,9 +4,9 @@ import com.adong.adchat.data.TavernRegexScript
 import com.adong.adchat.data.rp.prompt.RpMacroContext
 import com.adong.adchat.data.rp.prompt.RpMacros
 import com.adong.adchat.data.rp.prompt.RpRegex
-import com.adong.adchat.data.story.StoryProsePresentation
-import com.adong.adchat.data.story.StoryProsePresenter
-import com.adong.adchat.data.story.StoryThoughtParser
+import com.adong.adchat.data.character.ProsePresentation
+import com.adong.adchat.data.character.ProsePresenter
+import com.adong.adchat.data.character.ThoughtParser
 
 /**
  * Presentation only for RP messages: display-surface regex (preset + allowed card scripts), macros,
@@ -26,8 +26,8 @@ object RpPresentation {
         scripts: List<TavernRegexScript>,
         macros: RpMacroContext,
         flattenGlass: Boolean = false
-    ): StoryProsePresentation {
-        val split = if (role == "assistant") StoryThoughtParser.split(content) else null
+    ): ProsePresentation {
+        val split = if (role == "assistant") ThoughtParser.split(content) else null
         val body = split?.body ?: content
         val output = RpRegex.display(body, role, depth, scripts, macros)
         val text = RpMacros.expand(output.text, macros)
@@ -36,12 +36,12 @@ object RpPresentation {
             .flatMap { script -> styleBlock.findAll(script.replaceString).map { it.groupValues[1] } }
             .joinToString("\n")
         val extra = listOfNotNull(FLATTEN_GLASS.takeIf { flattenGlass }, css.takeIf { it.isNotBlank() }).joinToString("\n")
-        val blocks = StoryProsePresenter.nativeBlocks(text, preserveHtmlFragments = true).map { block ->
+        val blocks = ProsePresenter.nativeBlocks(text, preserveHtmlFragments = true).map { block ->
             val html = block.html ?: return@map block
             val closed = closeDetails(html)
             block.copy(html = if (extra.isNotBlank() && !closed.contains(extra)) injectStyle(closed, extra) else closed)
         }
-        return StoryProsePresentation(
+        return ProsePresentation(
             blocks = blocks,
             thinking = split?.thinking?.joinToString("\n\n") { it.text }.orEmpty(),
             thinkingIncomplete = split?.thinking?.any { it.incomplete } == true,

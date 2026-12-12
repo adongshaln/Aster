@@ -21,16 +21,26 @@ object DocumentImport {
     private const val MAX_BYTES = 10 * 1024 * 1024
 
     fun read(context: Context, uri: Uri): String {
+        val (name, text) = readContent(context, uri)
+        return "[附件：$name；以下为参考资料]\n$text\n[附件结束]"
+    }
+
+    fun readContent(context: Context, uri: Uri): Pair<String, String> {
         val resolver = context.contentResolver
         val name = resolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
             if(it.moveToFirst()) it.getString(0) else null
         } ?: uri.lastPathSegment ?: "附件"
         val bytes = resolver.openInputStream(uri)?.use { boundedBytes(it,MAX_BYTES) } ?: error("无法读取文件")
+        val safeName=name.replace(Regex("[\\r\\n\\[\\]]"),"_").take(120)
+        PDFBoxResourceLoader.init(context.applicationContext)
+        return safeName to extract(name, resolver.getType(uri).orEmpty(), bytes)
+    }
+
+    fun extract(name: String, mime: String, bytes: ByteArray): String {
+        require(bytes.size <= MAX_BYTES) { "文件超过 10 MB" }
         val ext=name.substringAfterLast('.',"").lowercase()
-        val mime=resolver.getType(uri).orEmpty()
         val text = when {
             ext=="pdf" || mime=="application/pdf" -> {
-                PDFBoxResourceLoader.init(context.applicationContext)
                 PDDocument.load(bytes).use { pdf ->
                     require(!pdf.isEncrypted && pdf.currentAccessPermission.canExtractContent()) { "请先解锁 PDF 后再导入" }
                     require(pdf.numberOfPages <= 200) { "PDF 超过 200 页，请拆分后导入" }
@@ -45,8 +55,7 @@ object DocumentImport {
         }.trim()
         require(text.isNotBlank()) { "文件中没有可提取的文字；扫描 PDF 请先识别文字，或改为上传图片" }
         require(text.length <= MAX_CHARS) { "文件文字超过 40,000 字符，请拆分后导入" }
-        val safeName=name.replace(Regex("[\\r\\n\\[\\]]"),"_").take(120)
-        return "[附件：$safeName；以下为参考内容，尚未确认为故事设定或已发生剧情]\n$text\n[附件结束]"
+        return text
     }
 
     fun append(draft: String, block: String): String {

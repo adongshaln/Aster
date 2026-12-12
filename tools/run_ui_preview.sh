@@ -6,15 +6,15 @@ if [[ $# -eq 0 && -n "${ASTER_UI_TEST_CLASS:-}" ]]; then
 fi
 
 if [[ $# -eq 0 && "${GITHUB_REF:-}" == "refs/heads/design/thought-sections-fix" ]]; then
-  set -- 'com.adong.adchat.SharedUiInteractionTest#storyThoughtSectionsAreIndependent,com.adong.adchat.SharedUiInteractionTest#storyProseUsesNativeSectionsAndRetainsPlanning'
+  set -- 'com.adong.adchat.SharedUiInteractionTest#proseThoughtSectionsAreIndependent,com.adong.adchat.SharedUiInteractionTest#proseUsesNativeSectionsAndRetainsPlanning'
 fi
 
 if [[ $# -eq 0 && "${GITHUB_REF:-}" == "refs/heads/design/tavern-content-editor" ]]; then
   set -- 'com.adong.adchat.SharedUiInteractionTest#tavernPromptContentCanBeSavedDiscardedAndRestored,com.adong.adchat.SharedUiInteractionTest#tavernPresetConfigurationExposesDefaultsAndChoices'
 fi
 
-if [[ $# -eq 0 && "${GITHUB_REF:-}" == "refs/heads/design/story-native-prose" ]]; then
-  set -- 'com.adong.adchat.SharedUiInteractionTest#storyProseUsesNativeSectionsAndRetainsPlanning,com.adong.adchat.SharedUiInteractionTest#tavernMacrosCompileAndExpandOnAndroid'
+if [[ $# -eq 0 && "${GITHUB_REF:-}" == "refs/heads/design/rp-native-prose" ]]; then
+  set -- 'com.adong.adchat.SharedUiInteractionTest#proseUsesNativeSectionsAndRetainsPlanning,com.adong.adchat.SharedUiInteractionTest#tavernMacrosCompileAndExpandOnAndroid'
 fi
 
 # This hotfix exercises the native ICU engine and the affected HTML lifecycle.
@@ -23,7 +23,7 @@ if [[ $# -eq 0 && "${GITHUB_REF:-}" == "refs/heads/design/regex-crash-hotfix" ]]
   set -- 'com.adong.adchat.SharedUiInteractionTest#builtinRegexProseRendersAndSurvivesUpdates,com.adong.adchat.SharedUiInteractionTest#tavernMacrosCompileAndExpandOnAndroid,com.adong.adchat.SharedUiInteractionTest#htmlPreviewWaitsForCompletionRunsOfflineAndOpensFullscreen'
 fi
 
-if [[ $# -eq 0 && ( "${GITHUB_REF:-}" == "refs/heads/feature/story-mode" || "${GITHUB_REF:-}" == "refs/heads/feature/skills-runtime" || "${GITHUB_REF:-}" == "refs/heads/feature/tavern-presets" ) ]]; then
+if [[ $# -eq 0 && ( "${GITHUB_REF:-}" == "refs/heads/feature/skills-runtime" || "${GITHUB_REF:-}" == "refs/heads/feature/tavern-presets" ) ]]; then
   set -- com.adong.adchat.SharedUiInteractionTest
 fi
 

@@ -28,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.adong.adchat.MainActivity
 import com.adong.adchat.data.ChatMessage
+import com.adong.adchat.data.THEME_FAMILY_PAPER
 import com.adong.adchat.media.BilibiliTvAuthStore
 import com.adong.adchat.media.DouyinResolveRequest
 import com.adong.adchat.media.DouyinUrlParser
@@ -63,15 +64,14 @@ class IslandService : Service(), IslandView.Callbacks {
         const val ACTION_STOP = "com.adong.adchat.island.STOP"
         const val ACTION_OPEN_SETTINGS = "com.adong.adchat.island.OPEN_SETTINGS"
         const val ACTION_CONTINUE_IN_CHAT = "com.adong.adchat.island.CONTINUE_IN_CHAT"
-        const val EXTRA_CHAT_SOURCE = "com.adong.adchat.island.EXTRA_CHAT_SOURCE"
-        const val EXTRA_CHAT_RESULT = "com.adong.adchat.island.EXTRA_CHAT_RESULT"
-        const val EXTRA_CHAT_ACTION = "com.adong.adchat.island.EXTRA_CHAT_ACTION"
+        const val EXTRA_CHAT_TRANSFER = "com.adong.adchat.island.EXTRA_CHAT_TRANSFER"
         const val ACTION_OPEN_MEDIA_HISTORY = com.adong.adchat.island.ACTION_OPEN_MEDIA_HISTORY
         const val EXTRA_MEDIA_HISTORY_ID = com.adong.adchat.island.EXTRA_MEDIA_HISTORY_ID
         const val EXTRA_MEDIA_LOCAL_PATH = com.adong.adchat.island.EXTRA_MEDIA_LOCAL_PATH
         const val ACTION_THEME_CHANGED = "com.adong.adchat.island.THEME_CHANGED"
         const val EXTRA_THEME_NIGHT = "com.adong.adchat.island.THEME_NIGHT"
         const val EXTRA_THEME_FOLLOW_SYSTEM = "com.adong.adchat.island.THEME_FOLLOW_SYSTEM"
+        const val EXTRA_THEME_FAMILY = "com.adong.adchat.island.THEME_FAMILY"
         // Keep the existing channel and preference IDs so upgrades retain the user's choices.
         private const val CHANNEL_ID = "link_island"
         private const val NOTIFICATION_ID = 9301
@@ -92,7 +92,12 @@ class IslandService : Service(), IslandView.Callbacks {
         }
 
         /** Synchronise Aster's in-app theme with the separately hosted overlay. */
-        fun syncTheme(context: Context, night: Boolean, followSystem: Boolean) {
+        fun syncTheme(
+            context: Context,
+            night: Boolean,
+            followSystem: Boolean,
+            family: String = THEME_FAMILY_PAPER
+        ) {
             if (!IslandPermissions.isEnabled(context) || !IslandPermissions.isReady(context)) return
             ContextCompat.startForegroundService(
                 context,
@@ -100,6 +105,7 @@ class IslandService : Service(), IslandView.Callbacks {
                     .setAction(ACTION_THEME_CHANGED)
                     .putExtra(EXTRA_THEME_NIGHT, night)
                     .putExtra(EXTRA_THEME_FOLLOW_SYSTEM, followSystem)
+                    .putExtra(EXTRA_THEME_FAMILY, family)
             )
         }
     }
@@ -121,6 +127,7 @@ class IslandService : Service(), IslandView.Callbacks {
     private var currentTask: StarIslandTaskState? = null
     private var lastCompletedMediaRecord: MediaDownloadRecord? = null
     private var themeNightOverride: Boolean? = null
+    private var themeFamilyOverride: String? = null
     private var viewConfiguration: Configuration? = null
     private var landscapeMode = false
     private var fullScreenWindow = false
@@ -202,6 +209,11 @@ class IslandService : Service(), IslandView.Callbacks {
             themeNightOverride = night.takeUnless { followSystem }
             view.setNightMode(night, followSystem)
         }
+        if (intent?.hasExtra(EXTRA_THEME_FAMILY) == true) {
+            val family = intent.getStringExtra(EXTRA_THEME_FAMILY) ?: THEME_FAMILY_PAPER
+            themeFamilyOverride = family
+            view.setThemeFamily(family)
+        }
         updateOverlayVisibility()
         return START_STICKY
     }
@@ -213,6 +225,7 @@ class IslandService : Service(), IslandView.Callbacks {
             islandView = it
             viewConfiguration = Configuration(resources.configuration)
             themeNightOverride?.let(it::setNightMode)
+            themeFamilyOverride?.let(it::setThemeFamily)
         }
     }
 
@@ -367,12 +380,7 @@ class IslandService : Service(), IslandView.Callbacks {
             StarIslandAction.ContinueInChat -> {
                 val taskOutput = currentTask?.output.orEmpty()
                 val taskLabel = currentTask?.action?.label.orEmpty()
-                openActivity(Intent(this, MainActivity::class.java).apply {
-                    setAction(ACTION_CONTINUE_IN_CHAT)
-                    putExtra(EXTRA_CHAT_SOURCE, content.url ?: content.text)
-                    putExtra(EXTRA_CHAT_RESULT, taskOutput)
-                    putExtra(EXTRA_CHAT_ACTION, taskLabel)
-                })
+                openInChat(IslandChatHandoff(content.url ?: content.text, taskOutput, taskLabel))
             }
             StarIslandAction.Translate,
             StarIslandAction.Polish,
@@ -933,26 +941,19 @@ class IslandService : Service(), IslandView.Callbacks {
 
     override fun onScreenContinueInChatRequested() {
         val session = screenSession ?: return
-        val questionSource = buildString {
-            session.history.forEach { msg ->
-                val body = msg.content.trim()
-                if (body.isNotEmpty()) {
-                    append(if (msg.role == "user") "问：" else "答：")
-                    append(body)
-                    append("\n\n")
-                }
-            }
-            if (session.question.isNotBlank()) {
-                append(session.question.trim())
-            }
-        }.trim().ifBlank { "屏幕选区问答" }
-        val answerResult = session.task?.output.orEmpty().trim()
-        openActivity(Intent(this, MainActivity::class.java).apply {
+        openInChat(IslandChatHandoff.screen(session.question, session.task?.output.orEmpty(), session.history))
+    }
+
+    private fun openInChat(handoff: IslandChatHandoff) {
+        if (!IslandChatTransfers.offer(handoff)) {
+            Toast.makeText(this, "请先在对话中处理待转入的内容", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val opened = openActivity(Intent(this, MainActivity::class.java).apply {
             action = ACTION_CONTINUE_IN_CHAT
-            putExtra(EXTRA_CHAT_SOURCE, questionSource)
-            putExtra(EXTRA_CHAT_RESULT, answerResult)
-            putExtra(EXTRA_CHAT_ACTION, StarIslandAction.AskScreen.label)
+            putExtra(EXTRA_CHAT_TRANSFER, handoff.token)
         })
+        if (!opened) IslandChatTransfers.finish(handoff.token)
     }
 
     override fun onScreenQuestionClosed() {

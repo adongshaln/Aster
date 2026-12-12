@@ -2,7 +2,7 @@ package com.adong.adchat.data.rp
 
 import com.adong.adchat.data.TavernPresetParser
 import com.adong.adchat.data.TavernRegexScript
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -45,16 +45,16 @@ data class RpHelperScript(
  * scripts run in the offline sandbox through [com.adong.adchat.data.rp.helper.RpTavernHelper].
  */
 object RpCardExtensions {
-    fun scripts(card: StoryCharacterCard): List<TavernRegexScript> = runCatching {
+    fun scripts(card: CharacterCard): List<TavernRegexScript> = runCatching {
         TavernPresetParser.parseRegexScripts(JSONObject(card.extensionsRaw).optJSONArray("regex_scripts"))
     }.getOrDefault(emptyList())
 
-    fun helperScriptCount(card: StoryCharacterCard): Int = runCatching {
+    fun helperScriptCount(card: CharacterCard): Int = runCatching {
         TavernPresetParser.parseHelperCount(JSONObject(card.extensionsRaw))
     }.getOrDefault(0)
 
     /** Legacy adapter: contents of enabled card scripts. */
-    fun helperScripts(card: StoryCharacterCard): List<String> =
+    fun helperScripts(card: CharacterCard): List<String> =
         helperScripts(card, null).filter { it.enabled && it.content.isNotBlank() }.map { it.content }
 
     /**
@@ -62,7 +62,7 @@ object RpCardExtensions {
      * `extensions.tavern_helper.scripts` (object or `[key, value]` pair-array form) and falls back to
      * the legacy `TavernHelper_scripts`. Disabled scripts are returned with `enabled = false`.
      */
-    fun helperScripts(card: StoryCharacterCard, presetExtensions: JSONObject? = null): List<RpHelperScript> {
+    fun helperScripts(card: CharacterCard, presetExtensions: JSONObject? = null): List<RpHelperScript> {
         val cardExtensions = runCatching { JSONObject(card.extensionsRaw) }.getOrDefault(JSONObject())
         return parseTree(presetExtensions) + parseTree(cardExtensions)
     }

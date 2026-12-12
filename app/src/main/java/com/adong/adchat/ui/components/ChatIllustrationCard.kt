@@ -47,6 +47,11 @@ import kotlinx.coroutines.launch
 
 private val IllustrationPreviewDarkColors = AsterPaletteDark.toColorScheme(dark = true)
 
+/** 强制深色预览时跟随当前主题家族，而不是固定纸墨深色。 */
+private fun illustrationPreviewDarkColors(family: ThemeFamily) =
+    if (family == ThemeFamily.Paper) IllustrationPreviewDarkColors
+    else asterPaletteFor(family, dark = true).toColorScheme(dark = true, family = family)
+
 @Composable
 fun ChatIllustrationCard(
     image: ChatIllustration,
@@ -198,8 +203,10 @@ fun ChatIllustrationCard(
                 offset = clampOffset(offset + pan, next)
             }
             val backdropBase = Night
-            CompositionLocalProvider(LocalAsterPalette provides AsterPaletteDark, LocalThemeDark provides true) {
-                MaterialTheme(colorScheme = IllustrationPreviewDarkColors) {
+            val previewFamily = LocalThemeFamily.current
+            val previewPalette = asterPaletteFor(previewFamily, dark = true)
+            CompositionLocalProvider(LocalAsterPalette provides previewPalette, LocalThemeDark provides true) {
+                MaterialTheme(colorScheme = illustrationPreviewDarkColors(previewFamily)) {
                     Surface(
                         color = Color.Transparent,
                         modifier = Modifier

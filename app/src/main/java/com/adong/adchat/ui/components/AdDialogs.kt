@@ -326,7 +326,7 @@ fun AdToggleCard(
     warning: Boolean = false
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
-    val palette = if (dark) AsterPaletteDark else LocalAsterPalette.current
+    val palette = if (dark) asterPaletteFor(LocalThemeFamily.current, dark = true) else LocalAsterPalette.current
     val selectedColor = if (warning) palette.dangerSoft else palette.accentSoft
     val idleColor = palette.surface
     val container by animateColorAsState(

@@ -16,6 +16,9 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
     private val inkPath = Path()
     private val paperPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val inkPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glassTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glassStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private var palette = IslandPalette.Light
     private var shadowStep = -1
     private var shapeDirty = true
@@ -58,6 +61,11 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
     fun setPalette(palette: IslandPalette) {
         this.palette = palette
         paperPaint.color = palette.paper
+        glassTintPaint.color = palette.glassTint
+        glassStrokePaint.color = palette.glassStroke
+        glassStrokePaint.strokeWidth = if (density >= 1f) density else 1f
+        highlightPaint.color = palette.highlight
+        highlightPaint.strokeWidth = 2f * density
         shadowStep = -1
         shapeDirty = true
         invalidate()
@@ -141,7 +149,18 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
     override fun onDraw(canvas: Canvas) {
         if (!active) return
         updateShape()
-        if (paperPaint.alpha > 0) canvas.drawPath(clip, paperPaint)
+        if (paperPaint.alpha > 0) {
+            canvas.drawPath(clip, paperPaint)
+            if (palette.glass) {
+                // 玻璃家族：纸面之上叠半透明白、细描边与内侧高光；真实背景模糊由窗口级能力负责。
+                canvas.drawPath(clip, glassTintPaint)
+                canvas.drawPath(clip, glassStrokePaint)
+                val save = canvas.save()
+                canvas.clipPath(clip)
+                canvas.drawPath(clip, highlightPaint)
+                canvas.restoreToCount(save)
+            }
+        }
     }
 
     override fun dispatchDraw(canvas: Canvas) {

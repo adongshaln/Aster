@@ -10,7 +10,7 @@ import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.AppConfig
 import com.adong.adchat.data.ConfigStore
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import com.adong.adchat.ui.rp.RpViewModel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
@@ -98,9 +98,9 @@ class RpViewModelGuardTest {
     @Test
     fun selectSessionAndCreationGuardsRespectGeneratingSessionId() {
         val vm = createVm()
-        vm.createSession(RpConfig(card = StoryCharacterCard(name = "角色A", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
+        vm.createSession(RpConfig(card = CharacterCard(name = "角色A", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
         val sessionA = vm.activeSession!!
-        vm.createSession(RpConfig(card = StoryCharacterCard(name = "角色B", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
+        vm.createSession(RpConfig(card = CharacterCard(name = "角色B", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
         val sessionB = vm.activeSession!!
 
         assertTrue(vm.selectSession(sessionA.id))
@@ -224,7 +224,7 @@ class RpViewModelGuardTest {
 
             val vm = createVm()
             vm.createSession(
-                RpConfig(card = StoryCharacterCard(name = "艾莉娅", description = "", personality = "", scenario = "")),
+                RpConfig(card = CharacterCard(name = "艾莉娅", description = "", personality = "", scenario = "")),
                 profile.id,
                 "deepseek-chat"
             )
@@ -245,11 +245,11 @@ class RpViewModelGuardTest {
     @Test
     fun maybeScheduleMemoryCancellationDoesNotOverwriteNextSessionOrSupersededJob() {
         val vm = createVm()
-        vm.createSession(RpConfig(card = StoryCharacterCard(name = "A", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
+        vm.createSession(RpConfig(card = CharacterCard(name = "A", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
         val idA = vm.activeSessionId!!
         vm.setMemoryEnabled(true)
 
-        vm.createSession(RpConfig(card = StoryCharacterCard(name = "B", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
+        vm.createSession(RpConfig(card = CharacterCard(name = "B", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
         val idB = vm.activeSessionId!!
         vm.setMemoryEnabled(true)
 
@@ -299,7 +299,7 @@ class RpViewModelGuardTest {
         val vm = createVm()
         vm.createSession(
             RpConfig(
-                card = StoryCharacterCard(name = "艾莉娅", description = "测试角色", personality = "", scenario = ""),
+                card = CharacterCard(name = "艾莉娅", description = "测试角色", personality = "", scenario = ""),
                 opening = "你好，{{user}}！"
             ),
             "p1",
@@ -352,7 +352,7 @@ class RpViewModelGuardTest {
     @Test
     fun worldBookKeyChangesWhenSessionWorldBookSettingsChange() {
         val vm = createVm()
-        vm.createSession(RpConfig(card = StoryCharacterCard(name = "艾莉娅", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
+        vm.createSession(RpConfig(card = CharacterCard(name = "艾莉娅", description = "", personality = "", scenario = "")), "p1", "gpt-4o")
         val initial = vm.activeSession!!
         val key1 = vm.worldBookKey(initial)
 
@@ -363,5 +363,45 @@ class RpViewModelGuardTest {
         vm.setChatLorebook("book-1", true)
         val key3 = vm.worldBookKey(vm.activeSession!!)
         assertNotEquals(key2, key3)
+    }
+
+    @Test
+    fun draftsArePerSessionAndReselectingOrBranchingNeverReassignsText() {
+        val vm = createVm()
+        vm.createSession(RpConfig(opening = "你好"), "one", "test")
+        val first = vm.activeSession!!
+        vm.draft = "待发送的第一句"
+        assertTrue(vm.selectSession(first.id))
+        assertEquals("待发送的第一句", vm.draft)
+        vm.createSession(RpConfig(), "two", "test")
+        val second = vm.activeSession!!
+        assertEquals("", vm.draft)
+        vm.draft = "另一句"
+        assertTrue(vm.selectSession(first.id))
+        assertEquals("待发送的第一句", vm.draft)
+        vm.branchFrom(first.messages.first().id)
+        assertNotEquals(first.id, vm.activeSessionId)
+        assertEquals("", vm.draft)
+        assertTrue(vm.selectSession(second.id))
+        assertEquals("另一句", vm.draft)
+        vm.deleteSession(second.id)
+        assertTrue(vm.selectSession(first.id))
+        assertEquals("待发送的第一句", vm.draft)
+    }
+
+    @Test
+    fun memoryEditsRequireCurrentSourceSnapshot() {
+        val vm = createVm()
+        vm.createSession(RpConfig(opening = "你好"), "one", "test")
+        val session = vm.activeSession!!
+        vm.setMemoryEnabled(true)
+        val first = session.messages.first().id
+        val state = RpMemoryState("旧摘要", first, RpMemory.fingerprint(session.messages, first)!!)
+        RpMemoryStore(application).saveState(session.id, state)
+        assertFalse(vm.reviseMemory(session.id, state, " "))
+        assertFalse(vm.reviseMemory(session.id, state, "多".repeat(3001)))
+        assertTrue(vm.reviseMemory(session.id, state, "修订后的摘要"))
+        assertFalse(vm.reviseMemory(session.id, state, "不应覆盖较新的修订"))
+        assertEquals("修订后的摘要", vm.memorySummaryFor(session.id))
     }
 }

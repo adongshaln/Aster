@@ -39,15 +39,8 @@ import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.TavernPresetConfiguration
 import com.adong.adchat.data.TavernPromptSetting
 import com.adong.adchat.data.TavernRegexSetting
-import com.adong.adchat.data.story.StoryMessage
-import com.adong.adchat.data.story.StoryMessageRevision
-import com.adong.adchat.data.story.StoryMessageWithRevision
-import com.adong.adchat.data.story.StoryRevisionState
-import com.adong.adchat.data.story.StoryWorkspace
 import com.adong.adchat.ui.screens.EmptyChat
 import com.adong.adchat.ui.screens.emptyChatGreeting
-import com.adong.adchat.ui.screens.StoryMessageItem
-import com.adong.adchat.ui.screens.StoryWorkspaceEmpty
 import com.adong.adchat.ui.screens.StructuredMessageText
 import com.adong.adchat.ui.screens.TavernPresetConfigurationSheet
 import org.junit.Assert.*
@@ -56,7 +49,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
-/** Exercise the same controls used by both modes, without an API or story database fixture. */
+/** Exercise the same controls used by both modes, without an API fixture. */
 @RunWith(AndroidJUnit4::class)
 class SharedUiInteractionTest {
     @get:Rule val rule = createAndroidComposeRule<SharedUiTestActivity>()
@@ -79,59 +72,6 @@ class SharedUiInteractionTest {
                 InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow
                     ?.packageName?.toString() == rule.activity.packageName
         }
-    }
-
-    @Test fun completedStoryReplyKeepsRegenerateAction() {
-        val revision = StoryMessageRevision(
-            id = "revision-complete",
-            messageId = "message-complete",
-            storyId = "story",
-            timelineId = "timeline",
-            workspace = StoryWorkspace.Discussion,
-            content = "已经完整生成的讨论回复",
-            state = StoryRevisionState.Complete
-        )
-        val row = StoryMessageWithRevision(
-            message = StoryMessage(
-                id = revision.messageId,
-                storyId = revision.storyId,
-                timelineId = revision.timelineId,
-                workspace = revision.workspace,
-                role = "assistant",
-                sequence = 2,
-                activeRevisionId = revision.id,
-                createdAt = 1
-            ),
-            revision = revision
-        )
-        var regenerateClicks = 0
-        var deleteClicks = 0
-
-        content {
-            Box(Modifier.fillMaxSize().background(Canvas).padding(20.dp)) {
-                StoryMessageItem(
-                    row = row,
-                    displayContent = revision.content,
-                    regexHtml = false,
-                    prose = null,
-                    workspace = StoryWorkspace.Discussion,
-                    pendingCount = 0,
-                    actionsEnabled = true,
-                    regenerateEnabled = true,
-                    onRegenerate = { regenerateClicks++ },
-                    onDelete = { deleteClicks++ },
-                    onOpenDiscussionAction = {},
-                    onOpenPendingCandidates = {},
-                    onOpenRevision = {},
-                    onDetailsExpanded = {}
-                )
-            }
-        }
-
-        rule.onNodeWithContentDescription("重新生成").assertIsDisplayed().performClick()
-        rule.runOnIdle { assertEquals(1, regenerateClicks) }
-        rule.onNodeWithContentDescription("删除消息").assertIsDisplayed().performClick()
-        rule.runOnIdle { assertEquals(1, deleteClicks) }
     }
 
     @Test fun tavernPromptContentCanBeSavedDiscardedAndRestored() {
@@ -167,14 +107,14 @@ class SharedUiInteractionTest {
         } finally { store.delete(preset.id) }
     }
 
-    @Test fun storyThoughtSectionsAreIndependent() {
+    @Test fun proseThoughtSectionsAreIndependent() {
         val raw = "<think>分析\n```\n试写</think><konatan_planning~>最终规划</konatan_planning~>最终正文"
-        val display = com.adong.adchat.data.story.StoryProsePresenter.present(raw, null, "assistant", 0, false, false)
+        val display = com.adong.adchat.data.character.ProsePresenter.present(raw, null, "assistant", 0, false, false)
         content {
             Column(Modifier.fillMaxSize().background(Canvas).statusBarsPadding().padding(20.dp).verticalScroll(rememberScrollState())) {
-                Text("故事正文", style = MaterialTheme.typography.titleLarge)
+                Text("剧情正文", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(16.dp))
-                StoryProseContent(display, false)
+                ProseContent(display, false)
             }
         }
         rule.onNodeWithText("最终正文").assertIsDisplayed()
@@ -183,7 +123,7 @@ class SharedUiInteractionTest {
         rule.onNodeWithText("最终规划").assertDoesNotExist()
         rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("最终规划").assertIsDisplayed()
-        screenshot("story-thought-sections")
+        screenshot("rp-thought-sections")
         rule.onNodeWithText("思考").performClick()
         rule.onNodeWithText("分析\n```\n试写").assertDoesNotExist()
         rule.onNodeWithText("最终规划").assertIsDisplayed()
@@ -191,15 +131,15 @@ class SharedUiInteractionTest {
         rule.onNodeWithText("原始回复").assertDoesNotExist()
     }
 
-    @Test fun storyProseUsesNativeSectionsAndRetainsPlanning() {
+    @Test fun proseUsesNativeSectionsAndRetainsPlanning() {
         val preset = com.adong.adchat.data.TavernPresetStore(rule.activity).list().first { it.builtIn }
         val raw = "<konatan_planning~>核对人物关系与地点</konatan_planning~>\n她推开了城门。\n<details><summary>摘要</summary>主角抵达新城</details>"
-        val display = com.adong.adchat.data.story.StoryProsePresenter.present(raw, preset, "assistant", 0, true, false)
+        val display = com.adong.adchat.data.character.ProsePresenter.present(raw, preset, "assistant", 0, true, false)
         content {
             Column(Modifier.fillMaxSize().background(Canvas).statusBarsPadding().padding(20.dp).verticalScroll(rememberScrollState())) {
-                Text("故事正文", style = MaterialTheme.typography.titleLarge)
+                Text("剧情正文", style = MaterialTheme.typography.titleLarge)
                 Spacer(Modifier.height(16.dp))
-                StoryProseContent(display, false)
+                ProseContent(display, false)
             }
         }
         rule.onNodeWithText("规划").performClick()
@@ -210,20 +150,20 @@ class SharedUiInteractionTest {
         fun hasWebView(view: android.view.View): Boolean = view is android.webkit.WebView ||
             (view is android.view.ViewGroup && (0 until view.childCount).any { hasWebView(view.getChildAt(it)) })
         rule.runOnUiThread { assertFalse(hasWebView(rule.activity.window.decorView)) }
-        screenshot("story-native-prose")
+        screenshot("rp-native-prose")
         rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("核对人物关系与地点").assertDoesNotExist()
         rule.onNodeWithText("原始回复").assertDoesNotExist()
     }
 
-    @Test fun storyThoughtCollapsesWhenStreamingBodyStarts() {
+    @Test fun proseThoughtCollapsesWhenStreamingBodyStarts() {
         var raw by mutableStateOf("<konatan_planning~>正在规划")
         content {
             val display = remember(raw) {
-                com.adong.adchat.data.story.StoryProsePresenter.present(raw, null, "assistant", 0, false, true)
+                com.adong.adchat.data.character.ProsePresenter.present(raw, null, "assistant", 0, false, true)
             }
             Column(Modifier.fillMaxSize().background(Canvas).statusBarsPadding().padding(20.dp).verticalScroll(rememberScrollState())) {
-                StoryProseContent(display, true)
+                ProseContent(display, true)
             }
         }
         rule.onNodeWithText("正在规划").assertIsDisplayed()
@@ -233,7 +173,7 @@ class SharedUiInteractionTest {
         rule.waitForIdle()
         rule.onNodeWithText("正文已经开始。", substring = true).assertExists().performScrollTo().assertIsDisplayed()
         rule.onNodeWithText("规划完成").assertDoesNotExist()
-        screenshot("story-thought-auto-collapsed")
+        screenshot("rp-thought-auto-collapsed")
         rule.onNodeWithText("规划").performClick()
         rule.onNodeWithText("规划完成").assertIsDisplayed()
         rule.onNodeWithText("原始回复").assertDoesNotExist()
@@ -336,7 +276,6 @@ class SharedUiInteractionTest {
     }
 
     @Test fun ordinaryComposerCollapsesWithoutLosingDraft() = checkKeyboard("chat")
-    @Test fun storyComposerCollapsesWithoutLosingDraft() = checkKeyboard("story")
 
     @Test fun tavernPresetConfigurationExposesDefaultsAndChoices() {
         var promptChanged = false
@@ -570,16 +509,13 @@ class SharedUiInteractionTest {
 
     @Test fun welcomeCardsAndSharedReadingPreview() {
         var screen by mutableStateOf(0)
-        var chosen = ""
         content {
             Column(Modifier.fillMaxSize().background(Canvas).statusBarsPadding().navigationBarsPadding()) {
-                ConversationHeader(if (screen == 2) "林间回声" else "Aster", "gemini · 创作伙伴", {}, {}) {}
-                if (screen == 2) AsterSegmentedControl(listOf("讨论", "正文"), 0, {})
+                ConversationHeader("Aster", "gemini · 创作伙伴", {}, {}) {}
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     when (screen) {
                         0 -> BaselineEmptyChat("gemini", {}, {}, Modifier.fillMaxSize().padding(bottom = 82.dp))
                         1 -> EmptyChat("gemini", {}, Modifier.fillMaxSize().padding(bottom = 82.dp))
-                        2 -> StoryWorkspaceEmpty(StoryWorkspace.Discussion, Modifier.fillMaxSize().padding(bottom = 82.dp)) { chosen = it }
                         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())
                             .padding(horizontal = 22.dp, vertical = 20.dp).padding(bottom = 82.dp)) {
                             ConversationAuthor()
@@ -601,10 +537,6 @@ class SharedUiInteractionTest {
         }).assertIsDisplayed()
         screenshot("welcome-after")
         rule.runOnIdle { screen = 2 }
-        rule.onNodeWithText("故事，从想象开始。").assertIsDisplayed()
-        screenshot("story-welcome-after")
-        rule.onNodeWithText("梳理走向").performClick()
-        rule.runOnIdle { assertTrue(chosen.contains("不要把讨论当作已发生的剧情")); screen = 3 }
         screenshot("reading-after")
     }
 
@@ -634,7 +566,7 @@ class SharedUiInteractionTest {
                 onNavigate = { destination = it },
                 onClose = {}
             )
-            else BaselineAppDrawer(vm, AppPage.Chat, {}, {}, {}, {}, {})
+            else BaselineAppDrawer(vm, AppPage.Chat, {}, {}, {}, {})
         }
         screenshot("drawer-before")
         rule.runOnIdle { redesigned = true }

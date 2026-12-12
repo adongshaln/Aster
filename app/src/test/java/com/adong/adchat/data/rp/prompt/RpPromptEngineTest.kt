@@ -10,8 +10,8 @@ import com.adong.adchat.data.rp.RpPersonaContext
 import com.adong.adchat.data.rp.RpPersonaPosition
 import com.adong.adchat.data.rp.RpPromptMessage
 import com.adong.adchat.data.rp.RpPromptRequest
-import com.adong.adchat.data.story.StoryCharacterCard
-import com.adong.adchat.data.story.StoryDepthPrompt
+import com.adong.adchat.data.character.CharacterCard
+import com.adong.adchat.data.character.DepthPrompt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -20,7 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RpPromptEngineTest {
-    private val card = StoryCharacterCard(
+    private val card = CharacterCard(
         name = "朝凪", description = "{{char}}是图书管理员", personality = "温和", scenario = "深夜图书馆"
     )
     private val persona = RpPersonaContext(name = "旅人", description = "一位访客")
@@ -106,7 +106,7 @@ class RpPromptEngineTest {
             prompt("d2", "D2") { put("injection_position", 1).put("injection_depth", 2) }
         )
         val orders = JSONArray().put(order(100001, "chatHistory", "d0", "d1u", "d1s", "d1hi", "d2"))
-        val c = card.copy(depthPrompt = StoryDepthPrompt(depth = 1, prompt = "角色深度", role = "system"))
+        val c = card.copy(depthPrompt = DepthPrompt(depth = 1, prompt = "角色深度", role = "system"))
         val r = RpPromptEngine.build(
             RpPromptRequest(c, msgs("user" to "u1", "assistant" to "a1", "user" to "u2"), persona.copy(description = ""), preset = preset(prompts, orders))
         )

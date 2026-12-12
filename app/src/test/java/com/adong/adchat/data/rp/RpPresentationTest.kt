@@ -2,7 +2,7 @@ package com.adong.adchat.data.rp
 
 import com.adong.adchat.data.rp.prompt.RpMacroContext
 import com.adong.adchat.data.rp.prompt.RpRegex
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -11,7 +11,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RpPresentationTest {
-    private fun card(extensionsRaw: String = "{}") = StoryCharacterCard(
+    private fun card(extensionsRaw: String = "{}") = CharacterCard(
         name = "朝凪", description = "图书管理员", personality = "", scenario = "",
         imported = true, extensionsRaw = extensionsRaw
     )

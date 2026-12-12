@@ -689,7 +689,7 @@ fun ComposerReasoningSlider(
             thumb = {
                 // `.dsh-claude-effort-knob`: width 16dp, height 30dp, border-radius 5dp, scale 1.1 on drag, apex glow
                 val knobShape = RoundedCornerShape(5.dp)
-                val baseKnob = if (dark) AsterPaletteDark.ink else AsterIvoryThumb
+                val baseKnob = if (dark) asterPaletteFor(LocalThemeFamily.current, dark = true).ink else AsterIvoryThumb
                 val knobBg = if (automatic) {
                     baseKnob.copy(alpha = if (dark) 0.78f else 0.92f)
                 } else if (highest) {

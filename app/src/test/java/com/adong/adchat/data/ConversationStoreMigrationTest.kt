@@ -378,4 +378,30 @@ class ConversationStoreMigrationTest {
         assertEquals("重要数据", migrated.single().messages.single().content)
         assertNull(legacyPrefs.getString(ConversationStore.KEY, null))
     }
+
+    @Test
+    fun persistsConversationLorebookIdsAcrossSaveAndRecovery() {
+        val store = ConversationStore(context)
+        val initial = Conversation(
+            id = "conv-wb",
+            title = "世界书对话",
+            messages = listOf(ChatMessage(role = "user", content = "开局")),
+            createdAt = 1_000L,
+            updatedAt = 2_000L,
+            lorebookIds = listOf("book-1", "book-2")
+        )
+        store.save(listOf(initial))
+        assertEquals(listOf("book-1", "book-2"), ConversationStore(context).load().single().lorebookIds)
+
+        store.saveStreamRecovery(
+            initial.copy(
+                updatedAt = 3_000L,
+                lorebookIds = emptyList(),
+                messages = initial.messages + ChatMessage(role = "assistant", content = "部分内容", isInterrupted = true)
+            )
+        )
+        val restored = ConversationStore(context).load().single()
+        assertEquals(listOf("book-1", "book-2"), restored.lorebookIds)
+        assertEquals(2, restored.messages.size)
+    }
 }

@@ -373,8 +373,8 @@ fun AsterModelRow(
         onClick = rememberAsterClick(onClick),
         interactionSource = interactionSource,
         color = Surface,
-        shape = AsterShape.card,
-        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.9f)),
+        shape = AsterShape.content,
+        border = BorderStroke(0.75.dp, Hairline.copy(alpha = 0.8f)),
         modifier = modifier.fillMaxWidth()
     ) {
         Row(
@@ -402,12 +402,8 @@ fun AsterModelRow(
                     if (model.isBlank()) {
                         Text("选择模型", style = MaterialTheme.typography.titleSmall, color = Ink)
                     } else {
-                        AsterModelCombineLabel(
-                            modelId = model,
-                            displayText = model,
-                            lockupHeight = 16.dp,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
+                        Text(model, color = Ink, style = MaterialTheme.typography.titleSmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
                     }
                     if (peakRate != null) {
                         Spacer(Modifier.width(6.dp))
@@ -876,7 +872,7 @@ fun AsterPaperSnackbar(
     Surface(
         onClick = rememberAsterClick(onDismiss),
         interactionSource = dismissInteraction,
-        color = Surface,
+        color = asterGlassSurfaceColor(),
         contentColor = Ink,
         shape = AsterShape.card,
         border = BorderStroke(1.dp, Hairline),
@@ -884,6 +880,7 @@ fun AsterPaperSnackbar(
         modifier = modifier
             .fillMaxWidth()
             .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = dismissInteraction)
+            .asterGlass(AsterShape.card, backdrop = false)
     ) {
         Row(
             modifier = Modifier.padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),

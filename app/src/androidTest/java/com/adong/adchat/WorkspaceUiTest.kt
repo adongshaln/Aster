@@ -1,0 +1,119 @@
+package com.adong.adchat
+
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.lifecycle.ViewModelProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.adong.adchat.data.ChatFileAttachment
+import com.adong.adchat.data.ChatMessage
+import com.adong.adchat.data.Conversation
+import com.adong.adchat.data.WorkArchive
+import com.adong.adchat.data.WorkspaceProject
+import com.adong.adchat.ui.MainViewModel
+import com.adong.adchat.ui.theme.AsterTheme
+import com.adong.adchat.ui.theme.Canvas
+import com.adong.adchat.ui.workspace.WorkspaceScreen
+import com.adong.adchat.ui.workspace.WorkspaceViewModel
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+
+@RunWith(AndroidJUnit4::class)
+class WorkspaceUiTest {
+    @get:Rule val rule = createAndroidComposeRule<SharedUiTestActivity>()
+    private val message = ChatMessage(role = "assistant", content = "河边小径\n带上薄荷茶。")
+    private val chat = Conversation(title = "周末徒步", messages = listOf(message))
+    private val project = WorkspaceProject(name = "本地项目测试")
+    private lateinit var main: MainViewModel
+    private lateinit var workspace: WorkspaceViewModel
+    private var jumped: Pair<String, Long?>? = null
+    private var referenced: ChatFileAttachment? = null
+
+    @Before fun setUp() {
+        rule.runOnUiThread {
+            val models = ViewModelProvider(rule.activity)
+            main = models[MainViewModel::class.java]
+            workspace = models[WorkspaceViewModel::class.java]
+        }
+        rule.waitUntil(15_000L) { main.conversationsLoaded }
+        rule.runOnUiThread {
+            main.conversations.add(0, chat)
+            workspace.store.save(project)
+            workspace.store.bind(chat.id, project.id)
+            rule.activity.setContent {
+                AsterTheme {
+                    Surface(Modifier.fillMaxSize(), color = Canvas) {
+                        WorkspaceScreen(workspace, main, onOpenDrawer = {}, onNewChat = {},
+                            onConversation = { id, target -> jumped = id to target },
+                            onReference = { referenced = it }, onReferenceImage = {})
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        rule.waitUntil(10_000L) { !workspace.busy }
+    }
+
+    @After fun cleanUp() {
+        if (::workspace.isInitialized) rule.runOnUiThread {
+            workspace.store.delete(project.id)
+            main.conversations.removeAll { it.id == chat.id }
+        }
+        WorkArchive(rule.activity).use { it.delete("message:${chat.id}:${message.id}") }
+    }
+
+    @Test fun projectSearchOpensTheExactSourceMessage() {
+        rule.onNodeWithText(project.name).performClick()
+        rule.onNodeWithTag("workspace-project-search").performTextReplacement("薄荷茶")
+        rule.waitUntil(10_000L) {
+            rule.onAllNodesWithText("带上薄荷茶", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        rule.onNodeWithText(chat.title).performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(chat.id to message.id, jumped) }
+    }
+
+    @Test fun focusedProjectAndLibraryKeepDistinctNavigationTargets() {
+        rule.runOnIdle { workspace.showProjects(focusProjectId = project.id) }
+        rule.onNodeWithText("在项目中新建对话").assertIsDisplayed()
+        rule.runOnIdle { workspace.showLibrary(focusProjectId = project.id) }
+        rule.onNodeWithTag("workspace-library-scope").performClick()
+        rule.runOnIdle { assertEquals(false, workspace.onlyProject) }
+        rule.onNodeWithTag("workspace-library-scope").performClick()
+        rule.runOnIdle { assertEquals(true, workspace.onlyProject) }
+        rule.onNodeWithContentDescription("新建文稿").performClick()
+        rule.runOnIdle { assertEquals(project.id, workspace.detail?.entry?.header?.projectId) }
+    }
+
+    @Test fun saveEditCancelAndRestoreHaveIndependentCopies() {
+        rule.runOnUiThread { workspace.saveMessage(chat.id, message) }
+        rule.waitUntil(10_000L) { !workspace.busy && workspace.detail != null }
+        rule.onNodeWithText("查看来源消息").performClick()
+        rule.runOnIdle { assertEquals(chat.id to message.id, jumped) }
+        rule.onNodeWithContentDescription("编辑文稿").performClick()
+        rule.onNodeWithTag("work-body").performTextReplacement("未保存的修改")
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithText("放弃修改").performClick()
+        rule.onNodeWithText("引用到对话").performClick()
+        rule.runOnIdle { assertEquals(message.content, referenced?.content) }
+        rule.onNodeWithContentDescription("编辑文稿").performClick()
+        rule.onNodeWithTag("work-body").performTextReplacement("改为骑行。")
+        rule.onNodeWithText("保存版本").performClick()
+        rule.waitUntil(10_000L) { !workspace.busy && workspace.detail?.version?.number == 2 }
+        rule.onNodeWithText("版本 2").performClick()
+        rule.onNodeWithText("版本 1").performClick()
+        rule.waitUntil(10_000L) { !workspace.busy && workspace.detail?.version?.number == 1 }
+        rule.onNodeWithText("恢复为最新版本").performClick()
+        rule.waitUntil(10_000L) { !workspace.busy && workspace.detail?.version?.number == 3 }
+        rule.runOnIdle {
+            assertEquals(message.content, workspace.detail?.version?.text)
+            assertEquals(message.content, main.conversations.first { it.id == chat.id }.messages.single().content)
+        }
+    }
+}

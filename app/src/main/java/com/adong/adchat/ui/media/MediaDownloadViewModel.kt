@@ -55,6 +55,8 @@ data class MediaDownloadUiState(
     val resolvedMedia: ResolvedMedia? = null,
     val downloadProgress: MediaDownloadProgress = MediaDownloadProgress(),
     val downloads: List<MediaDownloadRecord> = emptyList(),
+    val queuedLinks: List<String> = emptyList(),
+    val canRetryDownload: Boolean = false,
     val errorMessage: String = "",
     val savingToGallery: Boolean = false,
     val galleryPermissionRecordId: String? = null,
@@ -81,12 +83,12 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     private var pendingAutoDownload = false
     private var automaticRefreshAttempts = 0
     private var loaded = false
-    private var pendingSharedText: String? = null
+    private var refreshQuality: String? = null
 
     var state = mutableStateOf(MediaDownloadUiState())
         private set
 
-    internal val queuedSharedTextForTesting: String? get() = pendingSharedText
+    internal val queuedSharedTextForTesting: String? get() = state.value.queuedLinks.firstOrNull()
 
     @VisibleForTesting
     internal fun setStateForTesting(transform: MediaDownloadUiState.() -> MediaDownloadUiState) {
@@ -156,13 +158,24 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun updateInput(value: String) {
+        if (state.value.phase == MediaWorkspacePhase.Downloading || value == state.value.input) return
         val detected = MediaInputParser.parse(value)?.platform
+        // A source edit invalidates the result and any pending callbacks for the old URL.
+        requestSequence++
+        resolveJob?.cancel()
+        pendingAutoDownload = false
+        refreshQuality = null
         update {
             copy(
                 input = value,
                 detectedPlatform = detected,
-                errorMessage = if (phase == MediaWorkspacePhase.Error) "" else errorMessage,
-                phase = if (phase == MediaWorkspacePhase.Error) MediaWorkspacePhase.Idle else phase
+                errorMessage = "",
+                canRetryDownload = false,
+                resolvedMedia = null,
+                resolveRequest = null,
+                resolverMessage = "",
+                downloadProgress = MediaDownloadProgress(),
+                phase = MediaWorkspacePhase.Idle
             )
         }
     }
@@ -171,14 +184,30 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         val trimmed = value.trim()
         if (trimmed.isBlank()) return
         ensureLoaded()
-        if (state.value.phase == MediaWorkspacePhase.Downloading) {
-            pendingSharedText = trimmed
-            update { copy(notice = "当前正在下载，完成后将自动解析新链接") }
+        if (state.value.phase in setOf(MediaWorkspacePhase.Downloading, MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification)) {
+            val url = MediaInputParser.normalizeUrl(trimmed) ?: trimmed
+            update {
+                if (url in queuedLinks || url == MediaInputParser.normalizeUrl(input)) {
+                    copy(notice = "该链接已在处理中")
+                } else {
+                    val action = if (phase == MediaWorkspacePhase.Downloading) "正在下载" else "正在解析"
+                    copy(queuedLinks = queuedLinks + url, notice = "$action，另有 ${queuedLinks.size + 1} 个链接待解析")
+                }
+            }
             return
         }
-        pendingSharedText = null
+        removeQueuedLink(MediaInputParser.normalizeUrl(trimmed) ?: trimmed)
         updateInput(trimmed)
         resolve()
+    }
+
+    fun removeQueuedLink(url: String) {
+        update { copy(queuedLinks = queuedLinks - url) }
+    }
+
+    fun retry() {
+        if (state.value.phase != MediaWorkspacePhase.Error) return
+        if (state.value.canRetryDownload && state.value.resolvedMedia != null) startDownload() else resolve()
     }
 
     fun resolve() {
@@ -293,15 +322,22 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
 
     fun onResolved(media: ResolvedMedia, token: Long) {
         if (!acceptsResolverCallback(token)) return
-        val shouldAutoDownload = pendingAutoDownload
+        val requestedQuality = refreshQuality
+        val sameVariant = media.availableVariants.firstOrNull { it.label == requestedQuality }
+        val resolved = sameVariant?.let { media.selectVariant(it.id) } ?: media
+        val qualityChanged = !requestedQuality.isNullOrBlank() && resolved.qualityLabel != requestedQuality
+        val shouldAutoDownload = pendingAutoDownload && !qualityChanged
         pendingAutoDownload = false
+        refreshQuality = null
         update {
             copy(
                 phase = MediaWorkspacePhase.Ready,
                 detectedPlatform = media.platform,
                 resolveRequest = null,
                 resolverMessage = "解析完成",
-                resolvedMedia = media,
+                resolvedMedia = resolved,
+                canRetryDownload = false,
+                notice = if (qualityChanged) "先前选择的清晰度已不可用，请重新选择" else notice,
                 errorMessage = ""
             )
         }
@@ -311,9 +347,11 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     fun onResolveFailed(message: String, token: Long) {
         if (!acceptsResolverCallback(token)) return
         pendingAutoDownload = false
+        refreshQuality = null
         update {
             copy(
                 phase = MediaWorkspacePhase.Error,
+                canRetryDownload = false,
                 resolveRequest = null,
                 resolvedMedia = null,
                 errorMessage = message
@@ -326,6 +364,7 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         resolveJob?.cancel(CancellationException("User cancelled media resolution"))
         resolveJob = null
         pendingAutoDownload = false
+        refreshQuality = null
         update {
             copy(
                 phase = MediaWorkspacePhase.Idle,
@@ -345,9 +384,11 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         val media = state.value.resolvedMedia ?: return
         if (downloadJob?.isActive == true) return
         downloadJob = viewModelScope.launch {
+            var succeeded = false
             update {
                 copy(
                     phase = MediaWorkspacePhase.Downloading,
+                    canRetryDownload = false,
                     downloadProgress = MediaDownloadProgress(),
                     savingToGallery = false,
                     errorMessage = ""
@@ -371,6 +412,7 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                         else -> record
                     }
                     writeRecord(storedRecord)
+                    succeeded = true
                     automaticRefreshAttempts = 0
                     update {
                         copy(
@@ -399,6 +441,7 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                 if (automaticRefreshAttempts < MAX_AUTOMATIC_REFRESHES) {
                     automaticRefreshAttempts += 1
                     pendingAutoDownload = true
+                    refreshQuality = media.qualityLabel
                     update { copy(phase = MediaWorkspacePhase.Ready, savingToGallery = false) }
                     resolve()
                 } else {
@@ -406,14 +449,11 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                     update { copy(phase = MediaWorkspacePhase.Error, savingToGallery = false, errorMessage = "视频地址反复失效，请重新解析") }
                 }
             } catch (error: Exception) {
-                update { copy(phase = MediaWorkspacePhase.Error, savingToGallery = false, errorMessage = error.message ?: "下载失败，请检查网络") }
+                update { copy(phase = MediaWorkspacePhase.Error, canRetryDownload = true,
+                    savingToGallery = false, errorMessage = error.message ?: "下载失败，请检查网络") }
             } finally {
-                val queued = pendingSharedText
-                if (queued != null && state.value.phase != MediaWorkspacePhase.Downloading) {
-                    pendingSharedText = null
-                    updateInput(queued)
-                    resolve()
-                }
+                // Preserve the failed task and queue until the user chooses retry or the next link.
+                if (succeeded) state.value.queuedLinks.firstOrNull()?.let(::acceptSharedText)
             }
         }
     }
@@ -512,7 +552,11 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                 historyWriteMutex.withLock {
                     withContext(Dispatchers.IO) { store.remove(id, deleteFile) }
                         .also { next ->
-                            update { copy(downloads = next, notice = if (deleteFile) "文件已删除" else "记录已移除") }
+                            update { copy(downloads = next, notice = when {
+                                next.any { it.id == id } -> "未能删除文件，记录已保留"
+                                deleteFile -> "文件已删除"
+                                else -> "记录已移除"
+                            }) }
                         }
                 }
             } catch (error: CancellationException) {
@@ -529,15 +573,16 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
             try {
                 historyMutationSequence++
                 historyWriteMutex.withLock {
-                    val next = withContext(Dispatchers.IO) {
-                        var current = store.load()
-                        ids.forEach { id -> current = store.remove(id, deleteFiles) }
-                        current
-                    }
+                    val next = withContext(Dispatchers.IO) { store.removeAll(ids, deleteFiles) }
+                    val retained = next.count { it.id in ids }
                     update {
                         copy(
                             downloads = next,
-                            notice = if (deleteFiles) "已删除 ${ids.size} 个文件" else "已移除 ${ids.size} 条记录"
+                            notice = when {
+                                retained > 0 -> "$retained 个文件未能删除，对应记录已保留"
+                                deleteFiles -> "已删除 ${ids.size} 个文件"
+                                else -> "已移除 ${ids.size} 条记录"
+                            }
                         )
                     }
                 }

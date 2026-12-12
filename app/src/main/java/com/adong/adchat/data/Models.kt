@@ -52,7 +52,8 @@ data class ApiProfile(
     val lastLatencyMs: Long? = null,
     val modelContexts: Map<String, ModelContextLimits> = emptyMap(),
     val apiFormat: String = API_FORMAT_OPENAI,
-    val messagesPath: String = "/v1/messages"
+    val messagesPath: String = "/v1/messages",
+    val allowInsecureCertificates: Boolean = false
 )
 
 fun ApiProfile.normalized(): ApiProfile = copy(
@@ -96,6 +97,10 @@ const val THEME_MODE_ASTER = "aster"
 const val THEME_MODE_DARK = "dark"
 const val THEME_MODE_SYSTEM = "system"
 
+/** 主题家族：纸墨排版（默认）与 Liquid 液态玻璃；与 `themeMode` 的明暗正交。 */
+const val THEME_FAMILY_PAPER = "paper"
+const val THEME_FAMILY_LIQUID = "liquid"
+
 const val BILLING_CURRENCY_CNY = "CNY"
 const val BILLING_CURRENCY_USD = "USD"
 const val BILLING_CURRENCY_OFF = "OFF"
@@ -112,6 +117,7 @@ data class AppConfig(
     val allowXSearch: Boolean = false,
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val themeMode: String = THEME_MODE_ASTER,
+    val themeFamily: String = THEME_FAMILY_PAPER,
     val allowInsecureCertificates: Boolean = false,
     /** 用户希望被怎样称呼；空串表示尚未设置（首启弹窗会询问）。 */
     val userName: String = "",
@@ -205,6 +211,7 @@ class ConfigStore(context: Context) {
         if (config.profiles.isEmpty()) return false
         if (config.systemPrompt.isBlank() || config.systemPrompt == LEGACY_DEFAULT_SYSTEM_PROMPT) return false
         if (config.themeMode !in setOf(THEME_MODE_ASTER, THEME_MODE_DARK, THEME_MODE_SYSTEM)) return false
+        if (config.themeFamily !in setOf(THEME_FAMILY_PAPER, THEME_FAMILY_LIQUID)) return false
         if (config.billingCurrency !in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)) return false
         if (config.userName != config.userName.trim().take(24)) return false
         if (config.customBillingRows.size > CUSTOM_BILLING_ROWS_MAX) return false
@@ -273,6 +280,7 @@ class ConfigStore(context: Context) {
         .put("allowXSearch", config.allowXSearch)
         .put("systemPrompt", config.systemPrompt)
         .put("themeMode", config.themeMode)
+        .put("themeFamily", config.themeFamily)
         .put("allowInsecureCertificates", config.allowInsecureCertificates)
         .put("userName", config.userName)
         .put("userNamePromptDone", config.userNamePromptDone)
@@ -306,6 +314,7 @@ class ConfigStore(context: Context) {
                     .put("suggestionModel", profile.suggestionModel)
                     .put("apiFormat", profile.apiFormat)
                     .put("messagesPath", profile.messagesPath)
+                    .put("allowInsecureCertificates", profile.allowInsecureCertificates)
                     .put("extraHeaders", profile.extraHeaders)
                     .put("lastLatencyMs", profile.lastLatencyMs)
                     .put("cachedModels", JSONArray().apply {
@@ -349,6 +358,7 @@ class ConfigStore(context: Context) {
                     extraHeaders = item.optString("extraHeaders"),
                     apiFormat = item.optString("apiFormat").ifBlank { API_FORMAT_OPENAI },
                     messagesPath = item.optString("messagesPath").ifBlank { "/v1/messages" },
+                    allowInsecureCertificates = item.optBoolean("allowInsecureCertificates", false),
                     cachedModels = decodeModels(item.optJSONArray("cachedModels")),
                     lastLatencyMs = item.optLong("lastLatencyMs").takeIf { item.has("lastLatencyMs") && !item.isNull("lastLatencyMs") }
                 ))
@@ -378,6 +388,7 @@ class ConfigStore(context: Context) {
             allowXSearch = root.optBoolean("allowXSearch", false),
             systemPrompt = migrateSystemPrompt(root.optString("systemPrompt").ifBlank { DEFAULT_SYSTEM_PROMPT }),
             themeMode = root.optString("themeMode").takeIf { it in setOf(THEME_MODE_DARK, THEME_MODE_SYSTEM) } ?: THEME_MODE_ASTER,
+            themeFamily = root.optString("themeFamily").takeIf { it == THEME_FAMILY_LIQUID } ?: THEME_FAMILY_PAPER,
             allowInsecureCertificates = root.optBoolean("allowInsecureCertificates", false),
             userName = root.optString("userName").trim().take(24),
             userNamePromptDone = root.optBoolean("userNamePromptDone", false),
@@ -613,7 +624,9 @@ data class ChatMessage(
     val isContinuation: Boolean = false,
     /** Display-only output: never serialized into the model's conversation history. */
     val illustration: ChatIllustration? = null,
-    val failedBeforeDispatch: Boolean = false
+    val failedBeforeDispatch: Boolean = false,
+    val references: List<ChatFileAttachment> = emptyList(),
+    val requestSelection: ChatRequestSelection? = null
 )
 
 @Immutable
@@ -709,7 +722,8 @@ data class Conversation(
     val archived: Boolean = false,
     val favorite: Boolean = false,
     val tags: List<String> = emptyList(),
-    val illustrationsEnabled: Boolean = false
+    val illustrationsEnabled: Boolean = false,
+    val lorebookIds: List<String> = emptyList()
 )
 
 data class ReferenceImageInput(

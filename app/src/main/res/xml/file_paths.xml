@@ -3,4 +3,5 @@
     <files-path
         name="media_downloads"
         path="media_downloads/" />
+    <cache-path name="verified_update" path="aster_updates/ready/" />
 </paths>

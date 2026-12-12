@@ -3,6 +3,8 @@ package com.adong.adchat.data.rp
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -38,6 +40,13 @@ class RpStore internal constructor(
     private val lock = Any()
     private val pending = LinkedHashMap<String, RpSession>()
     private val deleted = LinkedHashSet<String>()
+    private val pendingDrafts = linkedMapOf<String, String>()
+    private val writeFailed = MutableStateFlow(false)
+    val saveFailed = writeFailed.asStateFlow()
+    private var indexDirty = false
+    private var retryCount = 0
+    private val migrationIncomplete = MutableStateFlow(false)
+    val legacyRetained = migrationIncomplete.asStateFlow()
     private val index = LinkedHashMap<String, RpSessionSummary>()
     private var scheduled: ScheduledFuture<*>? = null
     private val lastCheckpoint = HashMap<String, Long>()
@@ -55,8 +64,7 @@ class RpStore internal constructor(
             }
             .sortedByDescending { it.updatedAt }
         synchronized(lock) {
-            index.clear()
-            sessions.forEach { index[it.id] = it.summary() }
+            sessions.forEach { if (it.id !in deleted) index.putIfAbsent(it.id, it.summary()) }
         }
         return sessions
     }
@@ -76,6 +84,26 @@ class RpStore internal constructor(
     fun loadSession(id: String): RpSession? = runCatching {
         RpSession.fromJson(JSONObject(sessionFile(id).readText()))
     }.getOrNull()
+
+    /** Drafts are small independent files. Keystrokes must never re-serialize the full chat or
+     * overwrite a newer streaming checkpoint. */
+    fun saveDraft(id: String, text: String) {
+        synchronized(lock) {
+            if (closed || id in deleted) return
+            pendingDrafts[id] = text
+            schedule(debounceMs)
+        }
+    }
+
+    fun loadDraft(id: String): String = synchronized(lock) { pendingDrafts[id] }
+        ?: runCatching { draftFile(id).readText() }.getOrDefault("")
+
+    fun retrySave() {
+        synchronized(lock) {
+            retryCount = 0
+            schedule(0)
+        }
+    }
 
     /** Queues a debounced write of [session]. Safe to call on every state change from the main thread. */
     fun save(session: RpSession) {
@@ -102,6 +130,7 @@ class RpStore internal constructor(
         synchronized(lock) {
             if (closed) return
             pending.remove(id)
+            pendingDrafts[id] = ""
             index.remove(id)
             lastCheckpoint.remove(id)
             deleted += id
@@ -127,14 +156,15 @@ class RpStore internal constructor(
 
     /** Blocks until every queued write and delete has hit the disk. */
     fun flush() {
-        synchronized(lock) {
+        val flushTask = synchronized(lock) {
             if (closed) return
             scheduled?.cancel(false)
             scheduled = null
+            // close() also takes this lock first. It cannot shut down the worker between
+            // checking closed and enqueuing a lifecycle flush.
+            executor.submit { drain() }
         }
-        if (!executor.isShutdown) {
-            executor.submit { drain() }.get()
-        }
+        flushTask.get()
     }
 
     /** Flushes pending disk writes and shuts down the background writer thread. Idempotent. */
@@ -170,43 +200,80 @@ class RpStore internal constructor(
     private fun drain() {
         val writes: List<RpSession>
         val removals: List<String>
-        val rows: List<RpSessionSummary>
+        val drafts: Map<String, String>
+        val rows: List<RpSessionSummary>?
         synchronized(lock) {
             writes = pending.values.toList()
             removals = deleted.toList()
+            drafts = pendingDrafts.toMap()
             pending.clear()
             deleted.clear()
-            rows = index.values.sortedByDescending { it.updatedAt }
+            pendingDrafts.clear()
+            rows = if (writes.isNotEmpty() || removals.isNotEmpty() || indexDirty) {
+                index.values.sortedByDescending { it.updatedAt }
+            } else null
             scheduled = null
         }
-        if (writes.isEmpty() && removals.isEmpty()) return
-        dir.mkdirs()
-        writes.forEach { session -> runCatching { atomicWrite(sessionFile(session.id), session.toJson().toString()) } }
-        removals.forEach { id -> sessionFile(id).delete() }
-        runCatching {
+        val failed = writes.filter { session ->
+            runCatching { atomicWrite(sessionFile(session.id), session.toJson().toString()) }.isFailure
+        }
+        val failedRemovals = removals.filterNot { removeFile(sessionFile(it)) }
+        val failedDrafts = drafts.filter { (id, text) ->
+            // Do not lose the user's original draft if the corresponding sent message failed to save.
+            if (text.isEmpty()) failed.any { it.id == id } || !removeFile(draftFile(id))
+            else runCatching { atomicWrite(draftFile(id), text) }.isFailure
+        }
+        val indexFailed = rows != null && (failed.isNotEmpty() || failedRemovals.isNotEmpty() || runCatching {
             atomicWrite(File(dir, INDEX), JSONArray(rows.map {
                 JSONObject().put("id", it.id).put("title", it.title).put("updated_at", it.updatedAt).put("count", it.messageCount)
             }).toString())
+        }.isFailure)
+        synchronized(lock) {
+            // A user may have saved a newer version or deleted the session during the failed write.
+            failed.forEach { if (it.id !in deleted) pending.putIfAbsent(it.id, it) }
+            failedRemovals.forEach { if (it !in pending) deleted += it }
+            failedDrafts.forEach { (id, text) -> pendingDrafts.putIfAbsent(id, text) }
+            indexDirty = indexFailed
+            writeFailed.value = indexFailed || failedDrafts.isNotEmpty()
+            if (!writeFailed.value) retryCount = 0
+            else if (retryCount < 3) schedule(1_000L shl retryCount++)
         }
     }
+
+    private fun removeFile(file: File): Boolean =
+        runCatching { !file.exists() || file.delete() }.getOrDefault(false)
 
     private fun migrateLegacy() {
         val prefs = legacy ?: return
         val raw = prefs.getString(LEGACY_KEY, null) ?: return
         val array = runCatching { JSONArray(raw) }.getOrNull()
-        dir.mkdirs()
-        var ok = true
-        if (array != null) {
-            for (i in 0 until array.length()) {
-                val item = array.optJSONObject(i) ?: continue
-                val session = runCatching { RpSession.fromJson(item) }.getOrNull()?.takeIf { it.id.isNotBlank() } ?: continue
-                val file = sessionFile(session.id)
-                if (file.exists()) continue
-                ok = ok && runCatching { atomicWrite(file, session.toJson().toString()) }.isSuccess
-            }
+        if (array == null) {
+            migrationIncomplete.value = true
+            return
         }
-        if (ok) prefs.edit().remove(LEGACY_KEY).commit()
+        var complete = true
+        val seen = mutableSetOf<String>()
+        for (i in 0 until array.length()) {
+            val verified = runCatching {
+                val item = array.getJSONObject(i)
+                val id = item.getString("id")
+                require(id.isNotBlank() && seen.add(id))
+                val messages = item.getJSONArray("messages")
+                val session = RpSession.fromJson(item)
+                require(session.messages.size == messages.length())
+                val file = sessionFile(id)
+                if (!file.exists()) atomicWrite(file, session.toJson().toString())
+                val stored = JSONObject(file.readText())
+                require(stored.getString("id") == id)
+                require(stored.getJSONArray("messages").length() >= messages.length())
+                RpSession.fromJson(stored)
+            }.isSuccess
+            if (!verified) complete = false
+        }
+        migrationIncomplete.value = !complete || !prefs.edit().remove(LEGACY_KEY).commit()
     }
+
+    private fun draftFile(id: String) = File(File(root, "drafts"), safeName(id) + ".txt")
 
     private fun sessionFile(id: String) = File(dir, safeName(id) + ".json")
 
@@ -227,10 +294,8 @@ class RpStore internal constructor(
                 out.write(text.toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
-            if (!temp.renameTo(file)) {
-                file.delete()
-                check(temp.renameTo(file)) { "无法写入 ${file.name}" }
-            }
+            // Never delete the last known-good file if the filesystem rejects replacement.
+            check(temp.renameTo(file)) { "无法写入 ${file.name}" }
         }
     }
 }

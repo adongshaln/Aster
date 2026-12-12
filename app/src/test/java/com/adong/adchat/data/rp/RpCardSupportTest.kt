@@ -4,8 +4,8 @@ import com.adong.adchat.data.rp.prompt.RpMacroContext
 import com.adong.adchat.data.rp.prompt.RpPromptEngine
 import com.adong.adchat.data.rp.prompt.RpRegex
 import com.adong.adchat.data.TavernPreset
-import com.adong.adchat.data.story.StoryCharacterCard
-import com.adong.adchat.data.story.StoryDepthPrompt
+import com.adong.adchat.data.character.CharacterCard
+import com.adong.adchat.data.character.DepthPrompt
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -14,7 +14,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RpCardSupportTest {
-    private fun baseCard(extensionsRaw: String = "{}") = StoryCharacterCard(
+    private fun baseCard(extensionsRaw: String = "{}") = CharacterCard(
         name = "朝凪", description = "图书管理员", personality = "温和", scenario = "旧图书馆",
         imported = true, extensionsRaw = extensionsRaw
     )
@@ -29,7 +29,7 @@ class RpCardSupportTest {
         .put("id", id).put("scriptName", id).put("findRegex", find).put("replaceString", replace)
         .put("placement", JSONArray(listOf(placement))).put("promptOnly", promptOnly).put("markdownOnly", markdownOnly)
 
-    private fun build(card: StoryCharacterCard, history: List<Pair<String, String>>, preset: TavernPreset? = null) =
+    private fun build(card: CharacterCard, history: List<Pair<String, String>>, preset: TavernPreset? = null) =
         RpPromptEngine.build(
             RpPromptRequest(
                 card = card,
@@ -60,7 +60,7 @@ class RpCardSupportTest {
 
     @Test
     fun depthPromptInjectedAtFixedDepth() {
-        val card = baseCard().copy(depthPrompt = StoryDepthPrompt(depth = 1, prompt = "保持口吻", role = "system"))
+        val card = baseCard().copy(depthPrompt = DepthPrompt(depth = 1, prompt = "保持口吻", role = "system"))
         val result = build(card, listOf("user" to "A", "assistant" to "B", "user" to "C"))
         val contents = result.messages.map { it.content }
         val note = contents.indexOf("保持口吻")

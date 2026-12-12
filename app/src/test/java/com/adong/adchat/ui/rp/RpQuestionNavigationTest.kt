@@ -9,6 +9,14 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class RpQuestionNavigationTest {
+    @Test
+    fun nearbyJumpsAnimateOnlyWhenAllowed() {
+        assertEquals(true, shouldAnimateRpJump(8, 3, true))
+        assertEquals(false, shouldAnimateRpJump(8, 3, false))
+        assertEquals(false, shouldAnimateRpJump(2, 100, true))
+        assertEquals(false, shouldAnimateRpJump(5, 5, true))
+    }
+
     private val conversation = listOf(
         RpMessage(role = "assistant"),
         RpMessage(role = "user"),

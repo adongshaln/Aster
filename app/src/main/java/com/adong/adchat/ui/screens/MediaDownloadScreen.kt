@@ -29,8 +29,10 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -79,6 +83,20 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
     val context = LocalContext.current
     val phase by remember(vm) { derivedStateOf { vm.state.value.phase } }
     val downloads by remember(vm) { derivedStateOf { vm.state.value.downloads } }
+    val queuedLinks by remember(vm) { derivedStateOf { vm.state.value.queuedLinks } }
+    val listState = rememberLazyListState()
+    val resultState = rememberLazyListState()
+    var showSearch by rememberSaveable { mutableStateOf(false) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var fileFilter by rememberSaveable { mutableIntStateOf(0) }
+    val visibleDownloads = remember(downloads, query, fileFilter) {
+        val needle = query.trim()
+        downloads.filter { record ->
+            (fileFilter == 0 || record.isGifFile() == (fileFilter == 2)) &&
+                (needle.isEmpty() || record.title.contains(needle, true) || record.author.contains(needle, true) ||
+                    record.platform.displayName.contains(needle, true) || record.qualityLabel.contains(needle, true))
+        }
+    }
     val biliSession by remember(vm) { derivedStateOf { vm.state.value.biliSession } }
     val notice by remember(vm) { derivedStateOf { vm.state.value.notice } }
     val galleryPermissionRecordId by remember(vm) { derivedStateOf { vm.state.value.galleryPermissionRecordId } }
@@ -121,12 +139,12 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
     LaunchedEffect(Unit) {
         vm.ensureLoaded()
     }
-    LaunchedEffect(downloads) {
-        if (downloads.isEmpty()) {
+    LaunchedEffect(visibleDownloads) {
+        if (visibleDownloads.isEmpty()) {
             selectionMode = false
             selectedIds = emptySet()
         } else if (selectedIds.isNotEmpty()) {
-            val validIds = downloads.mapTo(hashSetOf()) { it.id }
+            val validIds = visibleDownloads.mapTo(hashSetOf()) { it.id }
             selectedIds = selectedIds.intersect(validIds)
         }
     }
@@ -154,15 +172,23 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
 
     val motionEnabled = LocalAsterMotionEnabled.current
 
-    Box(Modifier.fillMaxSize().background(Canvas)) {
-        Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
-            AsterPageHeader("下载", onOpenDrawer, Modifier.padding(horizontal = 8.dp))
-            LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxWidth().imePadding(),
-                contentPadding = PaddingValues(20.dp, 16.dp, 20.dp, 32.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
-            ) {
-                item(key = "header") { MediaHeader() }
+    Box(Modifier.fillMaxSize().background(asterPageBackgroundColor())) {
+        BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().imePadding()) {
+            val width = toolPaneWidth(maxWidth)
+            val split = width != null
+            val target = if (split) resultState else listState
+            val historyIndex = (if (split) 0 else if (queuedLinks.isEmpty()) 1 else 2) +
+                (if (phase == MediaWorkspacePhase.Idle) 0 else 1)
+            val atHistory by remember(listState, historyIndex) {
+                derivedStateOf { listState.firstVisibleItemIndex >= historyIndex }
+            }
+            val focus = LocalFocusManager.current
+            LaunchedEffect(phase, split) {
+                if (phase == MediaWorkspacePhase.Resolving || phase == MediaWorkspacePhase.Verification) {
+                    target.scrollToItem(if (split) 0 else if (queuedLinks.isEmpty()) 1 else 2)
+                }
+            }
+            val editor: LazyListScope.() -> Unit = {
                 item(key = "input-card") {
                     LinkInputSection(
                         vm = vm,
@@ -171,7 +197,23 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                         onOpenBiliAuth = { biliAuthDialogVisible = true }
                     )
                 }
-                item(key = "workspace") {
+                if (queuedLinks.isNotEmpty()) item(key = "queue") {
+                    val busy = phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading)
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("待解析 · ${queuedLinks.size}", style = MaterialTheme.typography.titleSmall)
+                        queuedLinks.forEach { link ->
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(link, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MutedInk)
+                                if (!busy) AsterPillButton("解析", { vm.acceptSharedText(link) }, compact = true)
+                                AsterIconButton(Icons.Rounded.Close, "从队列移除链接", { vm.removeQueuedLink(link) })
+                            }
+                        }
+                    }
+                }
+            }
+            val results: LazyListScope.() -> Unit = {
+                if (phase != MediaWorkspacePhase.Idle) item(key = "workspace") {
                     MediaWorkspaceSection(
                         vm = vm,
                         phase = phase,
@@ -183,7 +225,13 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                 }
                 item(key = "history-header") {
                     DownloadSectionHeader(
-                        count = downloads.size,
+                        count = visibleDownloads.size,
+                        total = downloads.size,
+                        searching = showSearch,
+                        onSearch = {
+                            showSearch = !showSearch
+                            if (!showSearch) { query = ""; fileFilter = 0 }
+                        },
                         selectionMode = selectionMode,
                         selectedCount = selectedIds.size,
                         onToggleSelectionMode = {
@@ -191,16 +239,22 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                             if (!selectionMode) selectedIds = emptySet()
                         },
                         onToggleSelectAll = {
-                            selectedIds = if (selectedIds.size == downloads.size) emptySet()
-                            else downloads.mapTo(hashSetOf()) { it.id }
+                            selectedIds = if (selectedIds.size == visibleDownloads.size) emptySet()
+                            else visibleDownloads.mapTo(hashSetOf()) { it.id }
                         },
                         onRequestBatchDelete = {
                             if (selectedIds.isNotEmpty()) confirmBatchDelete = true
                         }
                     )
+                    if (showSearch && !selectionMode) {
+                        Spacer(Modifier.height(10.dp))
+                        LibrarySearch(query, { query = it }, "搜索名称、作者、平台或清晰度",
+                            listOf("全部", "视频", "GIF"), fileFilter, { fileFilter = it })
+                    }
                 }
                 if (downloads.isEmpty()) item(key = "history-empty") { EmptyDownloadHistory() }
-                else items(downloads, key = MediaDownloadRecord::id) { record ->
+                else if (visibleDownloads.isEmpty()) item(key = "history-no-match") { Text("没有匹配的文件", color = MutedInk) }
+                else items(visibleDownloads, key = MediaDownloadRecord::id) { record ->
                     val isSelected = record.id in selectedIds
                     DownloadHistoryItem(
                         record = record,
@@ -209,6 +263,10 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                         modifier = Modifier.animateItem(),
                         onOpen = { vm.openDownload(record) },
                         onShare = { vm.shareDownload(record) },
+                        onResolveSource = {
+                            vm.acceptSharedText(record.sourceUrl)
+                            gifScope.launch { listState.animateScrollToItem(0) }
+                        },
                         onCopyLink = record.sourceUrl.takeIf(String::isNotBlank)?.let { url ->
                             {
                                 val copied = safeCopyText(context, "原链接", url)
@@ -229,6 +287,21 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                         }
                     )
                 }
+            }
+            Column(Modifier.fillMaxSize()) {
+                AsterPageHeader("下载", onOpenDrawer, Modifier.padding(horizontal = 8.dp)) {
+                    if (biliSession != null) {
+                        AsterIconButton(Icons.Rounded.ManageAccounts, "管理 B 站授权", { biliAuthDialogVisible = true })
+                    }
+                    if (!split && downloads.isNotEmpty()) TextButton(onClick = {
+                        focus.clearFocus()
+                        val index = if (atHistory) 0 else historyIndex
+                        gifScope.launch {
+                            if (motionEnabled) listState.animateScrollToItem(index) else listState.scrollToItem(index)
+                        }
+                    }) { Text(if (atHistory) "粘贴链接" else "下载记录", color = AccentInk) }
+                }
+                ToolPanes(width, listState, resultState, editor, results)
             }
         }
         SnackbarHost(
@@ -364,7 +437,7 @@ private fun MediaWorkspaceSection(
         label = "media-workspace"
     ) { currentPhase ->
         when (currentPhase) {
-            MediaWorkspacePhase.Idle -> CompactCapabilities()
+            MediaWorkspacePhase.Idle -> Unit
             MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification -> {
                 resolveRequest?.let { request ->
                     DouyinResolverCard(
@@ -397,17 +470,9 @@ private fun MediaWorkspaceSection(
                     onCancel = vm::cancelDownload
                 )
             }
-            MediaWorkspacePhase.Error -> ErrorCard(errorMessage, hasInput, vm::resolve)
+            MediaWorkspacePhase.Error -> ErrorCard(errorMessage, hasInput,
+                vm.state.value.canRetryDownload && resolvedMedia != null, vm::retry, vm::resolve)
         }
-    }
-}
-
-@Composable
-private fun MediaHeader() {
-    Column(Modifier.fillMaxWidth().padding(bottom = 4.dp)) {
-        Text("收集喜欢的片刻", style = MaterialTheme.typography.headlineMedium)
-        Spacer(Modifier.height(6.dp))
-        Text("粘贴分享链接，保存到你的收藏。", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
     }
 }
 
@@ -424,65 +489,61 @@ private fun LinkInputCard(
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
-    Surface(
-        color = Surface,
-        shape = AsterShape.editor,
-        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.7f))
-    ) {
-        Column(Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Link, null, Modifier.size(21.dp), tint = AccentInk)
-                Text("分享链接", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.labelLarge)
-                AsterPillButton(
-                    text = "粘贴",
-                    icon = Icons.Rounded.ContentPaste,
-                    compact = true,
-                    enabled = !busy,
-                    onClick = {
-                        val clip = safePasteText(context)
-                        if (clip != null) onValueChange(clip) else onEmptyClipboard()
-                    }
-                )
-            }
-            Spacer(Modifier.height(10.dp))
-            AsterTextField(
-                value = value,
-                onValueChange = onValueChange,
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = false,
-                minLines = 3,
-                maxLines = 4,
-                placeholder = "粘贴链接或完整的分享文字…",
+    Column(Modifier.fillMaxWidth().testTag("download-input")) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("分享链接", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Ink)
+            AsterPillButton(
+                text = "粘贴",
+                icon = Icons.Rounded.ContentPaste,
+                compact = true,
                 enabled = !busy,
-                showClearButton = true,
-                clearContentDescription = "清空链接",
-                containerColor = Canvas,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                keyboardActions = KeyboardActions(onDone = {
-                    if (value.isNotBlank() && !busy) { focusManager.clearFocus(); onResolve() }
-                })
-            )
-            Spacer(Modifier.height(12.dp))
-            // Keep static supported-platform hints separate from the interactive Bilibili auth bar
-            // so narrow viewports never clip action text off the trailing edge.
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                MediaPlatform.entries.forEach { PlatformMiniLabel(it, it == detectedPlatform) }
-            }
-            Spacer(Modifier.height(10.dp))
-            BilibiliHdAuthChip(session = biliSession, onClick = onOpenBiliAuth)
-            Spacer(Modifier.height(18.dp))
-            AsterPrimaryButton(
-                text = if (busy) "正在处理" else "解析链接",
-                icon = if (busy) null else Icons.Rounded.ArrowDownward,
-                enabled = value.isNotBlank() && !busy,
-                onClick = { focusManager.clearFocus(); onResolve() },
-                modifier = Modifier.fillMaxWidth()
+                onClick = {
+                    val clip = safePasteText(context)
+                    if (clip != null) onValueChange(clip) else onEmptyClipboard()
+                }
             )
         }
+        Spacer(Modifier.height(10.dp))
+        AsterTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier.fillMaxWidth().testTag("media-link"),
+            singleLine = false,
+            minLines = 2,
+            maxLines = 4,
+            placeholder = "粘贴链接或完整的分享文字…",
+            enabled = !busy,
+            showClearButton = true,
+            clearContentDescription = "清空链接",
+            containerColor = Surface,
+            shape = AsterShape.card,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = {
+                if (value.isNotBlank() && !busy) { focusManager.clearFocus(); onResolve() }
+            })
+        )
+        Spacer(Modifier.height(12.dp))
+        if (detectedPlatform == MediaPlatform.Bilibili) {
+            Box(Modifier.testTag("media-bili-auth")) {
+                BilibiliHdAuthChip(session = biliSession, onClick = onOpenBiliAuth)
+            }
+            Spacer(Modifier.height(12.dp))
+        }
+        AsterPrimaryButton(
+            text = if (busy) "正在处理" else "解析链接",
+            icon = if (busy) null else Icons.Rounded.ArrowDownward,
+            enabled = value.isNotBlank() && !busy,
+            onClick = { focusManager.clearFocus(); onResolve() },
+            modifier = Modifier.fillMaxWidth()
+        )
+        if (value.isBlank()) {
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp).horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically) {
+                MediaPlatform.entries.forEach { PlatformMiniLabel(it, false) }
+            }
+        }
+        Spacer(Modifier.height(10.dp))
     }
 }
 
@@ -521,7 +582,7 @@ private fun BilibiliHdAuthChip(
                 text = if (active) {
                     "B站 ${session?.uname?.ifBlank { "已授权" }} · ${session?.vipLabel?.ifBlank { "1080P 无水印" }}"
                 } else {
-                    "B站 1080P / 4K 无水印授权"
+                    "B 站高清画质授权"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
@@ -530,7 +591,7 @@ private fun BilibiliHdAuthChip(
                 modifier = Modifier.weight(1f)
             )
             Text(
-                text = if (active) "管理" else "去解锁",
+                text = if (active) "管理" else "去授权",
                 style = MaterialTheme.typography.labelSmall,
                 color = if (active) tint else AccentInk
             )
@@ -541,15 +602,6 @@ private fun BilibiliHdAuthChip(
                 tint = if (active) tint else AccentInk
             )
         }
-    }
-}
-
-@Composable
-private fun CompactCapabilities() {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-        Icon(Icons.Rounded.CheckCircleOutline, null, tint = Sage, modifier = Modifier.size(16.dp))
-        Spacer(Modifier.width(7.dp))
-        Text("在线播放 · 选择画质 · 断点续传", color = MutedInk, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -834,6 +886,10 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
                         append(formatBytes(progress.downloadedBytes))
                         if (progress.totalBytes > 0L) append(" / ${formatBytes(progress.totalBytes)}")
                         if (progress.bytesPerSecond > 0L) append(" · ${formatSpeed(progress.bytesPerSecond)}")
+                        if (progress.totalBytes > progress.downloadedBytes && progress.bytesPerSecond > 0) {
+                            val seconds = (progress.totalBytes - progress.downloadedBytes) / progress.bytesPerSecond
+                            if (seconds >= 1L) append(if (seconds >= 60) " · 约 ${seconds / 60} 分钟" else " · 约 $seconds 秒")
+                        }
                         if (progress.connectionCount > 1) append(" · ${progress.connectionCount} 路")
                     }, color = MutedInk, style = MaterialTheme.typography.labelMedium
                 )
@@ -852,12 +908,18 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
 }
 
 @Composable
-private fun ErrorCard(message: String, canRetry: Boolean, onRetry: () -> Unit) {
+private fun ErrorCard(message: String, canRetry: Boolean, downloadFailed: Boolean, onRetry: () -> Unit, onResolve: () -> Unit) {
     Surface(color = DangerSoft, shape = AsterShape.card, border = BorderStroke(1.dp, Danger.copy(alpha = .2f))) {
-        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.ErrorOutline, null, tint = Danger, modifier = Modifier.size(22.dp)); Spacer(Modifier.width(10.dp))
-            Text(message, color = Ink, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            if (canRetry) AsterIconButton(Icons.Rounded.Refresh, "重试", onRetry, tint = Danger)
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ErrorOutline, null, tint = Danger, modifier = Modifier.size(22.dp))
+                Text(message, color = Ink, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f).padding(start = 10.dp))
+            }
+            if (canRetry) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                AsterPillButton(if (downloadFailed) "重试下载" else "重新解析", onRetry, icon = Icons.Rounded.Refresh, compact = true)
+                if (downloadFailed) AsterPillButton("重新解析", onResolve, compact = true)
+            }
         }
     }
 }
@@ -865,6 +927,9 @@ private fun ErrorCard(message: String, canRetry: Boolean, onRetry: () -> Unit) {
 @Composable
 private fun DownloadSectionHeader(
     count: Int,
+    total: Int,
+    searching: Boolean,
+    onSearch: () -> Unit,
     selectionMode: Boolean,
     selectedCount: Int,
     onToggleSelectionMode: () -> Unit,
@@ -877,15 +942,20 @@ private fun DownloadSectionHeader(
                 Text("已保存", style = MaterialTheme.typography.titleLarge, color = Ink)
                 if (count > 0) {
                     Text(
-                        if (selectionMode) "已选 $selectedCount / $count" else "$count 个文件",
+                        if (selectionMode) "已选 $selectedCount / $count" else if (searching) "$count / $total 个文件" else "$count 个文件",
                         color = MutedInk,
                         style = MaterialTheme.typography.labelMedium
                     )
                 }
             }
+            if (!selectionMode && (total > 0 || searching)) {
+                AsterIconButton(if (searching) Icons.Rounded.Close else Icons.Rounded.Search,
+                    if (searching) "关闭文件搜索" else "搜索下载记录", onSearch)
+            }
             if (count > 0) {
                 if (selectionMode) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(2.6f).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsterPillButton(
                             text = if (selectedCount == count) "取消全选" else "全选",
                             compact = true,
@@ -919,7 +989,11 @@ private fun DownloadSectionHeader(
 
 @Composable
 private fun EmptyDownloadHistory() {
-    AsterEmptyState(Icons.Rounded.VideoLibrary, "喜欢的片刻，慢慢收集", "保存的视频和 GIF 会出现在这里，随时查看或分享")
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Rounded.VideoLibrary, null, Modifier.size(32.dp), tint = AccentInk)
+        Text("保存的视频和 GIF 会显示在这里", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -932,6 +1006,7 @@ private fun DownloadHistoryItem(
     onOpen: () -> Unit,
     onShare: () -> Unit,
     onCopyLink: (() -> Unit)?,
+    onResolveSource: () -> Unit,
     onResaveToGallery: () -> Unit,
     onDelete: () -> Unit,
     onConvertToGif: (() -> Unit)?,
@@ -1028,6 +1103,7 @@ private fun DownloadHistoryItem(
                 add(AdActionOption("share", "分享", icon = Icons.Rounded.Share))
                 add(AdActionOption("resave", "重新保存到相册", icon = Icons.Rounded.Download))
                 if (onCopyLink != null) add(AdActionOption("copy_link", "复制原链接", icon = Icons.Rounded.ContentCopy))
+                if (onCopyLink != null) add(AdActionOption("resolve", "重新解析原链接", icon = Icons.Rounded.Refresh))
                 if (onConvertToGif != null) add(AdActionOption("gif", "转为 GIF", icon = Icons.Rounded.Gif))
                 add(AdActionOption("delete", "删除", icon = Icons.Rounded.DeleteOutline, destructive = true))
             },
@@ -1038,6 +1114,7 @@ private fun DownloadHistoryItem(
                     "share" -> onShare()
                     "resave" -> onResaveToGallery()
                     "copy_link" -> onCopyLink?.invoke()
+                    "resolve" -> onResolveSource()
                     "gif" -> onConvertToGif?.invoke()
                     "delete" -> onDelete()
                 }

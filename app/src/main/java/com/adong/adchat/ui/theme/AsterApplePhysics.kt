@@ -66,14 +66,14 @@ import kotlinx.coroutines.launch
 
 /** Small controls may overshoot; large surfaces and colors settle more firmly. */
 object AsterSpring {
-    private val JELLY = spring<Any>(dampingRatio = 0.58f, stiffness = 380f)
-    private val SPATIAL = spring<Any>(dampingRatio = 0.78f, stiffness = 300f)
-    private val SNAPPY = spring<Any>(dampingRatio = 0.78f, stiffness = 620f)
-    private val EDITORIAL = spring<Any>(dampingRatio = 1f, stiffness = 420f)
+    private val JELLY = spring<Any>(dampingRatio = 0.76f, stiffness = 515f)
+    private val SPATIAL = spring<Any>(dampingRatio = 0.91f, stiffness = 400f)
+    private val SNAPPY = spring<Any>(dampingRatio = 0.90f, stiffness = 770f)
+    private val EDITORIAL = spring<Any>(dampingRatio = 1f, stiffness = 590f)
     private val PRESS = spring<Any>(dampingRatio = 0.94f, stiffness = 1100f)
-    private val RELEASE_HORIZONTAL = spring<Any>(dampingRatio = 0.54f, stiffness = 440f)
-    private val RELEASE_VERTICAL = spring<Any>(dampingRatio = 0.62f, stiffness = 320f)
-    private val SETTLE = spring<Any>(dampingRatio = 0.72f, stiffness = 300f)
+    private val RELEASE_HORIZONTAL = spring<Any>(dampingRatio = 0.74f, stiffness = 575f)
+    private val RELEASE_VERTICAL = spring<Any>(dampingRatio = 0.78f, stiffness = 485f)
+    private val SETTLE = spring<Any>(dampingRatio = 0.91f, stiffness = 430f)
     private val FADE_OUT: FiniteAnimationSpec<Float> = tween(durationMillis = 110)
 
     @Suppress("UNCHECKED_CAST")
@@ -161,7 +161,7 @@ fun rememberAsterMotionEnabled(): Boolean {
  * rows incur zero animation allocations and zero active graphics layers.
  */
 fun Modifier.appleSpringPressable(
-    pressedScale: Float = 0.94f,
+    pressedScale: Float = 0.967f,
     enabled: Boolean = true,
     enableHaptics: Boolean = false,
     jellySquish: Boolean = true,
@@ -537,7 +537,7 @@ fun Modifier.claudeStreamingPulse(): Modifier = composed {
     if (!LocalAsterMotionEnabled.current) return@composed this
     val infinite = rememberInfiniteTransition(label = "streaming")
     val alpha by infinite.animateFloat(
-        initialValue = 0.72f,
+        initialValue = 0.88f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
             animation = tween(1100, easing = LinearEasing),
@@ -558,12 +558,12 @@ fun AsterStageDepthContainer(
     val targetScale = if (isOverlayOpen && motionEnabled) 0.975f else 1f
     val scale by animateFloatAsState(
         targetValue = targetScale,
-        animationSpec = AsterSpring.spatial(), label = "stage-depth"
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() }, label = "stage-depth"
     )
     val targetCorner = if (isOverlayOpen && motionEnabled) 24.dp else 0.dp
     val corner by animateDpAsState(
         targetValue = targetCorner,
-        animationSpec = AsterSpring.spatial(), label = "stage-corner"
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() }, label = "stage-corner"
     )
     Box(
         modifier = modifier.fillMaxSize().graphicsLayer {

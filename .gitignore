@@ -25,6 +25,7 @@ local.properties
 /emulator*.log
 /mock-api*.log
 /artifacts/
+/ci-output/
 /pj-adownload-migration-20260715-232143/
 /character_cards/
 /.agents/

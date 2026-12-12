@@ -17,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -67,6 +68,7 @@ fun QuickModelSwitcher(
     routeProfileId: String? = null,
     routeModel: String? = null,
     onSelectChatModel: ((String, String) -> Unit)? = null,
+    selectionHint: String? = null,
     modelSelectionEnabled: Boolean = true
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
@@ -151,13 +153,14 @@ fun QuickModelSwitcher(
             }
         },
         sheetState = sheetState,
-        containerColor = Canvas,
+        // The sheet's own surface follows the slide offset. An outer background stays at the top.
+        containerColor = LocalAsterGlass.current?.fallbackTint ?: Canvas,
         shape = AsterShape.sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             val subtitle = when (kind) {
-                RouteKind.Chat -> "切换后作用于之后的对话"
+                RouteKind.Chat -> selectionHint ?: if (vm.activeConversationId == null) "设置新对话使用的模型" else "只切换当前对话的模型"
                 RouteKind.Image -> "先确认 API 路由，再选择模型"
                 RouteKind.Analysis -> "用于理解多页设定并整理逐页译文"
             }
@@ -184,85 +187,48 @@ fun QuickModelSwitcher(
                 .imePadding()
                 .padding(horizontal = 20.dp)
         ) {
-            Spacer(Modifier.height(16.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("服务", style = MaterialTheme.typography.labelMedium, color = MutedInk, modifier = Modifier.weight(1f))
-                Text("${vm.profiles.size} 个配置", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-            }
-            Spacer(Modifier.height(9.dp))
-            LazyRow(state = profileListState, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                items(vm.profiles, key = { it.id }) { profile ->
-                    val selected = profile.id == selectedProfileId
-                    val connection = vm.connectionFor(profile.id)
-                    val verified = connection.phase == ConnectionPhase.Success
-                    val profileInteraction = remember(profile.id) { androidx.compose.foundation.interaction.MutableInteractionSource() }
-                    val cardFill by animateColorAsState(
-                        if (selected) Surface else SurfaceInset.copy(alpha = 0.55f),
-                        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
-                        label = "profile-card-fill"
-                    )
-                    val borderColor by animateColorAsState(
-                        if (selected) Ink.copy(alpha = 0.28f) else Hairline.copy(alpha = 0.45f),
-                        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
-                        label = "profile-card-border"
-                    )
-                    Surface(
-                        onClick = rememberAsterClick({
-                            if (profile.id == selectedProfileId) {
-                                updateQuery("")
-                            } else {
-                                selectedProfileId = profile.id
-                                query = ""
-                            }
-                        }),
-                        interactionSource = profileInteraction,
-                        color = cardFill,
-                        contentColor = Ink,
-                        border = BorderStroke(if (selected) 1.dp else 0.7.dp, borderColor),
-                        shape = AsterShape.card,
-                        modifier = Modifier
-                            .width(188.dp)
-                            .appleSpringPressable(pressedScale = 0.97f, enableHaptics = false, interactionSource = profileInteraction)
-                    ) {
-                        Row(Modifier.heightIn(min = 56.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Icon(Icons.Rounded.Dns, null, Modifier.size(18.dp), tint = if (selected) AccentInk else MutedInk)
-                            Column(Modifier.weight(1f)) {
-                                Text(profile.name, style = MaterialTheme.typography.labelLarge,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Box(
-                                        Modifier
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(
-                                                when (connection.phase) {
-                                                    ConnectionPhase.Success -> Sage
-                                                    ConnectionPhase.Error -> Danger
-                                                    else -> MutedInk.copy(alpha = 0.45f)
-                                                }
-                                            )
-                                    )
-                                    Text(
-                                        if (verified) "连接可用" else connection.title,
-                                        color = if (verified) Sage else MutedInk,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
+            // Keep three everyday connections visible together; larger text and longer
+            // lists still scroll. A single connection needs no separate picker.
+            if (vm.profiles.size > 1) {
+                Spacer(Modifier.height(12.dp))
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val scale = androidx.compose.ui.platform.LocalDensity.current.fontScale.coerceIn(1f, 1.8f)
+                    val slots = minOf(vm.profiles.size, 3)
+                    val width = ((maxWidth - 6.dp * (slots - 1)) / slots)
+                        .coerceIn(108.dp * scale, 190.dp * scale)
+                    LazyRow(state = profileListState, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(vm.profiles, key = { it.id }) { profile ->
+                            val selected = profile.id == selectedProfileId
+                            val connection = vm.connectionFor(profile.id)
+                            val verified = connection.phase == ConnectionPhase.Success
+                            val fill by animateColorAsState(
+                                if (selected) AccentSoft else Surface,
+                                AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
+                                label = "profile-tab"
+                            )
+                            Surface(onClick = rememberAsterClick({
+                                if (selected) updateQuery("") else {
+                                    selectedProfileId = profile.id
+                                    query = ""
                                 }
-                            }
-                            if (selected) {
-                                Box(
-                                    Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(Accent)
-                                )
+                            }), shape = AsterShape.control, color = fill,
+                                modifier = Modifier.width(width).semantics { this.selected = selected }) {
+                                Column(Modifier.heightIn(min = 56.dp).padding(horizontal = 10.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.Center) {
+                                    Text(profile.name, style = MaterialTheme.typography.labelLarge,
+                                        color = if (selected) AccentInk else Ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Row(verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Box(Modifier.size(5.dp).clip(CircleShape).background(when (connection.phase) {
+                                            ConnectionPhase.Success -> Sage
+                                            ConnectionPhase.Error -> Danger
+                                            else -> MutedInk
+                                        }))
+                                        Text(if (verified) "连接可用" else connection.title,
+                                            color = if (verified) Sage else MutedInk, style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
                             }
                         }
                     }

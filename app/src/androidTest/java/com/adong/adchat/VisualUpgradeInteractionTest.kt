@@ -32,12 +32,24 @@ import org.junit.runner.RunWith
 class VisualUpgradeInteractionTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
-    @Test fun starterOnlyFillsAnEditableDraft() {
-        lateinit var vm: MainViewModel
+    private fun readyForChat(): MainViewModel {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        rule.waitUntil(15_000) { vm.conversationsLoaded }
         rule.runOnIdle {
-            vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
             vm.skipUserNamePrompt()
+            val local = com.adong.adchat.data.ApiProfile(id = "ui-fixture", name = "本地测试",
+                baseUrl = "http://127.0.0.1", chatModel = "gemini-test")
+            vm.saveProfile(local)
+            vm.selectDefaultChatProfile(local.id)
+        }
+        return vm
+    }
+
+    @Test fun starterOnlyFillsAnEditableDraft() {
+        val vm = readyForChat()
+        rule.runOnIdle {
             vm.newConversation()
+            vm.updateChatInput("")
             vm.selectChatModel(vm.chatProfile.id, "gpt-5.6")
             vm.dismissNotice()
         }
@@ -76,9 +88,8 @@ class VisualUpgradeInteractionTest {
     }
 
     @Test fun focusingTheComposerKeepsTheReadersHistoryPosition() {
+        val vm = readyForChat()
         rule.runOnIdle {
-            val vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
-            vm.skipUserNamePrompt()
             vm.newConversation()
             vm.dismissNotice()
             repeat(20) { i ->

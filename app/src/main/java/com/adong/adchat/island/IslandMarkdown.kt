@@ -413,7 +413,7 @@ internal class IslandMarkdownView(
     private var renderedPalette: IslandPalette? = null
     private var renderedPlaceholder: Boolean = false
     private var renderedBlocks: List<IslandMarkdownBlock> = emptyList()
-    private var titleTypeface: Typeface = IslandTypefaces.bold
+    private val titleTypeface: Typeface get() = if (currentPalette.glass) IslandTypefaces.uiBold else IslandTypefaces.bold
 
     var onLinkClick: ((String) -> Unit)? = null
     var onCodeCopy: ((String) -> Unit)? = null
@@ -544,7 +544,7 @@ internal class IslandMarkdownView(
     private fun buildPlaceholderView(text: String): TextView = TextView(context).apply {
         this.text = text
         textSize = 13.5f
-        typeface = IslandTypefaces.regular
+        typeface = IslandTypefaces.uiRegular
         setTextColor(currentPalette.muted)
         setLineSpacing(dpF(3f), 1f)
         includeFontPadding = false
@@ -586,10 +586,10 @@ internal class IslandMarkdownView(
 
     private fun buildParagraphView(text: String): TextView = TextView(context).apply {
         this.text = IslandMarkdown.formatInline(text, currentPalette, onLinkClick)
-        textSize = 14f
-        typeface = IslandTypefaces.regular
+        textSize = 15f
+        typeface = IslandTypefaces.uiRegular
         setTextColor(currentPalette.ink)
-        setLineSpacing(dpF(3.5f), 1f)
+        setLineSpacing(dpF(4f), 1.05f)
         includeFontPadding = false
         configureBodyText()
     }
@@ -609,8 +609,8 @@ internal class IslandMarkdownView(
         }
         val bodyView = TextView(context).apply {
             text = IslandMarkdown.formatInline(block.text, currentPalette, onLinkClick)
-            textSize = 14f
-            typeface = IslandTypefaces.regular
+            textSize = 15f
+            typeface = IslandTypefaces.uiRegular
             setTextColor(currentPalette.ink)
             setLineSpacing(dpF(3.2f), 1f)
             includeFontPadding = false
@@ -636,7 +636,7 @@ internal class IslandMarkdownView(
         val text = TextView(context).apply {
             this.text = IslandMarkdown.formatInline(block.text, currentPalette, onLinkClick)
             textSize = 13.5f
-            typeface = IslandTypefaces.regular
+            typeface = IslandTypefaces.uiRegular
             setTextColor(IslandMarkdown.blendColor(currentPalette.ink, currentPalette.muted, 0.3f))
             setLineSpacing(dpF(3f), 1f)
             includeFontPadding = false
@@ -670,7 +670,9 @@ internal class IslandMarkdownView(
         val copyButton = TextView(context).apply {
             text = "复制"
             contentDescription = "复制代码"
-            textSize = 11f
+            minimumHeight = dp(48)
+            minimumWidth = dp(48)
+            textSize = 12f
             typeface = IslandTypefaces.uiMedium
             setTextColor(currentPalette.ink)
             includeFontPadding = false

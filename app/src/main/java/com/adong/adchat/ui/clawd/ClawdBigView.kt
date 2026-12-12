@@ -39,7 +39,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.ForegroundEffect
-import com.adong.adchat.ui.theme.AsterPaletteDark
+import com.adong.adchat.ui.theme.LocalThemeFamily
+import com.adong.adchat.ui.theme.asterPaletteFor
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
@@ -77,7 +78,8 @@ fun ClawdBigOverlay(
     night: Boolean = false,
     motionEnabled: Boolean = true,
 ) {
-    val nightInkArgb = remember { AsterPaletteDark.ink.copy(alpha = 0.85f).toArgb() }
+    val family = LocalThemeFamily.current
+    val nightInkArgb = remember(family) { asterPaletteFor(family, dark = true).ink.copy(alpha = 0.85f).toArgb() }
     val palArgb = remember(night, nightInkArgb) {
         rig.pal.mapValues { (ch, v) ->
             if (night && (ch == "e" || ch == "k")) nightInkArgb else ClawdLoader.colorArgb(v)

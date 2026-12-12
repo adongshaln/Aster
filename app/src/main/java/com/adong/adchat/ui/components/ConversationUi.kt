@@ -30,7 +30,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -47,6 +50,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextRange
@@ -102,6 +106,9 @@ fun ConversationComposer(
     reasoningAction: (@Composable () -> Unit)? = null,
     enterToSend: Boolean = false,
     onSurfaceBounds: (Rect) -> Unit = {},
+    returnToGeneration: Boolean = false,
+    hasDocuments: Boolean = false,
+    aboveInput: (@Composable () -> Unit)? = null,
     onExpandedChange: (Boolean) -> Unit = {}
 ) {
     val focus = LocalFocusManager.current
@@ -190,7 +197,7 @@ fun ConversationComposer(
             attachments.isEmpty() && !loading && !attachmentLoading && !configureRequired
     }
     val canSend = !attachmentLoading &&
-        (fieldValue.text.isNotBlank() || attachments.isNotEmpty() || configureRequired || sendSuggestion != null)
+        (fieldValue.text.isNotBlank() || attachments.isNotEmpty() || hasDocuments || configureRequired || sendSuggestion != null)
     val canTrigger = loading || canSend
     val submit: () -> Unit = {
         if (loading) {
@@ -202,21 +209,11 @@ fun ConversationComposer(
             if (sendSuggestion != null) onSuggestionClick() else onSend()
         }
     }
-    val corner by animateDpAsState(
-        targetValue = if (expanded || attachments.isNotEmpty()) 24.dp else 30.dp,
-        animationSpec = if (motionEnabled) AsterSpring.jelly() else snap(),
-        label = "composer-corner"
-    )
-    val elevation by animateDpAsState(
-        targetValue = if (expanded) 3.dp else 1.dp,
-        animationSpec = if (motionEnabled) AsterSpring.spatial() else snap(),
-        label = "composer-elevation"
-    )
-    val outline by animateColorAsState(
-        targetValue = if (expanded) Hairline else Hairline.copy(alpha = 0.65f),
-        animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
-        label = "composer-outline"
-    )
+    // Width, rounding, tool placement and height share one reversible animation.
+    val fullWidth = if (attachments.isNotEmpty() || hasDocuments) 1f else progress
+    val corner = (29f - 6f * fullWidth).dp
+    val elevation = (1.5f + progress).dp
+    val outline = androidx.compose.ui.graphics.lerp(Hairline, AccentInk.copy(alpha = .34f), progress)
     val sendContainer by animateColorAsState(
         targetValue = when {
             loading -> Ink
@@ -241,14 +238,11 @@ fun ConversationComposer(
         modifier.fillMaxWidth().padding(horizontal = 14.dp).padding(top = 4.dp, bottom = 10.dp),
         contentAlignment = Alignment.BottomCenter
     ) {
-        val compactWidth = minOf(maxWidth * 0.96f, 420.dp)
-        val shellWidth by animateDpAsState(
-            targetValue = if (expanded || attachments.isNotEmpty()) maxWidth else compactWidth,
-            animationSpec = if (motionEnabled) AsterSpring.releaseHorizontal() else snap(),
-            label = "composer-width"
-        )
+        val available = minOf(maxWidth, 680.dp)
+        val compactWidth = minOf(available * 0.98f, 600.dp)
+        val shellWidth = compactWidth + (available - compactWidth) * fullWidth
         Surface(
-            color = Surface,
+            color = LocalAsterGlass.current?.fallbackTint ?: Surface,
             shape = RoundedCornerShape(corner.coerceAtLeast(0.dp)),
             border = BorderStroke(0.6.dp, outline),
             shadowElevation = elevation.coerceAtLeast(0.dp),
@@ -260,6 +254,7 @@ fun ConversationComposer(
                 .onGloballyPositioned { onSurfaceBounds(it.boundsInWindow()) }
         ) {
             Column {
+                aboveInput?.invoke()
                 // Attachments remain reachable when the keyboard is closed and are part of the shell.
                 AnimatedVisibility(
                     visible = attachments.isNotEmpty(),
@@ -298,7 +293,7 @@ fun ConversationComposer(
                                 capitalization = KeyboardCapitalization.Sentences,
                                 imeAction = if (enterToSend) ImeAction.Send else ImeAction.Default
                             ),
-                            keyboardActions = if (enterToSend) KeyboardActions(onSend = { submit() }) else KeyboardActions.Default,
+                            keyboardActions = if (enterToSend) KeyboardActions(onSend = { if (!loading && canSend) submit() }) else KeyboardActions.Default,
                             decorationBox = { innerTextField ->
                                 Box(Modifier.fillMaxWidth()) {
                                     val summarizeDraft = !expanded && fieldValue.text.isNotEmpty()
@@ -329,13 +324,13 @@ fun ConversationComposer(
                             if (attachmentLoading) AsterLoadingIndicator(size = 18.dp)
                             else Icon(
                                 Icons.Rounded.Add, "输入选项",
-                                Modifier.size(22.dp).appleSpringPressable(
+                                Modifier.size(23.dp).appleSpringPressable(
                                     pressedScale = 0.90f,
                                     enabled = !loading && !attachmentLoading,
                                     enableHaptics = false,
                                     interactionSource = optionsInteraction
                                 ),
-                                tint = MutedInk
+                                tint = Ink
                             )
                         }
                         IconButton(
@@ -355,6 +350,7 @@ fun ConversationComposer(
                             ) {
                                 val sendMode = when {
                                     loading -> "stop"
+                                    returnToGeneration -> "return"
                                     configureRequired -> "settings"
                                     else -> "send"
                                 }
@@ -374,6 +370,7 @@ fun ConversationComposer(
                                 ) { mode ->
                                     val icon = when (mode) {
                                         "stop" -> Icons.Rounded.Stop
+                                        "return" -> Icons.Rounded.Forum
                                         "settings" -> Icons.Rounded.Settings
                                         else -> Icons.Rounded.ArrowUpward
                                     }
@@ -381,6 +378,7 @@ fun ConversationComposer(
                                         imageVector = icon,
                                         contentDescription = when (mode) {
                                             "stop" -> "停止生成"
+                                            "return" -> "回到生成会话"
                                             "settings" -> "选择模型"
                                             else -> if (sendSuggestion != null) "发送建议" else "发送"
                                         },
@@ -831,7 +829,7 @@ private fun AttachmentImageLightbox(
             }
         }
         CompositionLocalProvider(
-            LocalAsterPalette provides AsterPaletteDark,
+            LocalAsterPalette provides asterPaletteFor(LocalThemeFamily.current, dark = true),
             LocalThemeDark provides true
         ) {
             Box(
@@ -1006,19 +1004,58 @@ fun ConversationSheetAction(
 
 @Composable
 fun ConversationReadingVeil(modifier: Modifier = Modifier) {
-    // 7-stop power-law fade starting at 0f alpha so messages dissolve smoothly with no hard seam.
-    Box(
-        modifier.background(
-            Brush.verticalGradient(
-                0f to Canvas.copy(alpha = 0f),
-                0.18f to Canvas.copy(alpha = 0.08f),
-                0.35f to Canvas.copy(alpha = 0.24f),
-                0.52f to Canvas.copy(alpha = 0.48f),
-                0.70f to Canvas.copy(alpha = 0.76f),
-                0.86f to Canvas.copy(alpha = 0.94f),
-                1f to Canvas
+    val glass = LocalAsterGlass.current
+    if (glass == null) {
+        // 7-stop power-law fade starting at 0f alpha so messages dissolve smoothly with no hard seam.
+        Box(
+            modifier.background(
+                Brush.verticalGradient(
+                    0f to Canvas.copy(alpha = 0f),
+                    0.18f to Canvas.copy(alpha = 0.08f),
+                    0.35f to Canvas.copy(alpha = 0.24f),
+                    0.52f to Canvas.copy(alpha = 0.48f),
+                    0.70f to Canvas.copy(alpha = 0.76f),
+                    0.86f to Canvas.copy(alpha = 0.94f),
+                    1f to Canvas
+                )
             )
         )
+        return
+    }
+    // Liquid：消息必须淡出到根背景层本身（网格纸 + 色带），而不是盖一层纯色，
+    // 否则胶囊正下方会留下一块与两侧、与背景网格都不一致的纯色板。
+    val palette = LocalAsterPalette.current
+    val backdropState = LocalAsterBackdropState.current
+    var rootOffset by remember { mutableStateOf(Offset.Zero) }
+    Box(
+        modifier
+            .onGloballyPositioned { rootOffset = it.positionInRoot() }
+            .drawBehind {
+                val viewport = if (backdropState.size.width > 0f && backdropState.size.height > 0f) {
+                    backdropState.size
+                } else {
+                    size
+                }
+                drawIntoCanvas { canvas ->
+                    canvas.saveLayer(size.toRect(), androidx.compose.ui.graphics.Paint())
+                    translate(-rootOffset.x, -rootOffset.y) {
+                        drawAsterBackdrop(palette, glass, viewport)
+                    }
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            0f to Color.Transparent,
+                            0.18f to Color.White.copy(alpha = 0.08f),
+                            0.35f to Color.White.copy(alpha = 0.24f),
+                            0.52f to Color.White.copy(alpha = 0.48f),
+                            0.70f to Color.White.copy(alpha = 0.76f),
+                            0.86f to Color.White.copy(alpha = 0.94f),
+                            1f to Color.White
+                        ),
+                        blendMode = BlendMode.DstIn
+                    )
+                    canvas.restore()
+                }
+            }
     )
 }
 

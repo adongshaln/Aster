@@ -3,8 +3,8 @@ package com.adong.adchat.data.rp.prompt
 import com.adong.adchat.data.rp.RpGenerationType
 import com.adong.adchat.data.rp.RpWorldScanInput
 import com.adong.adchat.data.rp.RpWorldScanResult
-import com.adong.adchat.data.story.StoryWorldBook
-import com.adong.adchat.data.story.StoryWorldBookEntry
+import com.adong.adchat.data.character.WorldBook
+import com.adong.adchat.data.character.WorldBookEntry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -22,13 +22,13 @@ class RpWorldInfoTest {
         order: Int = 100,
         position: Int = 1,
         constant: Boolean = false
-    ) = StoryWorldBookEntry(
+    ) = WorldBookEntry(
         keys = keys, secondaryKeys = secondary, content = content, uid = uid, insertionOrder = order,
         position = position, constant = constant, selective = true, selectiveLogic = logic, comment = "e$uid"
     )
 
     private fun scan(
-        entries: List<StoryWorldBookEntry>,
+        entries: List<WorldBookEntry>,
         chat: List<String>,
         recursive: Boolean? = null,
         chatLength: Int = chat.size,
@@ -40,7 +40,7 @@ class RpWorldInfoTest {
         scanDepth: Int? = null
     ): RpWorldScanResult = RpWorldInfo.scan(
         RpWorldScanInput(
-            book = StoryWorldBook(entries = entries, recursiveScanning = recursive, bookScanDepth = scanDepth),
+            book = WorldBook(entries = entries, recursiveScanning = recursive, bookScanDepth = scanDepth),
             chatNewestFirst = chat, characterName = "梅尔文", chatLength = chatLength, budgetTokens = budget,
             timedState = timed, random = random, type = type, dryRun = dryRun,
             macros = { it.replace("{{char}}", "梅尔文") }
@@ -221,10 +221,10 @@ class RpWorldInfoTest {
     fun matchFieldsExtendScan() {
         val e = entry(1, listOf("旧书店")).copy(matchCharacterDescription = true)
         val input = RpWorldScanInput(
-            book = StoryWorldBook(entries = listOf(e)), chatNewestFirst = listOf("你好"), characterName = "梅尔文",
+            book = WorldBook(entries = listOf(e)), chatNewestFirst = listOf("你好"), characterName = "梅尔文",
             characterDescription = "住在旧书店", chatLength = 1, budgetTokens = 0
         )
         assertEquals(1, RpWorldInfo.scan(input).activated.size)
-        assertTrue(RpWorldInfo.scan(input.copy(book = StoryWorldBook(entries = listOf(e.copy(matchCharacterDescription = false))))).activated.isEmpty())
+        assertTrue(RpWorldInfo.scan(input.copy(book = WorldBook(entries = listOf(e.copy(matchCharacterDescription = false))))).activated.isEmpty())
     }
 }

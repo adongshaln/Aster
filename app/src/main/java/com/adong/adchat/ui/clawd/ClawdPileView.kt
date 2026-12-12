@@ -41,8 +41,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.ForegroundEffect
 import com.adong.adchat.ui.theme.AsterIvoryThumb
-import com.adong.adchat.ui.theme.AsterPaletteDark
-import com.adong.adchat.ui.theme.AsterPaletteLight
+import com.adong.adchat.ui.theme.LocalThemeFamily
+import com.adong.adchat.ui.theme.asterPaletteFor
 import kotlinx.coroutines.channels.Channel
 import kotlin.math.PI
 import kotlin.math.abs
@@ -82,6 +82,9 @@ fun ClawdPileOverlay(
     val data = pile.data
     val pal = if (night) data.palNight else data.pal
     val palArgb = remember(pal) { pal.mapValues { (_, v) -> ClawdLoader.colorArgb(v) } }
+    val family = LocalThemeFamily.current
+    val accentFallback = asterPaletteFor(family, dark = false).accent
+    val fxMutedInk = asterPaletteFor(family, dark = night).mutedInk
     val haptics = LocalHapticFeedback.current
     val touchSlopPx = LocalViewConfiguration.current.touchSlop
 
@@ -110,7 +113,6 @@ fun ClawdPileOverlay(
 
     /** 拎起会话：origin = 拎起瞬间画布左上角（触摸 Box 冻结在此不动） */
     var dragInfo by remember { mutableStateOf<DragInfo?>(null) }
-    val isDragging by rememberUpdatedState(dragInfo != null)
     /** 拎着时画布左上角（dp，跟手）；手指位置 = heldPos + grab */
     var heldPos by remember { mutableStateOf<Offset?>(null) }
     var bandHeightDp by remember { mutableFloatStateOf(0f) }
@@ -133,20 +135,20 @@ fun ClawdPileOverlay(
     // 动画时钟：hop/squash/Z 飘/星星/睡姿呼吸统一按 elapsed 采样；静止或减动效时挂起零唤醒。
     var animNow by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
     ForegroundEffect(pile, motionEnabled) {
+        if (!motionEnabled) return@ForegroundEffect
         while (true) {
             val now = android.os.SystemClock.elapsedRealtime()
             val currentActors = latestActors
-            val fastMotion = isDragging ||
-                pile.hasFlights ||
-                currentActors.any { a ->
-                    a.mode == ClawdPileState.Mode.WALK ||
-                        (a.hopAt > 0L && now - a.hopAt in 0L..850L) ||
-                        (a.squashAt > 0L && now - a.squashAt in 0L..350L)
-                }
+            // Drag events and the flight loop already redraw their own positions.
+            val fastMotion = currentActors.any { a ->
+                a.mode == ClawdPileState.Mode.WALK ||
+                    (a.hopAt > 0L && now - a.hopAt in 0L..850L) ||
+                    (a.squashAt > 0L && now - a.squashAt in 0L..350L)
+            }
             if (fastMotion) {
                 withFrameNanos { animNow = android.os.SystemClock.elapsedRealtime() }
             } else {
-                val anySleeping = motionEnabled && currentActors.any { it.mode == ClawdPileState.Mode.SLEEP }
+                val anySleeping = currentActors.any { it.mode == ClawdPileState.Mode.SLEEP }
                 if (anySleeping) {
                     kotlinx.coroutines.delay(50L)
                     animNow = android.os.SystemClock.elapsedRealtime()
@@ -159,8 +161,8 @@ fun ClawdPileOverlay(
     }
 
     // 弹道帧：有在飞的小爪时驱动 stepFlights（原版 rAF 逐帧积分）
-    ForegroundEffect(pile, hasFlights) {
-        if (!hasFlights) return@ForegroundEffect
+    ForegroundEffect(pile, hasFlights, motionEnabled) {
+        if (!motionEnabled || !hasFlights) return@ForegroundEffect
         var last = 0L
         while (pile.hasFlights) {
             withFrameNanos { ns: Long ->
@@ -270,7 +272,7 @@ fun ClawdPileOverlay(
                     // 画布顶 = 地面 - 画布高 - 抬升；腿的 top 是相对画布顶的 (TOP+13) 格。
                     if (walking) {
                         val canvasTop = groundY - (sheetHDp + lift) * density
-                        drawWalkLegs(actor, visualX, canvasTop, density, data, animNow, palArgb)
+                        drawWalkLegs(actor, visualX, canvasTop, density, data, animNow, palArgb, accentFallback)
                     }
                 }
             }
@@ -280,7 +282,7 @@ fun ClawdPileOverlay(
         // ===== 特效层：睡着的 Z 飘 + 巫师被戳的星星（原版 z-index:5）=====
         if (motionEnabled) {
             Canvas(Modifier.fillMaxSize()) {
-                drawPileFx(pile, actors, animNow, bandHeightDp, density, night)
+                drawPileFx(pile, actors, animNow, bandHeightDp, density, fxMutedInk)
             }
         }
 
@@ -495,11 +497,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawWalkLegs(
     data: PileData,
     nowMs: Long,
     palArgb: Map<String, Int>,
+    accentFallback: Color,
 ) {
     val dir = if (actor.face == 0) 1 else actor.face
     val cycle = 2.0 * data.stepMs
     val px = data.px
-    val frontLeg = palArgb["o"]?.let { Color(it) } ?: AsterPaletteLight.accent
+    val frontLeg = palArgb["o"]?.let { Color(it) } ?: accentFallback
     val backLeg = palArgb["s"]?.let { Color(it) } ?: Color(0xFFBF684C)
     for ((i, legX) in data.legX.withIndex()) {
         // 相位用绝对时钟（原版 Web Animations 从开始走路那一刻起算；
@@ -537,12 +540,12 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawPileFx(
     nowMs: Long,
     bandHeightDp: Float,
     density: Float,
-    night: Boolean,
+    mutedInk: Color,
 ) {
     if (!pile.isLaid) return
     val sheetHDp = pile.data.h * pile.data.px
     val px = pile.data.px
-    val ink = if (night) AsterPaletteDark.mutedInk else AsterPaletteLight.mutedInk
+    val ink = mutedInk
     val starY = Color(0xFFFFF3C4)
     val starW = AsterIvoryThumb
 

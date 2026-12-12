@@ -122,7 +122,46 @@ class MainViewModelStateTest {
         assertEquals("data:image/jpeg;base64,BAUG", requestedImageUrl())
     }
 
-    @Test fun editingFirstTurnPersistsEmptyHistoryAndRestoresDraftWithoutMixingImages() {
+    @Test fun unreadableCurrentImageStopsTheWholeRequestEvenWhenSomeImagesAndTextAreAvailable() {
+        val vm = createViewModel()
+        val available = ChatImageAttachment(uri = "file:///available.jpg", name = "a.jpg", bytes = byteArrayOf(1, 2, 3))
+        val missing = ChatImageAttachment(uri = "file:///missing.jpg", name = "b.jpg")
+        vm.sendMessage("请比较两张图片", attachmentsOverride = listOf(available, missing))
+        await { !vm.isChatLoading }
+        assertEquals(0, server.requestCount)
+        assertTrue(vm.messages.last().isError)
+        assertTrue(vm.messages.last().failedBeforeDispatch)
+        assertEquals(listOf(available, missing), vm.messages.first().attachments)
+    }
+
+    @Test fun failedImageRetryUsesTheOriginalPromptModelAndSizeWithoutReplacingTheCanvas() {
+        val vm = createViewModel()
+        vm.selectImageModel("test", "image-original")
+        vm.drawPrompt = "有月亮的夜空"
+        vm.imageSize = "1024x1024"
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"参数不支持"}}"""))
+        vm.generateImage()
+        await { !vm.isImageLoading && vm.failedImageTasks.isNotEmpty() }
+        val task = vm.failedImageTasks.single()
+        assertEquals(1, server.requestCount)
+        vm.drawPrompt = "下一幅图的草稿"
+        vm.imageSize = "1536x1024"
+        vm.selectImageModel("test", "image-next")
+        server.enqueue(MockResponse().setBody("""{"data":[{"b64_json":"AQID"}]}"""))
+        vm.retryImageTask(task.task.id)
+        await { !vm.isImageLoading && vm.images.isNotEmpty() }
+        assertTrue(vm.failedImageTasks.isEmpty())
+        assertEquals(2, server.requestCount)
+        val first = server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertEquals(first, server.takeRequest(1, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals("有月亮的夜空", vm.images.first().prompt)
+        assertEquals("image-original", vm.images.first().model)
+        assertEquals("下一幅图的草稿", vm.drawPrompt)
+        assertEquals("1536x1024", vm.imageSize)
+        assertEquals("image-next", vm.imageProfile.imageModel)
+    }
+
+    @Test fun editingFirstTurnPreservesSourceAndCreatesAnIndependentDraft() {
         val image = ChatImageAttachment(id = "original-image", uri = "file:///original.jpg", name = "original.jpg")
         val old = Conversation(id = "conversation", title = "原对话", profileId = "test", model = "gemini-test", messages = listOf(
             ChatMessage(id = 30, role = "user", content = "准备编辑的问题", attachments = listOf(image)),
@@ -137,15 +176,22 @@ class MainViewModelStateTest {
 
         assertTrue(vm.messages.isEmpty())
         assertEquals(listOf(image), vm.chatAttachments)
-        await {
-            ConversationStore(application).load().singleOrNull()?.messages?.isEmpty() == true &&
-                ChatSessionStore(application).load().drafts[old.id] == "准备编辑的问题"
-        }
+        val branchId = requireNotNull(vm.activeConversationId)
+        assertNotEquals(old.id, branchId)
+        await { idle(vm) }
+        val disk = ConversationStore(application).load().associateBy { it.id }
+        assertEquals(old, disk[old.id])
+        assertTrue(disk.getValue(branchId).messages.isEmpty())
+        assertEquals("准备编辑的问题", ChatSessionStore(application).load().drafts[branchId])
         val restored = createViewModel()
-        assertEquals(old.id, restored.activeConversationId)
+        assertEquals(branchId, restored.activeConversationId)
         assertTrue(restored.messages.isEmpty())
         assertEquals("准备编辑的问题", restored.chatInput)
         assertEquals("gemini-test", restored.chatProfile.chatModel)
+        restored.selectConversation(old.id)
+        assertEquals(old.messages, restored.messages.toList())
+        assertEquals("未发送的其他草稿", restored.chatInput)
+        assertEquals("other.jpg", restored.chatAttachments.single().name)
     }
 
     @Test fun doesNotRequestSuggestionWhenUserHasAlreadyStartedTheirNextDraft() {
@@ -587,7 +633,7 @@ class MainViewModelStateTest {
         assertEquals(fork.messages.map { it.id }, saved.getValue(forkId).messages.map { it.id })
     }
 
-    @Test fun removingAForkedIllustrationDeletesTheFileOnlyAfterItsLastReferenceIsRemoved() {
+    @Test fun editingBothBranchesPreservesTheSharedIllustrationAndOriginalMessages() {
         val localSource = ArtworkStore(application, "chat-illustrations").cacheSource("data:image/png;base64,AQID")
         val file = File(localSource.removePrefix("file://"))
         val illustration = ChatIllustration(
@@ -614,7 +660,8 @@ class MainViewModelStateTest {
         vm.selectConversation(original.id)
         vm.editUserMessage(original.messages.first().id)
         await { idle(vm) }
-        assertFalse(file.exists())
+        assertTrue(file.exists())
+        assertEquals(2, vm.conversations.count { it.messages.lastOrNull()?.illustration == illustration })
     }
 
     @Test fun forkingWhileReplyIsLoadingLeavesTheCurrentConversationActive() {
@@ -703,6 +750,7 @@ class MainViewModelStateTest {
         val store = ViewModelStore()
         val vm = MainViewModel(application)
         store.put("flush-test", vm)
+        await { vm.conversationsLoaded }
 
         vm.renameConversation(old.id, "销毁前立刻改名")
         store.clear()
@@ -723,6 +771,110 @@ class MainViewModelStateTest {
         assertEquals(expected, vm.computeContextUsage(captured))
     }
 
+    @Test fun backgroundReplyFollowsItsOwnerAcrossSwitchesAndDraftChanges() {
+        val other = savedConversationWithDraft()
+        val vm = createViewModel()
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                arrived.countDown()
+                release.await(8, TimeUnit.SECONDS)
+                return completion("只属于正在生成的会话")
+            }
+        }
+        try {
+            vm.newConversation()
+            vm.sendMessage("新问题")
+            val owner = requireNotNull(vm.generatingConversationId)
+            await { arrived.count == 0L }
+            vm.selectConversation(other.id)
+            assertEquals(other.id, vm.activeConversationId)
+            assertFalse(vm.isViewingGeneration)
+            vm.updateChatInput("切出期间编辑的草稿")
+            vm.sendMessage()
+            vm.deleteConversation(owner)
+            assertTrue(vm.conversations.any { it.id == owner })
+            vm.returnToGeneratingConversation()
+            assertTrue(vm.isViewingGeneration)
+            assertTrue(vm.messages.last().isStreaming)
+            vm.selectConversation(other.id)
+            release.countDown()
+            await { !vm.isChatLoading && idle(vm) }
+            assertEquals(1, server.requestCount)
+            assertEquals(other.messages, vm.messages.toList())
+            assertEquals("切出期间编辑的草稿", vm.chatInput)
+            val restored = createViewModel()
+            assertEquals(other.id, restored.activeConversationId)
+            assertEquals("切出期间编辑的草稿", restored.chatInput)
+            restored.selectConversation(owner)
+            assertEquals("只属于正在生成的会话", restored.messages.last().content)
+            assertEquals(1, restored.usageRecords.count { it.conversationId == owner })
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test fun temporaryConversationKeepsPrivateTurnsOutOfHistoryDraftsCheckpointsAndUsage() {
+        val original = savedConversationWithDraft()
+        val vm = createViewModel()
+        vm.updateChatInput("进入前的草稿")
+        vm.startTemporaryChat()
+        assertTrue(vm.isTemporaryChat)
+        assertTrue(vm.chatInput.isEmpty())
+        val question = "本机不应落盘的问题"
+        val answer = "本机不应落盘的回复"
+        server.enqueue(completion(answer))
+        vm.updateChatInput(question)
+        vm.sendMessage()
+        await { !vm.isChatLoading && idle(vm) }
+        assertEquals(answer, vm.messages.last().content)
+        assertNull(vm.forkConversationFromMessage(vm.messages.last().id))
+        vm.updateChatInput("临时草稿")
+        assertEquals(listOf(original), ConversationStore(application).load())
+        assertEquals("进入前的草稿", ChatSessionStore(application).load().drafts[original.id])
+        assertFalse(ConversationStore(application).recoveryFile().exists())
+        assertTrue(vm.usageRecords.none { it.conversationId.startsWith("temporary-") })
+        assertFalse(File(application.filesDir, ConversationStore.DIR_NAME).listFiles().orEmpty()
+            .any { it.readText().contains(answer) || it.readText().contains(question) })
+        vm.endTemporaryChat()
+        assertFalse(vm.isTemporaryChat)
+        assertEquals(original.id, vm.activeConversationId)
+        assertEquals(original.messages, vm.messages.toList())
+        assertEquals("进入前的草稿", vm.chatInput)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun clearingBeforeBackgroundLoadFinishesNeverErasesPreviousSession() {
+        val old = savedConversationWithDraft()
+        val store = ViewModelStore()
+        val vm = MainViewModel(application)
+        store.put("initializing", vm)
+        store.clear()
+        val restored = ChatSessionStore(application).load()
+        assertEquals(old.id, restored.lastActiveKey)
+        assertEquals("历史会话的未发送草稿", restored.drafts[old.id])
+        assertEquals(old, ConversationStore(application).load().single())
+    }
+
+    @Test fun deleteThenUndoPersistsBothConversationAndItsDraftAfterImmediateClose() {
+        val original = savedConversationWithDraft()
+        val vm = createViewModel()
+        val attachment = ChatFileAttachment(name = "参考资料.txt", mimeType = "text/plain", content = "未发送的参考内容")
+        assertTrue(vm.appendReference(attachment))
+        vm.selectTurnModel("test", "仅本轮")
+        vm.deleteConversation(original.id)
+        await { idle(vm) }
+        assertTrue(ConversationStore(application).load().isEmpty())
+        vm.undoDeleteConversation()
+        stores.last().clear()
+        assertEquals(original, ConversationStore(application).load().single())
+        assertEquals("历史会话的未发送草稿", ChatSessionStore(application).load().drafts[original.id])
+        val restored = TurnDrafts(application)[original.id]
+        assertEquals(listOf(attachment), restored.selected)
+        assertEquals("仅本轮", restored.model)
+    }
+
     private fun savedConversationWithDraft(): Conversation {
         val conversation = Conversation(
             id = "historical-route", title = "历史会话", profileId = "test", model = "historical-model",
@@ -737,6 +889,130 @@ class MainViewModelStateTest {
         return conversation
     }
 
+    @Test fun projectAndTurnReferencesAreScopedAndTheDefaultModelIsRestored() {
+        val vm = createViewModel()
+        val first = com.adong.adchat.data.WorkspaceMaterial(name = "活动资料", text = "selected-project-text")
+        val other = com.adong.adchat.data.WorkspaceMaterial(name = "未选资料", text = "excluded-project-text")
+        val project = com.adong.adchat.data.WorkspaceProject(name = "旅行", instructions = "project-private-instruction",
+            materials = listOf(first, other), profileId = "test", model = "gemini-project")
+        vm.activeWorkspace.save(project)
+        assertTrue(vm.startProjectChat(project))
+        val attach = ChatFileAttachment(name = "笔记.txt", mimeType = "text/plain", content = "one-off-content")
+        val skip = ChatFileAttachment(name = "留待下轮.txt", mimeType = "text/plain", content = "excluded-attachment")
+        vm.appendReference(attach)
+        vm.appendReference(skip)
+        vm.updateTurn { it.copy(excluded = setOf(skip.id, other.id)) }
+        vm.selectTurnModel("test", "gemini-override")
+        assertEquals("gemini-override", vm.turnProfile.chatModel)
+        val estimate = vm.captureContextUsageInput("请分析")
+        assertTrue(estimate.systemPrompt.contains("selected-project-text"))
+        assertFalse(estimate.systemPrompt.contains("excluded-project-text"))
+        assertTrue(estimate.draft.contains("one-off-content"))
+        assertFalse(estimate.draft.contains("excluded-attachment"))
+        server.enqueue(completion("完成"))
+        vm.updateChatInput("请分析")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        val sent = server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+        listOf("project-private-instruction", "selected-project-text", "one-off-content", "gemini-override").forEach {
+            assertTrue("missing $it", sent.contains(it))
+        }
+        assertFalse(sent.contains("excluded-project-text"))
+        assertFalse(sent.contains("excluded-attachment"))
+        assertEquals("gemini-project", vm.turnProfile.chatModel)
+        assertEquals("gemini-test", vm.defaultChatProfile.chatModel)
+        assertEquals(listOf(skip), vm.turn.documents)
+        assertTrue(vm.turn.selected.isEmpty())
+        assertEquals(listOf(attach), vm.messages.first().references)
+        assertEquals("请分析", vm.conversations.first { it.id == vm.activeConversationId }.title)
+        val selection = requireNotNull(vm.messages.last().requestSelection)
+        assertEquals(selection, com.adong.adchat.data.ChatRequestSelection.decode(selection.encode()))
+        server.enqueue(completion("第二个版本"))
+        vm.regenerateMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        val replay = server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertTrue(replay.contains("gemini-override"))
+        assertTrue(replay.contains("one-off-content"))
+        assertFalse(replay.contains("excluded-project-text"))
+        assertFalse(replay.contains("excluded-attachment"))
+        assertTrue(vm.turn.selected.isEmpty())
+        server.enqueue(completion("继续"))
+        vm.updateChatInput("下一个问题")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        val next = server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertFalse(next.contains("one-off-content"))
+        assertFalse(next.contains("excluded-attachment"))
+        assertTrue(next.contains("gemini-project"))
+        assertTrue(next.contains("excluded-project-text"))
+        vm.newConversation()
+        assertNull(vm.activeProject)
+        assertFalse(vm.captureContextUsageInput().systemPrompt.contains("project-private-instruction"))
+    }
+
+    @Test fun regenerationKeepsOriginalFileAndDeclinesAChangedService() {
+        val vm = createViewModel()
+        val document = ChatFileAttachment(name = "清单.md", mimeType = "text/markdown", content = "原件")
+        val original = Conversation(title = "原对话", messages = listOf(
+            ChatMessage(role = "user", content = "请写清单"),
+            ChatMessage(role = "assistant", content = "已完成", generatedFiles = listOf(document))))
+        vm.conversations.add(original)
+        vm.selectConversation(original.id)
+        server.enqueue(completion("新版"))
+        vm.regenerateMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        assertNotEquals(original.id, vm.activeConversationId)
+        assertEquals(document, vm.conversations.single { it.id == original.id }.messages.last().generatedFiles.single())
+        assertEquals("新版", vm.messages.last().content)
+        val previous = vm.messages.toList()
+        vm.saveProfile(vm.chatProfile.copy(baseUrl = server.url("/other/").toString()))
+        vm.regenerateMessage(vm.messages.last().id)
+        assertEquals(previous, vm.messages.toList())
+        assertFalse(vm.isChatLoading)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun starIslandHandoffKeepsTurnsAndTheIndependentUnsentDraft() {
+        val vm = createViewModel()
+        vm.updateChatInput("先别清空")
+        val ref = ChatFileAttachment(name = "draft", mimeType = "text/plain", content = "another chat only")
+        vm.appendReference(ref)
+        val history = listOf(ChatMessage(role = "user", content = "第一次问"), ChatMessage(role = "assistant", content = "第一次答"))
+        assertTrue(vm.startConversationFromStarIsland("第二次问", "第二次答", "翻译", history))
+        assertEquals(listOf("user", "assistant", "user", "assistant"), vm.messages.map { it.role })
+        assertEquals("第一次问", vm.messages.first().content)
+        assertTrue(vm.turn.documents.isEmpty())
+        vm.newConversation()
+        assertEquals("先别清空", vm.chatInput)
+        assertEquals(listOf(ref), vm.turn.documents)
+        vm.startTemporaryChat()
+        assertEquals(TurnContext(), vm.turn)
+        assertFalse(vm.startConversationFromStarIsland("test", "", ""))
+        vm.endTemporaryChat()
+        assertEquals("先别清空", vm.chatInput)
+    }
+
+    @Test fun longFileCanReopenOutsideTheDraftAndKeepDisabledAttachments() {
+        val doc = ChatFileAttachment(name = "长文.txt", mimeType = "text/plain", content = "文".repeat(35_000) + "尾")
+        val state = TurnContext(documents = listOf(doc), search = false, files = true, excluded = setOf(doc.id))
+        TurnDrafts(application)["long"] = state
+        assertEquals(state, TurnDrafts(application)["long"])
+        assertTrue(state.selected.isEmpty())
+        assertEquals("尾", state.documents.first().content.takeLast(1))
+        assertEquals(null, state.afterSend().search)
+        assertEquals(listOf(doc), state.afterSend().documents)
+    }
+
+    @Test fun serviceTrustExceptionDoesNotFollowCopiesOrAddressChanges() {
+        val vm = createViewModel()
+        vm.setProfileCertificateException("test", true)
+        assertTrue(vm.chatProfile.allowInsecureCertificates)
+        vm.duplicateProfile("test")
+        assertFalse(vm.profiles.last().allowInsecureCertificates)
+        vm.saveProfile(vm.chatProfile.copy(baseUrl = "https://example.org"))
+        assertFalse(vm.chatProfile.allowInsecureCertificates)
+    }
+
     private fun configure(suggestions: Boolean) {
         val profile = ApiProfile(id = "test", baseUrl = server.url("/").toString(), chatModel = "gemini-test",
             suggestionModel = if (suggestions) "gemini-test" else "", autoResumeStream = false)
@@ -745,6 +1021,7 @@ class MainViewModelStateTest {
 
     private fun createViewModel(): MainViewModel = MainViewModel(application).also { vm ->
         stores += ViewModelStore().apply { put("main", vm) }
+        await { vm.conversationsLoaded }
     }
 
     private fun completion(text: String): MockResponse = MockResponse()

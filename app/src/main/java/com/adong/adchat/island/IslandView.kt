@@ -49,7 +49,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import com.adong.adchat.R
+import com.adong.adchat.data.THEME_FAMILY_LIQUID
 import com.adong.adchat.media.MediaPlatform
+import com.adong.adchat.ui.theme.ThemeFamily
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
@@ -130,6 +132,9 @@ class IslandView(
     }
     private var palette = IslandPalette.forNightMode(IslandPalette.isNight(resources.configuration))
     private var nightOverride: Boolean? = null
+    private var liquid = false
+    private fun currentPalette(night: Boolean): IslandPalette =
+        IslandPalette.forTheme(if (liquid) ThemeFamily.Liquid else ThemeFamily.Paper, night)
     private fun dp(v: Int): Int = (v * density).roundToInt()
     private fun dpF(v: Float): Float = v * density
     private fun lerp(from: Float, to: Float, p: Float) = from + (to - from) * p
@@ -206,6 +211,10 @@ class IslandView(
     private var breathAnimator: ValueAnimator? = null
     private var ringTransitionAnimator: ValueAnimator? = null
     private var animatorScaleObserver: ContentObserver? = null
+    private val motionPreference = com.adong.adchat.ui.theme.MotionPreference(context)
+    private var allowAppMotion = motionPreference.enabled
+    private val animationsEnabled get() = allowAppMotion && ValueAnimator.areAnimatorsEnabled()
+    private var unsubscribeMotion: (() -> Unit)? = null
     private var temporarilySuppressed = false
     private var temporaryHideEnd: (() -> Unit)? = null
 
@@ -229,7 +238,22 @@ class IslandView(
     /** Apply the app's custom theme without rebuilding the overlay or interrupting its motion. */
     fun setNightMode(night: Boolean, followSystem: Boolean = false): Unit = onMain {
         nightOverride = night.takeUnless { followSystem }
-        applyPalette(IslandPalette.forNightMode(night))
+        applyPalette(currentPalette(night))
+    }
+
+    /** Switch between the paper and Liquid families; the night override stays untouched. */
+    fun setThemeFamily(family: String): Unit = onMain {
+        val next = family == THEME_FAMILY_LIQUID
+        if (liquid == next) return@onMain
+        liquid = next
+        applyPalette(currentPalette(nightOverride ?: IslandPalette.isNight(resources.configuration)))
+        applyTitleTypeface()
+    }
+
+    private fun applyTitleTypeface() {
+        val title = if (liquid) IslandTypefaces.uiBold else IslandTypefaces.bold
+        cardTitle.typeface = title
+        screenPanel?.setLiquid(liquid)
     }
 
     init {
@@ -276,7 +300,7 @@ class IslandView(
         cardHost.scaleX = IslandJellyBody.CONTENT_REST_SCALE
         cardHost.scaleY = IslandJellyBody.CONTENT_REST_SCALE
         cardHost.importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-        loadTitleTypeface()
+        applyTitleTypeface()
         setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && state is State.Screen) {
                 val bottom = insets.getInsets(WindowInsets.Type.ime()).bottom
@@ -317,7 +341,7 @@ class IslandView(
         prepareExpandedViewport()
         if (alreadyOpen) {
             hapticTick()
-            mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+            scheduleCardTimeout(CARD_TIMEOUT_MS)
         } else {
             afterViewportLayout { startBody(open = true) }
             hapticDoublePulse()
@@ -402,6 +426,7 @@ class IslandView(
             cardHost.addView(it, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         }
         panel.visibility = VISIBLE
+        panel.setMotionEnabled(animationsEnabled)
         panel.applyPalette(palette)
         panel.render(session)
         visibility = VISIBLE
@@ -529,7 +554,7 @@ class IslandView(
     }
 
     private fun animateRingReveal(after: () -> Unit = {}) {
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             restoreRingVisuals()
             ringView.isClickable = true
             if (state == State.Hidden) startBreathing()
@@ -567,7 +592,7 @@ class IslandView(
             ringTransitionAnimator = null
             current.cancel()
         }
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             ringView.alpha = 0f
             ringView.scaleX = 1f
             ringView.scaleY = 1f
@@ -637,7 +662,7 @@ class IslandView(
                 ringTransitionAnimator = null
                 current.cancel()
             }
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 ringView.inkAlpha = 0f
                 visibility = INVISIBLE
                 if (isAttachedToWindow) {
@@ -711,7 +736,7 @@ class IslandView(
         }
         visibility = VISIBLE
         setWindowTouchable(true)
-        if (seamlessFromContour || !animate || !ValueAnimator.areAnimatorsEnabled()) {
+        if (seamlessFromContour || !animate || !animationsEnabled) {
             ringView.alpha = 1f
             ringView.scaleX = 1f
             ringView.scaleY = 1f
@@ -758,6 +783,8 @@ class IslandView(
         mainHandler.removeCallbacksAndMessages(null)
         breathAnimator?.cancel()
         mediaProgressBar.stopPulse()
+        unsubscribeMotion?.invoke()
+        unsubscribeMotion = null
         animatorScaleObserver?.let { observer ->
             animatorScaleObserver = null
             runCatching { context.contentResolver.unregisterContentObserver(observer) }
@@ -799,7 +826,7 @@ class IslandView(
         val host = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(46), dp(18), dp(16))
-            layoutTransition = jellyLayoutTransition()
+            if (animationsEnabled) layoutTransition = jellyLayoutTransition()
         }
         val headerRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -892,7 +919,7 @@ class IslandView(
         }
         val actions = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            layoutTransition = jellyLayoutTransition()
+            if (animationsEnabled) layoutTransition = jellyLayoutTransition()
         }
         val body = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
         body.addView(scroll, LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, dp(180)).apply { topMargin = dp(12) })
@@ -1040,7 +1067,7 @@ class IslandView(
 
     private fun animateButton(view: View, target: Float) {
         view.animate().cancel()
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             view.scaleX = 1f
             view.scaleY = 1f
             return
@@ -1048,10 +1075,6 @@ class IslandView(
         view.animate().scaleX(target).scaleY(target)
             .setDuration(IslandSpring.BUTTON_MS)
             .setInterpolator(SPRING_INTERPOLATOR).start()
-    }
-
-    private fun loadTitleTypeface() {
-        cardTitle.typeface = IslandTypefaces.bold
     }
 
     private fun renderCard() {
@@ -1253,7 +1276,7 @@ class IslandView(
         }
 
         private fun startPulseIfNeeded() {
-            if (pulseAnimator?.isRunning == true || !ValueAnimator.areAnimatorsEnabled()) return
+            if (pulseAnimator?.isRunning == true || !animationsEnabled) return
             pulseAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = 1_150L
                 repeatCount = ValueAnimator.INFINITE
@@ -1330,13 +1353,27 @@ class IslandView(
             it.action == StarIslandAction.Download && it.phase == StarIslandPhase.Complete
         } == true
 
+    private fun scheduleCardTimeout(base: Long) {
+        val accessibility = context.getSystemService(android.view.accessibility.AccessibilityManager::class.java)
+        // A reader may still be traversing the card when the normal timeout elapses.
+        if (accessibility?.isTouchExplorationEnabled == true) return
+        val wait = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && accessibility != null) {
+            accessibility.getRecommendedTimeoutMillis(
+                base.toInt(),
+                android.view.accessibility.AccessibilityManager.FLAG_CONTENT_TEXT or
+                    android.view.accessibility.AccessibilityManager.FLAG_CONTENT_CONTROLS
+            ).toLong()
+        } else base
+        mainHandler.postDelayed(hideRunnable, wait)
+    }
+
     private fun scheduleReadyTimeout() {
         mainHandler.removeCallbacks(hideRunnable)
         when {
             state is State.Card && displayedTask == null ->
-                mainHandler.postDelayed(hideRunnable, CARD_TIMEOUT_MS)
+                scheduleCardTimeout(CARD_TIMEOUT_MS)
             isDownloadCompleteCard() ->
-                mainHandler.postDelayed(hideRunnable, DOWNLOAD_COMPLETE_TIMEOUT_MS)
+                scheduleCardTimeout(DOWNLOAD_COMPLETE_TIMEOUT_MS)
         }
     }
 
@@ -1521,10 +1558,27 @@ class IslandView(
 
     // ---------- The ink ring ----------
 
+    private fun refreshMotion() {
+        if (destroyed) return
+        val enabled = animationsEnabled
+        screenPanel?.setMotionEnabled(enabled)
+        clipboardCard.layoutTransition = if (enabled) jellyLayoutTransition() else null
+        (outputScroll.parent as? LinearLayout)?.layoutTransition = if (enabled) jellyLayoutTransition() else null
+        if (enabled) {
+            startBreathing()
+        } else {
+            breathAnimator?.cancel()
+            mediaProgressBar.stopPulse()
+            ringTransitionAnimator?.end()
+            actionButtons.forEach { animateButton(it.view, 1f) }
+            finishMotionWithoutAnimation(now())
+        }
+    }
+
     private fun startBreathing() {
         breathAnimator?.cancel()
         if (temporarilySuppressed || state != State.Hidden || expandedViewport || windowVisibility != VISIBLE) return
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             ringView.inkAlpha = 1f
             return
         }
@@ -1582,7 +1636,7 @@ class IslandView(
             if (down) 0.24f else 0.34f,
             if (down) 0.6f else 0.42f
         )
-        if (ValueAnimator.areAnimatorsEnabled()) {
+        if (animationsEnabled) {
             ensureClock()
         } else {
             inkSpring.jump(inkSpring.target, now)
@@ -1602,7 +1656,7 @@ class IslandView(
         ringView.inkAlpha = 1f
         val now = now()
         inkSpring.set(1f, now, 0.0, 0.34f, 0.5f)
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             inkSpring.jump(1f, now)
             ringView.ink = 1f
             hapticBounceTick(first = true)
@@ -1625,7 +1679,7 @@ class IslandView(
         secondBounceAt = Double.NaN
         bounceTicksAt.fill(Double.NaN)
         inkSpring.set(1f, now, 0.0, 0.34f, 0.42f)
-        if (ValueAnimator.areAnimatorsEnabled()) {
+        if (animationsEnabled) {
             ensureClock()
         } else {
             inkSpring.jump(1f, now)
@@ -1686,7 +1740,7 @@ class IslandView(
 
     private fun onFrame(now: Double) {
         // Animator scale can change while an opening or closing spring is already running.
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             finishMotionWithoutAnimation(now)
             return
         }
@@ -1733,7 +1787,7 @@ class IslandView(
         val now = now()
         val body = surface.body
         bodyMoving = true
-        if (!ValueAnimator.areAnimatorsEnabled()) {
+        if (!animationsEnabled) {
             finishMotionWithoutAnimation(now, open)
             return
         }
@@ -1797,24 +1851,15 @@ class IslandView(
 
     // ---------- Stable screen anchor / two window resizes, never a resize per frame ----------
 
+    private var cachedPortraitCutoutCenterYPx: Float? = null
+
     private fun cutoutCenterYPx(): Float {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            val cutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                rootWindowInsets?.displayCutout
-                    ?: runCatching { windowManager.currentWindowMetrics.windowInsets.displayCutout }.getOrNull()
-            } else {
-                rootWindowInsets?.displayCutout
-            }
-            val topRect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                cutout?.boundingRectTop
-            } else {
-                cutout?.boundingRects?.firstOrNull { it.top <= dp(12) && it.height() > 0 }
-            }
-            if (topRect != null && topRect.height() > 0 && topRect.top >= 0) {
-                return (topRect.top + topRect.bottom) / 2f
-            }
+        val resolved = IslandCutoutAnchor.resolvePortraitCenterYPx(context, windowManager, density)
+        if (resolved != null) {
+            cachedPortraitCutoutCenterYPx = resolved
+            return resolved
         }
-        return dpF(CUTOUT_CENTER_Y_DP)
+        return cachedPortraitCutoutCenterYPx ?: dpF(CUTOUT_CENTER_Y_DP)
     }
 
     private fun calcWindowY(): Int =
@@ -1836,17 +1881,25 @@ class IslandView(
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
             y = calcWindowY()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             if (accessibilityOverlay) {
                 // This token belongs to the bound accessibility service. Its window lays out
                 // in screen coordinates; do not subtract the status-bar inset a second time.
                 flags = flags or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     setFitInsetsTypes(0)
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
-                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
                 }
                 setTitle("Aster Star Island touch compatibility")
+            }
+            // 玻璃家族：仅在系统允许跨窗口模糊时尝试；悬浮窗通常拿不到，拿不到时退回半透明 + 高光。
+            if (liquid && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                runCatching { windowManager.isCrossWindowBlurEnabled }.getOrDefault(false)
+            ) {
+                blurBehindRadius = dp(24)
             }
         }
         disableMoveAnimation(params)
@@ -1854,14 +1907,18 @@ class IslandView(
         windowParams = params
         attached = true
         ringView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        if (unsubscribeMotion == null) {
+            unsubscribeMotion = motionPreference.observe {
+                if (allowAppMotion != it) {
+                    allowAppMotion = it
+                    refreshMotion()
+                }
+            }
+        }
         if (animatorScaleObserver == null) {
             val observer = object : ContentObserver(mainHandler) {
                 override fun onChange(selfChange: Boolean) {
-                    if (!destroyed && !ValueAnimator.areAnimatorsEnabled()) {
-                        breathAnimator?.cancel()
-                        mediaProgressBar.stopPulse()
-                        finishMotionWithoutAnimation(now())
-                    }
+                    refreshMotion()
                 }
             }
             runCatching {
@@ -1907,7 +1964,8 @@ class IslandView(
             minOf(dp(560), (available / (1f + IslandJellyBody.MAX_HEIGHT_EXCESS)).roundToInt()).coerceAtLeast(dp(180))
         } else 0
         screenPanel?.let { panel ->
-            panel.setCompact(maxScreenCardHeight in 1 until dp(350))
+            panel.setCompact(maxScreenCardHeight in 1 until dp(350) ||
+                (screenQuestion && resources.configuration.fontScale >= 1.3f))
             panel.layoutParams = LayoutParams(
                 LayoutParams.MATCH_PARENT,
                 if (hasScreenConversation) LayoutParams.MATCH_PARENT else LayoutParams.WRAP_CONTENT
@@ -2034,7 +2092,7 @@ class IslandView(
     internal fun refreshDisplayConfiguration(newConfig: Configuration) = onMain {
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealSize(screenSize)
-        if (nightOverride == null) applyPalette(IslandPalette.forNightMode(IslandPalette.isNight(newConfig)))
+        if (nightOverride == null) applyPalette(currentPalette(IslandPalette.isNight(newConfig)))
         if (!attached) return@onMain
         if (expandedViewport) prepareExpandedViewport() else applyIdleViewport()
     }
@@ -2050,10 +2108,8 @@ class IslandView(
         }
     }
 
-    private fun statusBarHeight(): Int {
-        val id = resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) resources.getDimensionPixelSize(id) else dp(30)
-    }
+    private fun statusBarHeight(): Int =
+        IslandCutoutAnchor.resolveStatusBarHeightPx(context, windowManager, density)
 
     // ---------- Haptics (not an animation clock) ----------
 

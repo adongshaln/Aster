@@ -14,7 +14,7 @@ import com.adong.adchat.data.THEME_MODE_ASTER
 import com.adong.adchat.data.THEME_MODE_DARK
 import com.adong.adchat.data.TokenUsage
 import com.adong.adchat.data.rp.RpConfig
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import com.adong.adchat.ui.MainViewModel
 import com.adong.adchat.ui.rp.RpViewModel
 import org.junit.Rule
@@ -134,7 +134,7 @@ class DesignReviewShots {
         rule.runOnIdle {
             rpVm.createSession(
                 RpConfig(
-                    card = StoryCharacterCard(
+                    card = CharacterCard(
                         name = "林夕", description = "林家老宅的守宅人，寡言，记性极好。", personality = "克制、细心",
                         scenario = "连日夜雨，你按一封旧信的约定来到林家老宅。"
                     ),

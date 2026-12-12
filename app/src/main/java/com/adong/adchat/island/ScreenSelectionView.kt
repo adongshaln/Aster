@@ -15,6 +15,8 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Bundle
+import android.view.accessibility.AccessibilityNodeInfo
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -118,6 +120,8 @@ internal class ScreenSelectionView(
     private fun dp(n: Int): Int = (n * density).roundToInt()
     private fun dpF(n: Float): Float = n * density
 
+    private val preference = com.adong.adchat.ui.theme.MotionPreference(context)
+    private val animationsEnabled get() = preference.enabled && ValueAnimator.areAnimatorsEnabled()
     private var attached = false
     private var destroyedNotified = false
     private var submitted = false
@@ -162,7 +166,9 @@ internal class ScreenSelectionView(
         morph.addView(crop, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
 
         hint = TextView(context).apply {
-            text = "拖动框选要提问的区域"
+            text = "拖动框选，或点此选取中央区域"
+            minimumHeight = dp(48)
+            setOnClickListener { crop.adjust(CropAdjustment.Center) }
             textSize = 14f
             typeface = IslandTypefaces.uiMedium
             gravity = Gravity.CENTER
@@ -194,6 +200,8 @@ internal class ScreenSelectionView(
         fun button(label: String, primary: Boolean = false, action: () -> Unit) = TextView(context).apply {
             text = label
             textSize = 14f
+            minimumHeight = dp(48)
+            setPadding(0, dp(8), 0, dp(8))
             typeface = IslandTypefaces.uiMedium
             gravity = Gravity.CENTER
             setTextColor(if (primary) palette.onInk else palette.ink)
@@ -216,7 +224,7 @@ internal class ScreenSelectionView(
                     else -> return@setOnTouchListener false
                 }
                 view.animate().cancel()
-                if (!ValueAnimator.areAnimatorsEnabled()) {
+                if (!animationsEnabled) {
                     view.scaleX = 1f
                     view.scaleY = 1f
                     return@setOnTouchListener false
@@ -245,7 +253,7 @@ internal class ScreenSelectionView(
             alpha = 0.45f
         }
         listOf(cancel, reset, confirm).forEachIndexed { index, button ->
-            actions.addView(button, LinearLayout.LayoutParams(0, dp(48), if (index == 2) 1.35f else 1f).apply {
+            actions.addView(button, LinearLayout.LayoutParams(0, LayoutParams.WRAP_CONTENT, if (index == 2) 1.35f else 1f).apply {
                 if (index > 0) marginStart = dp(8)
             })
         }
@@ -265,29 +273,26 @@ internal class ScreenSelectionView(
             }
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
+        val initialCenterY = IslandCutoutAnchor.resolvePortraitCenterYPx(context, manager, density)
+            ?.also { detectedCutoutCenterYPx = it }
+            ?: dpF(CUTOUT_CENTER_Y_DP)
         val coreDiameter = (dpF(IslandInkRing.CORE_RADIUS_DP) * 2f).roundToInt()
         addView(lensCore, LayoutParams(coreDiameter, coreDiameter).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            topMargin = (dpF(CUTOUT_CENTER_Y_DP) - dpF(IslandInkRing.CORE_RADIUS_DP)).roundToInt()
+            topMargin = (initialCenterY - dpF(IslandInkRing.CORE_RADIUS_DP)).roundToInt()
         })
 
         setOnApplyWindowInsetsListener { _, insets ->
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val topCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    insets.displayCutout?.boundingRectTop
-                } else {
-                    insets.displayCutout?.boundingRects?.firstOrNull { it.top <= dp(12) && it.height() > 0 }
-                }
-                if (topCutout != null && topCutout.height() > 0 && topCutout.top >= 0) {
-                    val centerY = (topCutout.top + topCutout.bottom) / 2f
-                    if (abs(centerY - detectedCutoutCenterYPx) > 0.5f) {
-                        detectedCutoutCenterYPx = centerY
-                        (lensCore.layoutParams as LayoutParams).also {
-                            it.topMargin = (centerY - dpF(IslandInkRing.CORE_RADIUS_DP)).roundToInt()
-                            lensCore.layoutParams = it
-                        }
-                        if (width > 0 && height > 0) configureSheetGeometry(width, height)
+                val centerY = IslandCutoutAnchor.resolvePortraitCenterYPx(context, manager, density)
+                    ?: insets.displayCutout?.let { IslandCutoutAnchor.centerFromDisplayCutout(it, density) }
+                if (centerY != null && abs(centerY - detectedCutoutCenterYPx) > 0.5f) {
+                    detectedCutoutCenterYPx = centerY
+                    (lensCore.layoutParams as LayoutParams).also {
+                        it.topMargin = (centerY - dpF(IslandInkRing.CORE_RADIUS_DP)).roundToInt()
+                        lensCore.layoutParams = it
                     }
+                    if (width > 0 && height > 0) configureSheetGeometry(width, height)
                 }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -347,7 +352,7 @@ internal class ScreenSelectionView(
         }
         attached = runCatching { manager.addView(this, params) }.isSuccess
         if (attached) {
-            requestFocus()
+            crop.requestFocus()
             if (geometryReady && !dismissing && animationClock == null && !interactive) {
                 animateMorph(open = true) {
                     interactive = true
@@ -400,7 +405,7 @@ internal class ScreenSelectionView(
     private fun animateMorph(open: Boolean, after: () -> Unit = {}) {
         transitionEnd = after
         val now = nowSeconds()
-        if (!geometryReady || !ValueAnimator.areAnimatorsEnabled()) {
+        if (!geometryReady || !animationsEnabled) {
             inkSpring.jump(1f, now)
             morph.body.snap(open, now)
             morph.setInkState(1f, 1f, 1f)
@@ -427,7 +432,7 @@ internal class ScreenSelectionView(
                 updateContent()
                 // On close, hand off as soon as the sheet has tucked onto the camera core and the
                 // gulp has settled; do not hold an invisible sub-seed tail for another 400ms.
-                val finished = if (open) {
+                val finished = if (!animationsEnabled) true else if (open) {
                     body.isAtRest(frameTime)
                 } else {
                     (body.hasCollapsedToSeed(frameTime) && inkSpring.isSettled(frameTime, 0.03f)) ||
@@ -456,7 +461,7 @@ internal class ScreenSelectionView(
             // Hand ownership back to IslandView BEFORE detaching this overlay so the resident ring
             // or question card composites underneath for one frame with zero black-gap flicker.
             after?.invoke()
-            if (attached && isAttachedToWindow && ValueAnimator.areAnimatorsEnabled()) {
+            if (attached && isAttachedToWindow && animationsEnabled) {
                 postOnAnimation { destroy() }
             } else {
                 destroy()
@@ -510,7 +515,7 @@ internal class ScreenSelectionView(
         val now = nowSeconds()
         if (!wasReady) {
             morph.body.snap(false, now)
-            morph.setInkState(1f, 1f, if (ValueAnimator.areAnimatorsEnabled()) 0f else 1f)
+            morph.setInkState(1f, 1f, if (animationsEnabled) 0f else 1f)
             morph.render(now)
             geometryReady = true
             if (attached && !dismissing && !interactive) {
@@ -588,6 +593,60 @@ internal class ScreenSelectionView(
         var chromeSuppression = 0f
             private set
 
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+            contentDescription = "屏幕选区，尚未选择。按回车选择中央区域，方向键移动，按住 Shift 调整大小。"
+        }
+
+        override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+            super.onInitializeAccessibilityNodeInfo(info)
+            for (change in CropAdjustment.entries) {
+                if (change.isPreset || isSelectionReady()) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction(change.actionId, change.label))
+                }
+            }
+        }
+
+        override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+            val change = CropAdjustment.entries.firstOrNull { it.actionId == action }
+            return if (change != null) adjust(change) else super.performAccessibilityAction(action, arguments)
+        }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+            val change = when (keyCode) {
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER -> CropAdjustment.Center
+                KeyEvent.KEYCODE_DPAD_LEFT -> if (event.isShiftPressed) CropAdjustment.Narrower else CropAdjustment.Left
+                KeyEvent.KEYCODE_DPAD_RIGHT -> if (event.isShiftPressed) CropAdjustment.Wider else CropAdjustment.Right
+                KeyEvent.KEYCODE_DPAD_UP -> if (event.isShiftPressed) CropAdjustment.Shorter else CropAdjustment.Up
+                KeyEvent.KEYCODE_DPAD_DOWN -> if (event.isShiftPressed) CropAdjustment.Taller else CropAdjustment.Down
+                else -> return super.onKeyDown(keyCode, event)
+            }
+            return adjust(change)
+        }
+
+        fun adjust(change: CropAdjustment): Boolean {
+            if (!interactive || submitted || pointerDown || screenshot.isRecycled) return false
+            val next = change.applyTo(selection, imageBounds, dpF(MIN_SELECTION_DP)) ?: return false
+            selection.set(next)
+            animateSelectionTo(next)
+            updateActionButtons(ready = true, hasAnyBox = true)
+            updateActionBarPlacement(selection)
+            describeSelection()
+            return true
+        }
+
+        private fun describeSelection() {
+            val rect = selectedBounds()
+            contentDescription = if (rect == null) {
+                "屏幕选区，尚未选择。按回车选择中央区域，方向键移动，按住 Shift 调整大小。"
+            } else {
+                "选区左上角 ${rect.left}、${rect.top}，宽 ${rect.width()}，高 ${rect.height()} 像素。确认后再提问。"
+            }
+            hint.text = if (rect == null) "拖动框选，或点此选取中央区域" else "拖动调整，点此重选中央区域"
+        }
+
         val currentVisualSelection: RectF get() = visualSelection
         val isActivelyDragging: Boolean get() = pointerDown
 
@@ -619,7 +678,7 @@ internal class ScreenSelectionView(
             animateSelectionTo(RectF())
             updateActionButtons(ready = false, hasAnyBox = false)
             updateActionBarPlacement(selection)
-            hint.text = "拖动框选要提问的区域"
+            describeSelection()
         }
 
         private fun updateActionButtons(ready: Boolean, hasAnyBox: Boolean) {
@@ -632,7 +691,7 @@ internal class ScreenSelectionView(
             target.isEnabled = enabled
             target.animate().cancel()
             target.animate().alpha(if (enabled) 1f else 0.45f)
-                .setDuration(if (ValueAnimator.areAnimatorsEnabled()) 180L else 0L)
+                .setDuration(if (animationsEnabled) 180L else 0L)
                 .setInterpolator(SPRING_INTERPOLATOR)
                 .start()
         }
@@ -853,7 +912,7 @@ internal class ScreenSelectionView(
                         }
                     }
                     val finalReady = isSelectionReady(selection)
-                    hint.text = if (finalReady) "拖动边角调整，拖动框内移动" else "拖动框选要提问的区域"
+                    describeSelection()
                     animateSelectionTo(selection)
                     updateActionButtons(ready = finalReady, hasAnyBox = finalReady)
                     updateActionBarPlacement(if (finalReady) selection else RectF())
@@ -888,7 +947,7 @@ internal class ScreenSelectionView(
             )
             if (abs(actions.translationY - targetTy) < 0.5f) return
             actions.animate().cancel()
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 actions.translationY = targetTy
                 return
             }
@@ -910,7 +969,7 @@ internal class ScreenSelectionView(
 
         private fun animateTouchPresence(target: Float) {
             presenceAnimator?.cancel()
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 touchPresence = target
                 invalidate()
                 return
@@ -929,7 +988,7 @@ internal class ScreenSelectionView(
         private fun animateChromeSuppression(target: Float) {
             if (abs(chromeSuppression - target) < 0.02f && chromeAnimator?.isRunning != true) return
             chromeAnimator?.cancel()
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 chromeSuppression = target
                 updateContent()
                 return
@@ -947,7 +1006,7 @@ internal class ScreenSelectionView(
 
         private fun triggerReadyPulse() {
             readyPulseAnimator?.cancel()
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 pulseProgress = 0f
                 return
             }
@@ -967,7 +1026,7 @@ internal class ScreenSelectionView(
             val centerY = if (target.isEmpty) from.centerY() else target.centerY()
             val end = if (target.isEmpty) RectF(centerX, centerY, centerX, centerY) else RectF(target)
             selectionAnimator?.cancel()
-            if ((from.isEmpty && end.isEmpty) || !ValueAnimator.areAnimatorsEnabled()) {
+            if ((from.isEmpty && end.isEmpty) || !animationsEnabled) {
                 if (target.isEmpty) visualSelection.setEmpty() else visualSelection.set(target)
                 invalidate()
                 return

@@ -41,6 +41,9 @@ class ChatAuditUiTest {
     private fun chat(dark: Boolean = false, motion: Boolean = false, history: List<ChatMessage> = emptyList(), url: String = "http://127.0.0.1") {
         rule.runOnUiThread {
             vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
+        }
+        rule.waitUntil(15_000) { vm.conversationsLoaded }
+        rule.runOnUiThread {
             vm.setChatPromptInjectionEnabled(false)
             vm.newConversation()
             val profile = ApiProfile(id = "chat-audit", name = "本地走查", baseUrl = url,
@@ -65,6 +68,56 @@ class ChatAuditUiTest {
                 }
             }
         }
+    }
+
+    @Test fun immersiveReadingChangesFontAndReturnsToTheSameDraft() {
+        chat(history = history())
+        rule.runOnIdle { vm.updateChatInput("还有一段草稿") }
+        rule.onAllNodesWithText("Aster").onLast().performClick()
+        rule.onNodeWithText("沉浸阅读").performClick()
+        rule.onNodeWithContentDescription("放大字号").performClick()
+        rule.onNodeWithContentDescription("缩小字号").performClick()
+        capture("reader")
+        rule.onNodeWithContentDescription("退出沉浸阅读").performClick()
+        input.assertTextContains("还有一段草稿")
+    }
+
+    @Test fun temporaryChatRestoresTheOrdinaryDraftAndTheReplyMenu() {
+        chat(history = history())
+        rule.onNodeWithTag("chat-input").performTextInput("不要覆盖我的草稿")
+        rule.onNodeWithContentDescription("对话操作").performClick()
+        rule.onNodeWithText("临时对话").performClick()
+        rule.waitUntil(10_000) { vm.isTemporaryChat }
+        rule.runOnIdle { assertTrue(vm.messages.isEmpty() && vm.chatInput.isEmpty()) }
+        rule.onNodeWithTag("chat-input").performTextInput("这行不保留")
+        rule.onNodeWithContentDescription("结束临时对话").performClick()
+        rule.onNodeWithTag("chat-input").assertTextContains("不要覆盖我的草稿")
+        rule.onNodeWithTag("chat-messages").performScrollToIndex(vm.messages.size)
+        rule.onAllNodesWithText("Aster").onLast().performClick()
+        rule.onNodeWithText("从这里分叉").assertExists()
+        rule.onNodeWithText("存为作品").assertExists()
+    }
+
+    @Test fun referencesCanBePreviewedExcludedAndRestoredFromComposer() {
+        chat(history = history())
+        val paper = ChatFileAttachment(name = "雨后散步.md", content = "沿着石桥走，下午三点出发。", mimeType = "text/plain")
+        rule.runOnIdle { assertTrue(vm.appendReference(paper)) }
+        rule.onNodeWithText("本轮资料 · 1").performClick()
+        val check = rule.onNodeWithTag("reference-" + paper.id)
+        check.assertIsOn()
+        capture("turn-preview")
+        check.performClick()
+        rule.runOnIdle {
+            assertTrue(vm.turn.selected.isEmpty())
+            assertEquals(paper.content, vm.turn.documents.single().content)
+        }
+        capture("turn-materials")
+        rule.onNodeWithText(paper.name).performClick()
+        rule.onNodeWithText(paper.content).assertIsDisplayed()
+        instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        check.assertIsOff().performClick()
+        rule.onNodeWithText("完成").performScrollTo().performClick()
+        rule.runOnIdle { assertEquals(paper.id, vm.turn.selected.single().id) }
     }
 
     private fun openSearch() {
@@ -126,7 +179,7 @@ class ChatAuditUiTest {
             assertTrue(fork.boundsInRoot.right / rule.density.density <= nav.left.value)
         }
         capture("actions-dark")
-        rule.onNodeWithContentDescription("详情").performClick()
+        rule.onAllNodesWithContentDescription("详情").onLast().performClick()
         rule.onNodeWithContentDescription("查看上一版").performScrollTo().performClick()
         val previous = rule.onNodeWithText("上一版：沈青遇见林晚。").assertIsDisplayed().getUnclippedBoundsInRoot()
         assertTrue(previous.bottom <= rule.onNodeWithTag("chat-composer").getUnclippedBoundsInRoot().top)
@@ -214,7 +267,10 @@ class ChatAuditUiTest {
             rule.onNodeWithTag("chat-expanded-input").assertTextContains(draft)
             rule.onNodeWithContentDescription("收起草稿").performClick()
             input.performClick()
-            rule.onNodeWithContentDescription("选择思考强度").performClick()
+            rule.waitUntil(10_000) {
+                ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+            }
+            rule.onNodeWithContentDescription("选择思考强度").assertIsDisplayed().performClick()
             rule.onNodeWithTag("reasoning-popover").assertIsDisplayed()
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
             input.performClick()
@@ -224,6 +280,12 @@ class ChatAuditUiTest {
             openSearch()
             search.performTextInput("河岸")
             rule.onNodeWithTag("chat-messages").performScrollToIndex(vm.messages.size)
+            capture("fork-before")
+            rule.onAllNodesWithContentDescription("详情").onLast().performClick()
+            rule.waitUntil(10_000) {
+                ViewCompat.getRootWindowInsets(rule.activity.window.decorView)?.isVisible(WindowInsetsCompat.Type.ime()) != true
+            }
+            capture("fork-after")
             rule.onAllNodesWithContentDescription("分叉").onLast().assertIsDisplayed().performClick()
             search.assertDoesNotExist()
             rule.runOnIdle {
@@ -244,6 +306,7 @@ class ChatAuditUiTest {
         chat(dark = true, history = history())
         rule.onNodeWithContentDescription("输入选项").performClick()
         rule.onNodeWithText("添加内容").performTouchInput { swipeDown() }
+        rule.onNodeWithText("高级工具", substring = true).performScrollTo().performClick()
         rule.onNodeWithText("提示词按需注入").performScrollTo().performClick()
         val heading = rule.onNodeWithText("按需注入条目").performScrollTo().getUnclippedBoundsInRoot()
         assertTrue((heading.right - heading.left) > (heading.bottom - heading.top) * 3)
@@ -324,7 +387,11 @@ class ChatAuditUiTest {
         rule.onNodeWithText("换行").performScrollTo().performClick()
         rule.onNodeWithText("已换行").assertIsDisplayed()
         rule.onNodeWithText("展开全部 31 行代码").performScrollTo().performClick()
-        rule.onNodeWithText("收起长代码").performScrollTo().performClick()
+        // Scroll the complete block above the floating composer before tapping its last row.
+        rule.onNodeWithTag("chat-messages").performScrollToIndex(vm.messages.size)
+        val collapse = rule.onNodeWithText("收起长代码").assertIsDisplayed()
+        assertTrue(collapse.getUnclippedBoundsInRoot().bottom <= input.getUnclippedBoundsInRoot().top)
+        collapse.performClick()
         rule.onNodeWithText("展开全部 31 行代码").assertExists()
     }
 

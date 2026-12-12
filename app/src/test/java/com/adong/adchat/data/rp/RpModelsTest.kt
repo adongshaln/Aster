@@ -1,10 +1,10 @@
 package com.adong.adchat.data.rp
 
 import com.adong.adchat.data.TokenUsage
-import com.adong.adchat.data.story.ImportedCharacterCard
-import com.adong.adchat.data.story.StoryCharacterCard
-import com.adong.adchat.data.story.StoryWorldBook
-import com.adong.adchat.data.story.StoryWorldBookEntry
+import com.adong.adchat.data.character.ImportedCharacterCard
+import com.adong.adchat.data.character.CharacterCard
+import com.adong.adchat.data.character.WorldBook
+import com.adong.adchat.data.character.WorldBookEntry
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -13,13 +13,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RpModelsTest {
-    private val card = StoryCharacterCard(
+    private val card = CharacterCard(
         name = "朝凪",
         description = "一个安静的图书管理员",
         personality = "温和而疏离",
         scenario = "旧图书馆的深夜",
         mesExample = "{{user}}: 你好。\n{{char}}: 嗯。",
-        worldBook = StoryWorldBook(entries = listOf(StoryWorldBookEntry(keys = listOf("图书馆"), content = "馆内藏有禁书")))
+        worldBook = WorldBook(entries = listOf(WorldBookEntry(keys = listOf("图书馆"), content = "馆内藏有禁书")))
     )
 
     @Test

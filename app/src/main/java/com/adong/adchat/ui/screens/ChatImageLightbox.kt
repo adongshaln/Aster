@@ -193,7 +193,7 @@ private fun ZoomedChatImage(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)
     ) {
         CompositionLocalProvider(
-            LocalAsterPalette provides AsterPaletteDark,
+            LocalAsterPalette provides asterPaletteFor(LocalThemeFamily.current, dark = true),
             LocalThemeDark provides true
         ) {
             Box(

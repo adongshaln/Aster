@@ -1,13 +1,14 @@
 package com.adong.adchat.media
 
 import android.content.Context
+import com.adong.adchat.data.ConversationStore
 import java.io.File
 import org.json.JSONArray
 import org.json.JSONObject
 
 class MediaDownloadStore(context: Context) {
     private val historyFile = File(context.filesDir, "media_download_history.json")
-    private val lock = Any()
+    private val mediaDir = File(context.filesDir, "media_downloads")
 
     fun load(): List<MediaDownloadRecord> = synchronized(lock) {
         if (!historyFile.exists()) return@synchronized emptyList()
@@ -26,29 +27,28 @@ class MediaDownloadStore(context: Context) {
         val next = buildList {
             add(record)
             addAll(load().filterNot { it.id == record.id || it.filePath == record.filePath })
-        }.take(MAX_HISTORY)
+        }.sortedByDescending(MediaDownloadRecord::createdAt)
         saveLocked(next)
         next
     }
 
-    fun remove(id: String, deleteFile: Boolean): List<MediaDownloadRecord> = synchronized(lock) {
+    fun remove(id: String, deleteFile: Boolean): List<MediaDownloadRecord> = removeAll(setOf(id), deleteFile)
+
+    fun removeAll(ids: Set<String>, deleteFiles: Boolean): List<MediaDownloadRecord> = synchronized(lock) {
         val current = load()
-        current.firstOrNull { it.id == id }?.let { record ->
-            if (deleteFile) runCatching { File(record.filePath).delete() }
+        val next = current.filterNot { record ->
+            if (record.id !in ids) return@filterNot false
+            if (!deleteFiles) return@filterNot true
+            val file = File(record.filePath)
+            !file.exists() || (file.isFile && file.canonicalFile.parentFile == mediaDir.canonicalFile && file.delete())
         }
-        val next = current.filterNot { it.id == id }
-        saveLocked(next)
+        if (next != current) saveLocked(next)
         next
     }
 
     private fun saveLocked(records: List<MediaDownloadRecord>) {
         val array = JSONArray().apply { records.forEach { put(encode(it)) } }
-        val temporary = File(historyFile.parentFile, "${historyFile.name}.tmp")
-        temporary.writeText(array.toString(), Charsets.UTF_8)
-        if (!temporary.renameTo(historyFile)) {
-            historyFile.writeText(array.toString(), Charsets.UTF_8)
-            temporary.delete()
-        }
+        ConversationStore.atomicWrite(historyFile, array.toString())
     }
 
     private fun encode(record: MediaDownloadRecord): JSONObject = JSONObject()
@@ -82,7 +82,7 @@ class MediaDownloadStore(context: Context) {
             sourceUrl = item.optString("sourceUrl"),
             filePath = filePath,
             galleryUri = item.optString("galleryUri"),
-            fileSize = item.optLong("fileSize", File(filePath).length()),
+            fileSize = if (item.has("fileSize")) item.optLong("fileSize") else File(filePath).length(),
             watermarkFree = item.optBoolean("watermarkFree", false),
             platform = MediaPlatform.fromKey(item.optString("platform", "douyin")),
             qualityLabel = item.optString("qualityLabel"),
@@ -93,7 +93,7 @@ class MediaDownloadStore(context: Context) {
     }
 
     private companion object {
-        const val MAX_HISTORY = 100
+        val lock = Any()
     }
 }
 

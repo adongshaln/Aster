@@ -158,7 +158,7 @@ object RpVarPath {
  * [RpGenerationType.Continue] the last message is the assistant reply being continued.
  */
 data class RpPromptRequest(
-    val card: com.adong.adchat.data.story.StoryCharacterCard,
+    val card: com.adong.adchat.data.character.CharacterCard,
     val messages: List<RpPromptMessage>,
     val persona: RpPersonaContext,
     val authorsNote: RpAuthorsNote = RpAuthorsNote(),
@@ -178,7 +178,7 @@ data class RpPromptRequest(
     val quietPrompt: String = "",
     val random: kotlin.random.Random = kotlin.random.Random.Default,
     /** Merged active world books (chat/persona/card/global); null = the card's embedded book. */
-    val worldBook: com.adong.adchat.data.story.StoryWorldBook? = null
+    val worldBook: com.adong.adchat.data.character.WorldBook? = null
 )
 
 data class RpPromptResult(
@@ -244,7 +244,7 @@ interface RpHelperActions {
 /* ---------------- World info contract (track A1 implements, A2 prompt assembly calls) ---------------- */
 
 data class RpWorldScanInput(
-    val book: com.adong.adchat.data.story.StoryWorldBook,
+    val book: com.adong.adchat.data.character.WorldBook,
     /** Chat texts newest first, already "Name: message" prefixed when include_names applies. */
     val chatNewestFirst: List<String>,
     val characterName: String,
@@ -277,7 +277,8 @@ data class RpWorldScanResult(
     val depth: List<RpWorldDepthEntry> = emptyList(),
     val outlets: Map<String, String> = emptyMap(),
     val activated: List<String> = emptyList(),
-    val timedState: JSONObject = JSONObject()
+    val timedState: JSONObject = JSONObject(),
+    val omittedByBudget: Int = 0
 )
 
 /* ---------------- Slash command contract (track B1 implements, B2 host calls) ---------------- */

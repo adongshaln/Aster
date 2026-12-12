@@ -35,20 +35,25 @@ class ConversationStore internal constructor(
     private val lastSavedSignatureById = ConcurrentHashMap<String, String>()
     private val lastSavedSnapshotById = ConcurrentHashMap<String, Conversation>()
     @Volatile private var lastIndexSignature: String? = null
+    @Volatile var unreadableFileCount: Int = 0
+        private set
 
     @SuppressLint("ApplySharedPref")
     fun load(): List<Conversation> = synchronized(dirLock) {
+        unreadableFileCount = 0
         val migrationFallback = migrateLegacyConversationsIfNeeded()
         migrateLegacyRecoveryIfNeeded()
 
         val loadedById = linkedMapOf<String, Conversation>()
         val loadedRawSignatureById = hashMapOf<String, String>()
         listConversationFiles().forEach { file ->
-            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-            val decoded = runCatching { decodeConversation(JSONObject(raw)) }
-                .getOrNull()
-                ?.takeIf { it.id.isNotBlank() }
-                ?: return@forEach
+            val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+            val decoded = raw?.let { runCatching { decodeConversation(JSONObject(it)) }.getOrNull() }
+            if (raw == null || decoded == null || decoded.id.isBlank()) {
+                // A missing row in memory is not a deletion request. Keep the original for recovery.
+                unreadableFileCount++
+                return@forEach
+            }
             val previous = loadedById[decoded.id]
             if (previous == null || decoded.updatedAt >= previous.updatedAt) {
                 loadedById[decoded.id] = decoded
@@ -65,13 +70,14 @@ class ConversationStore internal constructor(
         val stored = loadedById.values.toMutableList()
         var indexDirty = false
 
-        val recovery = readRecoveryConversation()
+        val recovery = readRecoveryConversation(loadedById)
         if (recovery != null) {
             val index = stored.indexOfFirst { it.id == recovery.id }
             val existing = stored.getOrNull(index)
+            val stableMessages = existing?.messages?.associateBy { it.id }.orEmpty()
             val restored = recovery.copy(
                 messages = recovery.messages.map { message ->
-                    val stable = existing?.messages?.firstOrNull { it.id == message.id && it.content == message.content }
+                    val stable = stableMessages[message.id]?.takeIf { it.content == message.content }
                     if (stable?.illustration != null) message.copy(illustration = stable.illustration) else message
                 },
                 title = existing?.title ?: recovery.title,
@@ -80,7 +86,8 @@ class ConversationStore internal constructor(
                 archived = existing?.archived ?: recovery.archived,
                 favorite = existing?.favorite ?: recovery.favorite,
                 tags = existing?.tags ?: recovery.tags,
-                illustrationsEnabled = existing?.illustrationsEnabled ?: recovery.illustrationsEnabled
+                illustrationsEnabled = existing?.illustrationsEnabled ?: recovery.illustrationsEnabled,
+                lorebookIds = existing?.lorebookIds ?: recovery.lorebookIds
             )
             var recoveryMerged = false
             if (existing == null) {
@@ -135,29 +142,34 @@ class ConversationStore internal constructor(
     }
 
     @SuppressLint("ApplySharedPref")
-    fun save(conversations: List<Conversation>, clearRecoveryMessageId: Long? = null) = synchronized(dirLock) {
+    fun save(
+        conversations: List<Conversation>,
+        clearRecoveryMessageId: Long? = null,
+        deletedIds: Set<String> = emptySet()
+    ) = synchronized(dirLock) {
         val retained = selectRetainedConversations(conversations)
-        val retainedFiles = HashSet<String>(retained.size)
         var anyFileChanged = false
 
         retained.forEach { conversation ->
             if (conversation.id.isBlank()) return@forEach
             val file = conversationFile(conversation.id)
-            retainedFiles += file.name
             if (writeConversationIfDirty(conversation, file)) {
                 anyFileChanged = true
             }
         }
 
-        // Remove files belonging to deleted or evicted conversations.
-        listConversationFiles().forEach { file ->
-            if (file.name !in retainedFiles) {
-                if (file.delete()) {
-                    anyFileChanged = true
-                }
-            }
-        }
         val retainedIds = retained.mapTo(HashSet(retained.size)) { it.id }
+        // Never infer deletion from absence. A failed decode, incomplete snapshot or a large
+        // history must not silently remove files. An undo in the same snapshot takes precedence.
+        for (id in deletedIds) {
+            if (id.isBlank() || id in retainedIds) continue
+            val file = conversationFile(id)
+            if (file.exists()) {
+                check(file.delete()) { "无法删除对话文件" }
+                anyFileChanged = true
+            }
+            clearRecoveryForConversationInternal(id)
+        }
         lastSavedSnapshotById.keys.retainAll(retainedIds)
         lastSavedSignatureById.keys.retainAll(retainedIds)
 
@@ -214,7 +226,19 @@ class ConversationStore internal constructor(
     fun saveStreamRecovery(conversation: Conversation) = synchronized(dirLock) {
         // This runs on Dispatchers.IO and atomically persists a paid partial response
         // before acknowledging the checkpoint to the streaming loop.
-        val encoded = encodeConversation(conversation, includeStreaming = true).toString()
+        // Once the user turn is durable, subsequent checkpoints need only the partial reply.
+        // Until then retain the full transcript so a kill before the first save is recoverable.
+        val stable = lastSavedSnapshotById[conversation.id]
+        val previous = conversation.messages.getOrNull(conversation.messages.lastIndex - 1)
+        val last = conversation.messages.lastOrNull()
+        val compact = stable != null && previous != null && last?.isInterrupted == true && last.role == "assistant" &&
+            stable.messages.size == conversation.messages.size - 1 &&
+            stable.messages.lastOrNull()?.let { it.id == previous.id && it.content == previous.content } == true &&
+            lastSavedSignatureById.containsKey(conversation.id) && conversationFile(conversation.id).isFile
+        val encoded = if (compact) {
+            encodeConversation(conversation.copy(messages = listOf(requireNotNull(last))), includeStreaming = true)
+                .put("baseMessageId", requireNotNull(previous).id).toString()
+        } else encodeConversation(conversation, includeStreaming = true).toString()
         atomicWrite(recoveryFile(), encoded)
         if (recoveryPrefs.contains(RECOVERY_KEY)) {
             recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
@@ -263,18 +287,25 @@ class ConversationStore internal constructor(
             prefs.edit().remove(KEY).commit()
             return emptyList()
         }
-        val array = runCatching { JSONArray(legacyRaw) }.getOrNull() ?: return emptyList()
+        val array = runCatching { JSONArray(legacyRaw) }.getOrNull() ?: run {
+            unreadableFileCount++
+            return emptyList()
+        }
+        var hasUnreadableEntry = false
         val expectedById = linkedMapOf<String, Conversation>()
         for (i in 0 until array.length()) {
-            val item = array.optJSONObject(i) ?: continue
-            val decoded = runCatching { decodeConversation(item) }.getOrNull()
+            val decoded = runCatching { decodeConversation(array.getJSONObject(i)) }.getOrNull()
                 ?.takeIf { it.id.isNotBlank() }
-                ?: continue
+            if (decoded == null) {
+                hasUnreadableEntry = true
+                continue
+            }
             val prev = expectedById[decoded.id]
             if (prev == null || decoded.updatedAt >= prev.updatedAt) {
                 expectedById[decoded.id] = decoded
             }
         }
+        if (hasUnreadableEntry) unreadableFileCount++
         if (expectedById.isEmpty()) {
             if (array.length() == 0) {
                 prefs.edit().remove(KEY).commit()
@@ -324,7 +355,9 @@ class ConversationStore internal constructor(
         }
 
         return if (allOk) {
-            prefs.edit().remove(KEY).commit()
+            val editor = prefs.edit()
+            if (hasUnreadableEntry) editor.putString("${KEY}_unreadable_${System.currentTimeMillis()}", legacyRaw)
+            editor.remove(KEY).commit()
             emptyList()
         } else {
             expectedById.values.toList()
@@ -342,7 +375,9 @@ class ConversationStore internal constructor(
             .getOrNull()
             ?.takeIf { it.id.isNotBlank() && it.messages.isNotEmpty() }
         if (legacyRecovery == null) {
-            recoveryPrefs.edit().remove(RECOVERY_KEY).commit()
+            unreadableFileCount++
+            recoveryPrefs.edit().putString("${RECOVERY_KEY}_unreadable_${System.currentTimeMillis()}", legacyRaw)
+                .remove(RECOVERY_KEY).commit()
             return
         }
 
@@ -363,16 +398,60 @@ class ConversationStore internal constructor(
         }
     }
 
-    private fun readRecoveryConversation(): Conversation? {
+    private fun readRecoveryConversation(stored: Map<String, Conversation>): Conversation? {
         val file = recoveryFile()
         if (file.isFile) {
             val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
-            val parsed = raw?.let { runCatching { decodeConversation(JSONObject(it)) }.getOrNull() }
-                ?.takeIf { it.messages.isNotEmpty() }
-            if (raw != null && parsed == null) {
-                file.delete()
+            val json = raw?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val parsed = json?.let { runCatching { decodeConversation(it) }.getOrNull() }
+                ?.takeIf { it.id.isNotBlank() && it.messages.isNotEmpty() }
+            if (parsed == null) {
+                preserveUnreadableRecovery(file)
+            } else if (json?.has("baseMessageId") == true) {
+                val existing = stored[parsed.id]
+                val partial = parsed.messages.singleOrNull()?.takeIf { it.isInterrupted && it.role == "assistant" }
+                when {
+                    partial != null && existing?.messages?.any { it.id == partial.id } == true -> {
+                        // A crash after committing the final answer but before cleanup.
+                        clearRecoveryInternal()
+                        return null
+                    }
+                    partial != null && existing != null && existing.messages.lastOrNull()?.id == json.optLong("baseMessageId", Long.MIN_VALUE) ->
+                        return existing.copy(
+                            messages = existing.messages + partial,
+                            updatedAt = maxOf(existing.updatedAt + 1L, parsed.updatedAt)
+                        )
+                    else -> {
+                        preserveUnreadableRecovery(file)
+                        return null
+                    }
+                }
+            } else {
+                val existing = stored[parsed.id]
+                val partial = parsed.messages.last().takeIf { it.isInterrupted && it.role == "assistant" }
+                if (partial != null && existing != null) {
+                    // Completion can be durable even if checkpoint cleanup was interrupted.
+                    // Message identity takes precedence over a wall clock that moved backwards.
+                    if (existing.messages.any { it.id == partial.id }) {
+                        clearRecoveryInternal()
+                        return null
+                    }
+                    // A full checkpoint may have raced the first save of its user turn.
+                    // Keep newer tags, title, routing and other edits on that same prefix.
+                    if (existing.messages.size == parsed.messages.size - 1 &&
+                        existing.messages.indices.all { index ->
+                            val saved = existing.messages[index]
+                            val candidate = parsed.messages[index]
+                            saved.id == candidate.id && saved.role == candidate.role && saved.content == candidate.content
+                        }) {
+                        return existing.copy(
+                            messages = existing.messages + partial,
+                            updatedAt = maxOf(existing.updatedAt + 1L, parsed.updatedAt)
+                        )
+                    }
+                }
+                return parsed
             }
-            if (parsed != null) return parsed
         }
         val legacyRaw = recoveryPrefs.getString(RECOVERY_KEY, null)?.takeIf { it.isNotBlank() } ?: return null
         val parsed = runCatching { decodeConversation(JSONObject(legacyRaw)) }
@@ -382,6 +461,11 @@ class ConversationStore internal constructor(
             clearRecoveryInternal()
         }
         return parsed
+    }
+
+    private fun preserveUnreadableRecovery(file: File) {
+        unreadableFileCount++
+        file.renameTo(File(dir, "recovery-${System.currentTimeMillis()}.bak"))
     }
 
     private fun recoveryMessageIdInternal(): Long? {
@@ -475,12 +559,7 @@ class ConversationStore internal constructor(
                 deduplicated[conversation.id] = conversation
             }
         }
-        val list = deduplicated.values.toList()
-        val protected = list.filter { it.pinned || it.archived || it.favorite }
-        val recent = list.filterNot { it.pinned || it.archived || it.favorite }
-            .sortedByDescending { it.updatedAt }
-            .take(MAX_CONVERSATIONS)
-        return protected + recent
+        return deduplicated.values.toList()
     }
 
     private data class IndexSummary(
@@ -587,10 +666,13 @@ class ConversationStore internal constructor(
     }
 
     private fun decodeConversation(item: JSONObject): Conversation {
-        val messagesJson = item.optJSONArray("messages") ?: JSONArray()
+        // An empty draft is encoded as []. A missing or malformed field must never be
+        // interpreted as an empty conversation and written over the damaged original.
+        val messagesJson = item.getJSONArray("messages")
         val messages = buildList {
             for (j in 0 until messagesJson.length()) {
-                val message = messagesJson.optJSONObject(j) ?: continue
+                val message = messagesJson.getJSONObject(j)
+                require(message.optString("role").isNotBlank()) { "缺少消息角色" }
                 val messageId = if (message.has("id") && !message.isNull("id")) {
                     message.optLong("id")
                 } else {
@@ -623,6 +705,8 @@ class ConversationStore internal constructor(
                     model = message.optString("model"),
                     usage = message.optJSONObject("usage")?.let(::decodeUsage),
                     citations = decodeCitations(message.optJSONArray("citations")),
+                    references = decodeGeneratedFiles(message.optJSONArray("references")),
+                    requestSelection = message.optJSONObject("requestSelection")?.let(ChatRequestSelection::decode),
                     generatedFiles = decodeGeneratedFiles(message.optJSONArray("generatedFiles")),
                     toolActivities = decodeToolActivities(message.optJSONArray("toolActivities")),
                     illustration = decodeChatIllustration(message.optJSONObject("illustration"))
@@ -642,6 +726,13 @@ class ConversationStore internal constructor(
             archived = item.optBoolean("archived"),
             favorite = item.optBoolean("favorite"),
             illustrationsEnabled = item.optBoolean("illustrationsEnabled"),
+            lorebookIds = item.optJSONArray("lorebookIds")?.let { arr ->
+                buildList {
+                    for (index in 0 until arr.length()) {
+                        arr.optString(index).trim().takeIf(String::isNotBlank)?.let(::add)
+                    }
+                }.distinct()
+            }.orEmpty(),
             tags = item.optJSONArray("tags")?.let { tags ->
                 buildList {
                     for (index in 0 until tags.length()) {
@@ -664,6 +755,7 @@ class ConversationStore internal constructor(
         .put("archived", conversation.archived)
         .put("favorite", conversation.favorite)
         .put("illustrationsEnabled", conversation.illustrationsEnabled)
+        .put("lorebookIds", JSONArray(conversation.lorebookIds.distinct()))
         .put("tags", JSONArray(conversation.tags.map { it.take(MAX_TAG_LENGTH) }.take(MAX_TAGS)))
         .put("messages", JSONArray().apply {
             conversation.messages.filter { includeStreaming || !it.isStreaming }.forEach { message ->
@@ -692,6 +784,8 @@ class ConversationStore internal constructor(
                     .put("model", message.model)
                     .put("usage", message.usage?.let(::encodeUsage))
                     .put("citations", encodeCitations(message.citations))
+                    .put("references", encodeGeneratedFiles(message.references))
+                    .put("requestSelection", message.requestSelection?.encode())
                     .put("generatedFiles", encodeGeneratedFiles(message.generatedFiles))
                     .put("toolActivities", encodeToolActivities(message.toolActivities))
                     .put("illustration", message.illustration?.toJson()))
@@ -770,39 +864,6 @@ class ConversationStore internal constructor(
         }
     }
 
-    private fun encodeUsage(usage: TokenUsage): JSONObject = JSONObject()
-        .put("inputTokens", usage.inputTokens)
-        .put("cachedTokens", usage.cachedTokens)
-        .put("cacheWriteTokens", usage.cacheWriteTokens)
-        .put("outputTokens", usage.outputTokens)
-        .put("reasoningTokens", usage.reasoningTokens)
-        .put("totalTokens", usage.totalTokens)
-        .put("timeToFirstTokenMs", usage.timeToFirstTokenMs)
-        .put("durationMs", usage.durationMs)
-        .put("cacheRequested", usage.cacheRequested)
-        .put("cacheKey", usage.cacheKey)
-        .put("cacheMetricsReported", usage.cacheMetricsReported)
-        .put("cacheStrategy", usage.cacheStrategy)
-        .put("streamRecoveryCount", usage.streamRecoveryCount)
-        .put("providerUsageReported", usage.providerUsageReported)
-
-    private fun decodeUsage(item: JSONObject): TokenUsage = TokenUsage(
-        inputTokens = item.optInt("inputTokens"),
-        cachedTokens = item.optInt("cachedTokens"),
-        cacheWriteTokens = item.optInt("cacheWriteTokens"),
-        outputTokens = item.optInt("outputTokens"),
-        reasoningTokens = item.optInt("reasoningTokens"),
-        totalTokens = item.optInt("totalTokens"),
-        timeToFirstTokenMs = item.optLong("timeToFirstTokenMs").takeIf { item.has("timeToFirstTokenMs") && !item.isNull("timeToFirstTokenMs") },
-        durationMs = item.optLong("durationMs").takeIf { item.has("durationMs") && !item.isNull("durationMs") },
-        cacheRequested = item.optBoolean("cacheRequested"),
-        cacheKey = item.optString("cacheKey"),
-        cacheMetricsReported = item.optBoolean("cacheMetricsReported"),
-        cacheStrategy = item.optString("cacheStrategy").ifBlank { if (item.optBoolean("cacheRequested")) "automatic" else "off" },
-        streamRecoveryCount = item.optInt("streamRecoveryCount"),
-        providerUsageReported = item.optBoolean("providerUsageReported")
-    )
-
     internal companion object {
         const val LEGACY_PREFS_NAME = "adchat_conversations"
         const val LEGACY_RECOVERY_PREFS_NAME = "adchat_stream_recovery"
@@ -812,7 +873,6 @@ class ConversationStore internal constructor(
         const val INDEX_FILE = "index.json"
         const val RECOVERY_FILE = "recovery.json"
         const val INDEX_VERSION = 1
-        private const val MAX_CONVERSATIONS = 100
         private const val MAX_TAGS = 5
         private const val MAX_TAG_LENGTH = 24
         private val SAFE_SIMPLE_ID = Regex("^[A-Za-z0-9_-]{1,80}$")
@@ -854,10 +914,7 @@ class ConversationStore internal constructor(
                 out.flush()
                 out.fd.sync()
             }
-            if (!temp.renameTo(file)) {
-                if (file.exists()) file.delete()
-                check(temp.renameTo(file)) { "无法原子写入 ${file.name}" }
-            }
+            check(temp.renameTo(file)) { "无法原子写入 ${file.name}" }
         }
     }
 }

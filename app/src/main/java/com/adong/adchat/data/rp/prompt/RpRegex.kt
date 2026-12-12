@@ -3,7 +3,7 @@ package com.adong.adchat.data.rp.prompt
 import com.adong.adchat.data.TavernPreset
 import com.adong.adchat.data.TavernRegexScript
 import com.adong.adchat.data.rp.RpCardExtensions
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import java.util.concurrent.ConcurrentHashMap
 import java.util.regex.Pattern
 
@@ -30,7 +30,7 @@ object RpRegex {
     private const val MAX_OUTPUT_CHARS = 2_000_000
 
     /** Script order: preset scripts, then card-scoped scripts (only when the user allowed them). */
-    fun scripts(preset: TavernPreset?, card: StoryCharacterCard?, cardAllowed: Boolean = true): List<TavernRegexScript> =
+    fun scripts(preset: TavernPreset?, card: CharacterCard?, cardAllowed: Boolean = true): List<TavernRegexScript> =
         preset?.regexScripts.orEmpty() + (if (cardAllowed && card != null) RpCardExtensions.scripts(card) else emptyList())
 
     /** Placement for a chat role: user → 1, assistant → 2, system/narrator → 3. */

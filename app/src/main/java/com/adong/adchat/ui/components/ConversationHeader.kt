@@ -26,12 +26,13 @@ fun ConversationHeader(
     onOpenDrawer: () -> Unit,
     onModelClick: () -> Unit,
     modelUnavailable: Boolean = false,
+    oneTurn: Boolean = false,
     actions: @Composable RowScope.() -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         AsterIconButton(
@@ -50,26 +51,26 @@ fun ConversationHeader(
                 .testTag("conversation-model-selector")
                 .appleSpringPressable(pressedScale = 0.985f, enableHaptics = false, interactionSource = modelInteraction)
         ) {
-            Column(Modifier.heightIn(min = 56.dp).padding(start = 8.dp, end = 6.dp), verticalArrangement = Arrangement.Center) {
+            Column(Modifier.heightIn(min = 52.dp).padding(start = 5.dp, end = 4.dp), verticalArrangement = Arrangement.Center) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.titleLarge,
+                    style = MaterialTheme.typography.titleMedium,
                     color = Ink,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 28.dp)
+                        .heightIn(min = 22.dp)
                         .padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (!modelUnavailable && model.isNotBlank()) {
                         AsterModelCombineLabel(
                             modelId = model,
-                            textColor = MutedInk,
+                            textColor = if (oneTurn) AccentInk else MutedInk,
                             fontWeight = FontWeight.Medium,
-                            lockupHeight = 14.dp,
+                            lockupHeight = 13.dp,
                             modifier = Modifier.weight(1f, fill = false)
                         )
                     } else {

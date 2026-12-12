@@ -75,11 +75,8 @@ class MediaFileDownloader(context: Context) {
         val partialSuffix = if (media.prefersWatermarkFree) ".clean.$extension.part" else ".$extension.part"
         val partialFile = File(outputDirectory, "$safeId$partialSuffix")
 
-        if (finalFile.exists()) {
-            if (!media.prefersWatermarkFree && isLikelyMedia(finalFile, media.mimeType, extension)) {
-                return@withContext media.toRecord(finalFile)
-            }
-            finalFile.delete()
+        if (!media.prefersWatermarkFree && isLikelyMedia(finalFile, media.mimeType, extension)) {
+            return@withContext media.toRecord(finalFile)
         }
 
         if (media.motionVideoUrls.isNotEmpty()) {
@@ -905,10 +902,9 @@ class MediaFileDownloader(context: Context) {
     }
 
     private fun moveIntoPlace(partialFile: File, finalFile: File) {
-        if (!partialFile.renameTo(finalFile)) {
-            partialFile.copyTo(finalFile, overwrite = true)
-            partialFile.delete()
-        }
+        // All partial files are siblings of their destination. A same-filesystem rename
+        // replaces the old copy only after the new file is complete and validated.
+        check(partialFile.renameTo(finalFile)) { "无法写入下载目录，已有文件已保留" }
     }
 
     private fun ResolvedMedia.toRecord(file: File) = MediaDownloadRecord(

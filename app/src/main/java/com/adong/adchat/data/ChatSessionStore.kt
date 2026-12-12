@@ -12,14 +12,20 @@ class ChatSessionStore(context: Context) {
         val drafts = buildMap {
             draftsJson.keys().forEach { key ->
                 val value = draftsJson.optString(key)
-                if (value.isNotBlank()) put(key, value.take(MAX_DRAFT_LENGTH))
+                if (value.isNotBlank()) put(key, value)
             }
         }
+        val newLorebookIds = runCatching {
+            val raw = prefs.getString(KEY_NEW_LOREBOOK_IDS, null) ?: return@runCatching emptyList()
+            val arr = JSONArray(raw)
+            (0 until arr.length()).mapNotNull { arr.optString(it).trim().takeIf(String::isNotBlank) }.distinct()
+        }.getOrDefault(emptyList())
         ChatSessionState(
             drafts = drafts,
             lastActiveKey = prefs.getString(KEY_LAST_ACTIVE, NEW_CONVERSATION_KEY) ?: NEW_CONVERSATION_KEY,
             hasSavedSession = prefs.contains(KEY_LAST_ACTIVE),
-            newConversationIllustrationsEnabled = prefs.getBoolean("newIllustrationsEnabled", false)
+            newConversationIllustrationsEnabled = prefs.getBoolean("newIllustrationsEnabled", false),
+            newConversationLorebookIds = newLorebookIds
         )
     }.getOrDefault(ChatSessionState())
 
@@ -36,16 +42,21 @@ class ChatSessionStore(context: Context) {
         return runCatching { decodeAttachments(JSONArray(raw)) }.getOrDefault(emptyList())
     }
 
-    fun save(drafts: Map<String, String>, lastActiveKey: String, newConversationIllustrationsEnabled: Boolean = false) {
+    fun save(
+        drafts: Map<String, String>,
+        lastActiveKey: String,
+        newConversationIllustrationsEnabled: Boolean = false,
+        newConversationLorebookIds: List<String> = emptyList()
+    ) {
         val root = JSONObject()
         drafts.asSequence()
             .filter { it.value.isNotBlank() }
-            .take(MAX_DRAFTS)
-            .forEach { (key, value) -> root.put(key, value.take(MAX_DRAFT_LENGTH)) }
+            .forEach { (key, value) -> root.put(key, value) }
         prefs.edit()
             .putString(KEY_DRAFTS, root.toString())
             .putString(KEY_LAST_ACTIVE, lastActiveKey)
             .putBoolean("newIllustrationsEnabled", newConversationIllustrationsEnabled)
+            .putString(KEY_NEW_LOREBOOK_IDS, JSONArray(newConversationLorebookIds.distinct()).toString())
             .apply()
     }
 
@@ -53,8 +64,7 @@ class ChatSessionStore(context: Context) {
         const val NEW_CONVERSATION_KEY = "__new_conversation__"
         private const val KEY_DRAFTS = "drafts_v1"
         private const val KEY_LAST_ACTIVE = "last_active_v1"
-        private const val MAX_DRAFTS = 100
-        private const val MAX_DRAFT_LENGTH = 30_000
+        private const val KEY_NEW_LOREBOOK_IDS = "new_lorebook_ids_v1"
     }
 }
 
@@ -62,7 +72,8 @@ data class ChatSessionState(
     val drafts: Map<String, String> = emptyMap(),
     val lastActiveKey: String = ChatSessionStore.NEW_CONVERSATION_KEY,
     val hasSavedSession: Boolean = false,
-    val newConversationIllustrationsEnabled: Boolean = false
+    val newConversationIllustrationsEnabled: Boolean = false,
+    val newConversationLorebookIds: List<String> = emptyList()
 )
 
 internal fun encodeAttachments(attachments: List<ChatImageAttachment>): JSONArray = JSONArray().apply {

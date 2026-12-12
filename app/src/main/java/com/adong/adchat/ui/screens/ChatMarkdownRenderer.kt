@@ -67,17 +67,35 @@ import com.adong.adchat.ui.markdown.splitInlineImages
 import com.adong.adchat.ui.theme.*
 import kotlin.math.PI
 import kotlin.math.sin
-import kotlinx.coroutines.flow.first
+import com.adong.adchat.ui.ForegroundEffect
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 
 private val CODE_LANGUAGE_REGEX = Regex("[A-Za-z0-9_+.#-]{1,20}")
 private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
 private val INLINE_MARKDOWN_TOKENS = LEGACY_STAR_NAME_MARKS + listOf("***", "**", "__", "~~", "`", "*", "_")
 private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
 
-private data class BufferedStreamingText(
-    val text: String,
-    val animating: Boolean
-)
+// The ViewModel already batches network deltas. Smooth only short, append-only changes,
+// never replay an answer when its lazy item was recycled or the user returns to this chat.
+private const val SMOOTH_STREAM_LIMIT = 4096
+private const val MAX_REVEAL_DELTA = 64
+private const val REVEAL_INTERVAL_MS = 24L
+
+internal fun nextStreamingText(
+    displayed: String?,
+    target: String,
+    streaming: Boolean,
+    motionEnabled: Boolean,
+    remainingSteps: Int
+): String {
+    if (displayed == null || !streaming || !motionEnabled || remainingSteps <= 1 ||
+        target.length >= SMOOTH_STREAM_LIMIT || target.length - displayed.length !in 2..MAX_REVEAL_DELTA ||
+        !target.startsWith(displayed)) return target
+    val count = target.codePointCount(displayed.length, target.length)
+    val step = (count + remainingSteps - 1) / remainingSteps
+    return target.substring(0, target.offsetByCodePoints(displayed.length, step))
+}
 
 @Composable
 private fun rememberBufferedStreamingText(
@@ -85,136 +103,32 @@ private fun rememberBufferedStreamingText(
     content: String,
     streaming: Boolean,
     onAdvanced: () -> Unit
-): BufferedStreamingText {
+): String {
+    if (!streaming) return content
     val motionEnabled = LocalAsterMotionEnabled.current
-    if (!motionEnabled) {
-        LaunchedEffect(messageId, content, streaming) { if (streaming) onAdvanced() }
-        return BufferedStreamingText(text = content, animating = streaming)
-    }
     val latestContent by rememberUpdatedState(content)
     val latestOnAdvanced by rememberUpdatedState(onAdvanced)
-    var displayed by remember(messageId) { mutableStateOf(if (streaming) "" else content) }
-    var animating by remember(messageId) { mutableStateOf(streaming) }
-
-    LaunchedEffect(messageId, streaming) {
-        if (streaming) {
-            animating = true
-            var charBudget = 0f
-            while (true) {
-                var target = latestContent
-                if (!target.startsWith(displayed)) {
-                    displayed = target
-                    charBudget = 0f
-                    if (target.isNotEmpty()) latestOnAdvanced()
-                }
-                if (target.length <= displayed.length) {
-                    // Suspend with zero frame wakeups while waiting for the next network token.
-                    charBudget = 0f
-                    snapshotFlow { latestContent }.first { it != displayed }
-                    continue
-                }
-                var lastNanos = withFrameNanos { it }
-                while (true) {
-                    val now = withFrameNanos { it }
-                    val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                    lastNanos = now
-                    val updated = latestContent
-                    if (updated !== target) {
-                        target = updated
-                        if (!target.startsWith(displayed)) {
-                            displayed = target
-                            charBudget = 0f
-                            if (target.isNotEmpty()) latestOnAdvanced()
-                            break
-                        }
-                    }
-                    val backlog = target.length - displayed.length
-                    if (backlog <= 0) break
-                    charBudget += revealCharsPerSecond(backlog, displayed.lastOrNull()) * dtSec
-                    val step = charBudget.toInt()
-                    if (step > 0) {
-                        charBudget -= step
-                        val end = advanceCodePoints(target, displayed.length, step)
-                        if (end != displayed.length) {
-                            displayed = target.substring(0, end)
-                            latestOnAdvanced()
-                        }
-                    }
-                }
-            }
-        } else {
-            val initialTarget = latestContent
-            if (displayed == initialTarget) {
-                animating = false
-                return@LaunchedEffect
-            }
-            if (!initialTarget.startsWith(displayed)) {
-                displayed = initialTarget
-                animating = false
-                return@LaunchedEffect
-            }
-            animating = true
-            var target = initialTarget
-            var charBudget = 0f
-            var lastNanos = withFrameNanos { it }
-            while (displayed != latestContent) {
-                val now = withFrameNanos { it }
-                val dtSec = ((now - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                lastNanos = now
-                val updated = latestContent
-                if (updated !== target) {
-                    target = updated
-                    if (!target.startsWith(displayed)) {
-                        displayed = target
-                        break
-                    }
-                }
-                val backlog = target.length - displayed.length
-                if (backlog <= 0) break
-                charBudget += maxOf(revealCharsPerSecond(backlog, null), 260f) * dtSec
-                val step = charBudget.toInt().coerceAtLeast(1)
-                charBudget = (charBudget - step).coerceAtLeast(0f)
-                val end = advanceCodePoints(target, displayed.length, step)
-                if (end == displayed.length) break
-                displayed = target.substring(0, end)
+    if (!motionEnabled || content.length >= SMOOTH_STREAM_LIMIT) {
+        LaunchedEffect(messageId, content) { latestOnAdvanced() }
+        return content
+    }
+    var displayed by remember(messageId) { mutableStateOf(content) }
+    ForegroundEffect(messageId) {
+        // Resume from the current snapshot, including anything received in the background.
+        displayed = latestContent
+        if (displayed.isNotEmpty()) latestOnAdvanced()
+        snapshotFlow { latestContent }.collectLatest { target ->
+            if (target == displayed) return@collectLatest
+            // At most two intermediate Markdown layouts. A newer delta supersedes this one.
+            for (steps in 3 downTo 1) {
+                displayed = nextStreamingText(displayed, target, streaming, motionEnabled, steps)
                 latestOnAdvanced()
+                if (displayed == target) break
+                delay(REVEAL_INTERVAL_MS)
             }
-            displayed = latestContent
-            animating = false
-            latestOnAdvanced()
         }
     }
-
-    return BufferedStreamingText(
-        text = if (!streaming && !animating) content else displayed,
-        animating = streaming || animating
-    )
-}
-
-private fun revealCharsPerSecond(backlog: Int, lastChar: Char?): Float {
-    val base = when {
-        backlog > 300 -> 900f
-        backlog > 140 -> 480f
-        backlog > 60 -> 240f
-        backlog > 24 -> 125f
-        else -> 68f
-    }
-    if (backlog > 60) return base
-    return when (lastChar) {
-        '\n' -> base * 0.45f
-        '。', '！', '？', '!', '?' -> base * 0.55f
-        '，', '、', '；', '：' -> base * 0.75f
-        else -> base
-    }
-}
-
-private fun advanceCodePoints(text: String, start: Int, count: Int): Int {
-    var cursor = start.coerceIn(0, text.length)
-    repeat(count) {
-        if (cursor >= text.length) return cursor
-        cursor += Character.charCount(Character.codePointAt(text, cursor))
-    }
-    return cursor.coerceAtMost(text.length)
+    return displayed
 }
 
 @Composable
@@ -225,9 +139,8 @@ internal fun RichMessageText(
     error: Boolean,
     onStreamingTextAdvanced: () -> Unit
 ) {
-    val buffered = rememberBufferedStreamingText(messageId, content, streaming, onStreamingTextAdvanced)
-    val visibleContent = buffered.text
-    val writing = buffered.animating
+    val visibleContent = rememberBufferedStreamingText(messageId, content, streaming, onStreamingTextAdvanced)
+    val writing = streaming
 
     // MarkdownTextBlock already parses tables. A second table parse here rescanned the
     // entire answer on every reveal frame, including ordinary prose with no fence.

@@ -4,7 +4,7 @@ import com.adong.adchat.data.ContextTokenEstimate
 import com.adong.adchat.data.rp.RpWorldDepthEntry
 import com.adong.adchat.data.rp.RpWorldScanInput
 import com.adong.adchat.data.rp.RpWorldScanResult
-import com.adong.adchat.data.story.StoryWorldBookEntry
+import com.adong.adchat.data.character.WorldBookEntry
 import org.json.JSONObject
 
 /**
@@ -23,7 +23,7 @@ object RpWorldInfo {
     private enum class State { None, Initial, Recursion }
 
     /** One entry prepared for scanning; identity is the list index. */
-    private class Item(val index: Int, val entry: StoryWorldBookEntry, val decorators: List<String>, val body: String) {
+    private class Item(val index: Int, val entry: WorldBookEntry, val decorators: List<String>, val body: String) {
         val uid: Int = if (entry.uid >= 0) entry.uid else index
         val key: String = uid.toString()
         val hash: String = entry.toJson().toString().hashCode().toString()
@@ -49,6 +49,7 @@ object RpWorldInfo {
         var currentDelayLevel = if (delayLevels.isEmpty()) 0 else delayLevels.removeAt(0)
 
         val activated = LinkedHashMap<Item, Unit>()
+        val omittedByBudget = linkedSetOf<Item>()
         val failedProbability = mutableSetOf<Item>()
         var allActivatedText = ""
         var overflowed = false
@@ -91,11 +92,17 @@ object RpWorldInfo {
             val activatedTokens = ContextTokenEstimate.text(allActivatedText)
             var newContent = ""
             var ignoresBudget = newEntries.count { it.entry.ignoreBudget }
-            for (item in newEntries) {
+            for (idx in newEntries.indices) {
+                val item = newEntries[idx]
                 val entry = item.entry
                 if (entry.ignoreBudget) ignoresBudget--
                 if (overflowed && !entry.ignoreBudget) {
+                    omittedByBudget += item
                     if (ignoresBudget > 0) continue
+                    for (restIdx in (idx + 1) until newEntries.size) {
+                        val rest = newEntries[restIdx]
+                        if (!rest.entry.ignoreBudget) omittedByBudget += rest
+                    }
                     break
                 }
                 val probable = !entry.useProbability || entry.probability >= 100 || item in timed.sticky ||
@@ -108,8 +115,10 @@ object RpWorldInfo {
                 newContent += item.content + "\n"
                 if (!entry.ignoreBudget && activatedTokens + ContextTokenEstimate.text(newContent) >= budget) {
                     overflowed = true
+                    omittedByBudget += item
                     continue
                 }
+                omittedByBudget -= item
                 activated[item] = Unit
             }
 
@@ -130,10 +139,10 @@ object RpWorldInfo {
         }
 
         timed.set(activated.keys)
-        return assemble(activated.keys.toList(), timed.state)
+        return assemble(activated.keys.toList(), timed.state, omittedByBudget.size)
     }
 
-    private fun assemble(items: List<Item>, timedState: JSONObject): RpWorldScanResult {
+    private fun assemble(items: List<Item>, timedState: JSONObject, omittedByBudget: Int): RpWorldScanResult {
         // ST sorts by order desc then unshifts each entry: lists end up ascending, ties reversed.
         val ascending = items.sortedByDescending { it.entry.insertionOrder }.reversed().filter { it.content.isNotEmpty() }
         fun at(position: Int) = ascending.filter { it.entry.position == position }.map { it.content }
@@ -157,7 +166,8 @@ object RpWorldInfo {
             },
             outlets = outlets.mapValues { it.value.joinToString("\n") },
             activated = items.sortedBy { it.index }.map { label(it) },
-            timedState = timedState
+            timedState = timedState,
+            omittedByBudget = omittedByBudget
         )
     }
 
@@ -167,7 +177,7 @@ object RpWorldInfo {
     fun roleName(role: Int): String = when (role) { 1 -> "user"; 2 -> "assistant"; else -> "system" }
 
     /** selectiveLogic over the secondary key hits, in key order. */
-    private fun secondaryPasses(entry: StoryWorldBookEntry, hits: List<Boolean>): Boolean = when (entry.selectiveLogic) {
+    private fun secondaryPasses(entry: WorldBookEntry, hits: List<Boolean>): Boolean = when (entry.selectiveLogic) {
         1 -> hits.any { !it } // NOT_ALL
         2 -> hits.none { it } // NOT_ANY
         3 -> hits.all { it } // AND_ALL
@@ -195,7 +205,7 @@ object RpWorldInfo {
      * ST matchKeys. Whole-word mode uses `(?:^|\W)key(?:$|\W)` like JS, so CJK neighbours count as
      * boundaries and CJK keys effectively match as substrings.
      */
-    fun matchKeys(haystack: String, needle: String, entry: StoryWorldBookEntry): Boolean {
+    fun matchKeys(haystack: String, needle: String, entry: WorldBookEntry): Boolean {
         parseRegexKey(needle)?.let { return it.containsMatchIn(haystack) }
         val caseSensitive = entry.caseSensitiveOverride ?: entry.caseSensitive
         val text = if (caseSensitive) haystack else haystack.lowercase()
@@ -235,7 +245,7 @@ object RpWorldInfo {
         val messages = input.chatNewestFirst.take(MAX_SCAN_DEPTH).map { it.trim() }
         val recurse = mutableListOf<String>()
 
-        fun get(entry: StoryWorldBookEntry): String {
+        fun get(entry: WorldBookEntry): String {
             val depth = (entry.scanDepth ?: defaultDepth).coerceAtMost(MAX_SCAN_DEPTH)
             if (depth <= 0) return ""
             val out = StringBuilder("\u0001").append(messages.take(depth).joinToString("\n\u0001"))
@@ -250,7 +260,7 @@ object RpWorldInfo {
             return out.toString()
         }
 
-        fun score(entry: StoryWorldBookEntry): Int {
+        fun score(entry: WorldBookEntry): Int {
             val text = get(entry)
             fun hit(key: String) = input.macros(key).trim().let { it.isNotEmpty() && matchKeys(text, it, entry) }
             if (entry.keys.isEmpty()) return 0

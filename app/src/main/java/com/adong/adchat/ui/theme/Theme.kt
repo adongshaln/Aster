@@ -1,6 +1,6 @@
 package com.adong.adchat.ui.theme
 
-import androidx.compose.animation.animateColorAsState
+import android.os.Build
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -13,7 +13,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -28,6 +27,8 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adong.adchat.data.THEME_FAMILY_LIQUID
+import com.adong.adchat.data.THEME_FAMILY_PAPER
 import com.adong.adchat.data.THEME_MODE_ASTER
 import com.adong.adchat.data.THEME_MODE_DARK
 import com.adong.adchat.data.THEME_MODE_SYSTEM
@@ -35,7 +36,7 @@ import com.adong.adchat.ui.components.READING_BODY_FONT_SP
 import com.adong.adchat.ui.components.READING_BODY_LETTER_SPACING_SP
 import com.adong.adchat.ui.components.READING_BODY_LINE_SP
 
-/** Warm semantic colours, serif reading text and compact sans-serif controls. */
+/** Serif display titles on paper, clear sans-serif body text and controls. */
 @Immutable
 data class AsterPalette(
     val canvas: Color,
@@ -59,21 +60,21 @@ data class AsterPalette(
     val amberSoft: Color
 )
 
-/** Claude 浅色主题：Pampas 暖羊皮纸 + 纯净象牙卡片 + Terracotta 陶土赤褐 */
+/** 纸墨 · 柔和的纸白底、墨色文字与陶土色强调。 */
 val AsterPaletteLight = AsterPalette(
-    canvas = Color(0xFFF5F3EF),
-    surface = Color(0xFFFFFDFA),
-    ink = Color(0xFF141413),
-    mutedInk = Color(0xFF6B6860),
-    hairline = Color(0xFFE4E1D8),
-    accent = Color(0xFFD97757),
-    accentInk = Color(0xFFA34B35),
-    accentSoft = Color(0xFFFAEDE7),
+    canvas = Color(0xFFF9F8F5),
+    surface = Color(0xFFFFFEFC),
+    ink = Color(0xFF191917),
+    mutedInk = Color(0xFF53514C),
+    hairline = Color(0xFFE1DED6),
+    accent = Color(0xFFD67351),
+    accentInk = Color(0xFF99432C),
+    accentSoft = Color(0xFFF8EAE3),
     sage = Color(0xFF2E6F4E),
     sageSoft = Color(0xFFE5F1EB),
-    surfaceInset = Color(0xFFEDEAE4),
-    warmWhite = Color(0xFFFCFBF8),
-    danger = Color(0xFFC94A4A),
+    surfaceInset = Color(0xFFF0EEE9),
+    warmWhite = Color(0xFFFDFCF9),
+    danger = Color(0xFFB73636),
     dangerSoft = Color(0xFFFCE8E6),
     night = Color(0xFF191816),
     quoteAmber = Color(0xFFC88A2B),
@@ -82,21 +83,21 @@ val AsterPaletteLight = AsterPalette(
     amberSoft = Color(0xFFFFF3DC)
 )
 
-/** Claude 深色主题：Obsidian 暖曜石黑 + 悬浮炭灰卡片 + 柔光赤陶 */
+/** 墨黑 · 保留纸张的暖色调，用明度区分底层和浮层。 */
 val AsterPaletteDark = AsterPalette(
-    canvas = Color(0xFF171715),
-    surface = Color(0xFF232320),
-    ink = Color(0xFFF0EFEA),
-    mutedInk = Color(0xFF9A9890),
-    hairline = Color(0xFF2E2D2A),
-    accent = Color(0xFFE28769),
+    canvas = Color(0xFF121211),
+    surface = Color(0xFF1E1E1C),
+    ink = Color(0xFFF2F1ED),
+    mutedInk = Color(0xFFB5B3AC),
+    hairline = Color(0xFF363532),
+    accent = Color(0xFFE49375),
     accentInk = Color(0xFFEBA88E),
     accentSoft = Color(0xFF38241E),
     sage = Color(0xFF52B788),
     sageSoft = Color(0xFF1D3328),
-    surfaceInset = Color(0xFF282724),
-    warmWhite = Color(0xFF1A1917),
-    danger = Color(0xFFE06C75),
+    surfaceInset = Color(0xFF272725),
+    warmWhite = Color(0xFF171716),
+    danger = Color(0xFFFF8A8E),
     dangerSoft = Color(0xFF442220),
     night = Color(0xFF0D0D0C),
     quoteAmber = Color(0xFFE0A449),
@@ -105,13 +106,72 @@ val AsterPaletteDark = AsterPalette(
     amberSoft = Color(0xFF3E2D19)
 )
 
+/** Liquid 浅色 · 网格纸、玻璃与陶土色高光。 */
+val AsterPaletteLiquidLight = AsterPalette(
+    canvas = Color(0xFFF4F1EB),
+    surface = Color(0xFFF7F4EF),
+    ink = Color(0xFF21211F),
+    mutedInk = Color(0xFF54514C),
+    hairline = Color(0xFFE4E1DA),
+    accent = Color(0xFFDA744C),
+    accentInk = Color(0xFF963B1A),
+    accentSoft = Color(0xFFF9E5DC),
+    sage = Color(0xFF2E6F4E),
+    sageSoft = Color(0xFFE2EDE6),
+    surfaceInset = Color(0xFFEDEAE3),
+    warmWhite = Color(0xFFEFEBE0),
+    danger = Color(0xFFB53228),
+    dangerSoft = Color(0xFFFBE3DF),
+    night = Color(0xFF1A1A18),
+    quoteAmber = Color(0xFFC88A2B),
+    bracketBlue = Color(0xFF3B6EA5),
+    nameInk = Color(0xFF2D527C),
+    amberSoft = Color(0xFFFBEED6)
+)
+
+/** Liquid 深色：近黑玻璃 + 白 6% 玻璃面 + 提亮橙红 */
+val AsterPaletteLiquidDark = AsterPalette(
+    canvas = Color(0xFF111110),
+    surface = Color(0xFF1A1A18),
+    ink = Color(0xFFF2F1ED),
+    mutedInk = Color(0xFFBAB8B2),
+    hairline = Color(0xFF363532),
+    accent = Color(0xFFF08358),
+    accentInk = Color(0xFFFFAB86),
+    accentSoft = Color(0xFF3A1A10),
+    sage = Color(0xFF52B788),
+    sageSoft = Color(0xFF16301F),
+    surfaceInset = Color(0xFF232321),
+    warmWhite = Color(0xFF21211F),
+    danger = Color(0xFFFF8074),
+    dangerSoft = Color(0xFF40201C),
+    night = Color(0xFF0B0B0A),
+    quoteAmber = Color(0xFFE0A449),
+    bracketBlue = Color(0xFF7AA8D6),
+    nameInk = Color(0xFFA5C4E8),
+    amberSoft = Color(0xFF3A2A14)
+)
+
+/** 主题家族：与明暗（`themeMode`）正交。 */
+enum class ThemeFamily { Paper, Liquid }
+
+/** 未知取值一律回到纸墨，与持久化解码规则一致。 */
+fun themeFamilyOf(raw: String): ThemeFamily =
+    if (raw == THEME_FAMILY_LIQUID) ThemeFamily.Liquid else ThemeFamily.Paper
+
+fun asterPaletteFor(family: ThemeFamily, dark: Boolean): AsterPalette = when (family) {
+    ThemeFamily.Paper -> if (dark) AsterPaletteDark else AsterPaletteLight
+    ThemeFamily.Liquid -> if (dark) AsterPaletteLiquidDark else AsterPaletteLiquidLight
+}
+
 /** Warm ivory knob/glyph used on terracotta accents (e.g. checked AsterSwitch thumb & check marks). */
-val AsterIvoryThumb = Color(0xFFFFFDFA)
+val AsterIvoryThumb = Color(0xFFFFFEFC)
 val AsterDarkIdleThumb = Color(0xFFD6D3CC)
 
 val LocalAsterPalette = compositionLocalOf { AsterPaletteLight }
 val LocalThemeMode = staticCompositionLocalOf { THEME_MODE_ASTER }
 val LocalThemeDark = staticCompositionLocalOf { false }
+val LocalThemeFamily = staticCompositionLocalOf { ThemeFamily.Paper }
 private val LocalAsterFontFamily = staticCompositionLocalOf<FontFamily> { FontFamily.SansSerif }
 
 /**
@@ -168,7 +228,7 @@ val OnDangerSoft @Composable get() = MaterialTheme.colorScheme.onErrorContainer
 val AsterEase = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
 
 private val LightControlInk = Color(0xFFFFFFFF)
-private val DarkControlInk = Color(0xFF141413)
+private val DarkControlInk = Color(0xFF191917)
 
 /** Choose the readable side of a changing fill, including during a light/dark transition. */
 internal fun contrastingContent(
@@ -184,106 +244,127 @@ internal fun contrastingContent(
     return if (contrast(dark) >= contrast(light)) dark else light
 }
 
-internal fun AsterPalette.toColorScheme(dark: Boolean) = (if (dark) darkColorScheme() else lightColorScheme()).copy(
-    primary = ink,
-    onPrimary = contrastingContent(ink),
-    primaryContainer = accentSoft,
-    onPrimaryContainer = ink,
-    secondary = accent,
-    onSecondary = contrastingContent(accent),
-    secondaryContainer = accentSoft,
-    onSecondaryContainer = contrastingContent(accentSoft, Color(0xFF8E3D25), AsterPaletteDark.accent),
-    tertiary = sage,
-    onTertiary = contrastingContent(sage),
-    tertiaryContainer = sageSoft,
-    onTertiaryContainer = contrastingContent(sageSoft, AsterPaletteLight.sage, AsterPaletteDark.sage),
-    background = canvas,
-    onBackground = ink,
-    surface = surface,
-    onSurface = ink,
-    surfaceVariant = surfaceInset,
-    onSurfaceVariant = mutedInk,
-    outline = mutedInk,
-    outlineVariant = hairline,
-    surfaceTint = Color.Transparent,
-    inverseSurface = ink,
-    inverseOnSurface = contrastingContent(ink),
-    inversePrimary = contrastingContent(ink, Color(0xFF8E3D25), AsterPaletteDark.accent),
-    surfaceDim = if (dark) canvas else surfaceInset,
-    surfaceBright = if (dark) surfaceInset else warmWhite,
-    surfaceContainerLowest = if (dark) night else warmWhite,
-    surfaceContainer = surface,
-    surfaceContainerLow = surface,
-    surfaceContainerHigh = surfaceInset,
-    surfaceContainerHighest = lerp(surfaceInset, ink, 0.04f),
-    error = danger,
-    onError = contrastingContent(danger),
-    errorContainer = dangerSoft,
-    onErrorContainer = contrastingContent(dangerSoft, Color(0xFF9E3038), Color(0xFFFFB4AB)),
-    scrim = Color.Black
-)
+/** 纸墨家族在容器上的深/浅前景提示；Liquid 家族改用自身色板推导。 */
+private val PaperAccentDeep = Color(0xFF8E3D25)
+
+internal fun AsterPalette.toColorScheme(dark: Boolean, family: ThemeFamily = ThemeFamily.Paper) =
+    (if (dark) darkColorScheme() else lightColorScheme()).copy(
+        primary = ink,
+        onPrimary = contrastingContent(ink),
+        primaryContainer = accentSoft,
+        onPrimaryContainer = ink,
+        secondary = accent,
+        onSecondary = contrastingContent(accent),
+        secondaryContainer = accentSoft,
+        onSecondaryContainer = if (family == ThemeFamily.Paper) {
+            contrastingContent(accentSoft, PaperAccentDeep, AsterPaletteDark.accent)
+        } else {
+            contrastingContent(accentSoft, accentInk, lerp(accent, Color.White, 0.35f))
+        },
+        tertiary = sage,
+        onTertiary = contrastingContent(sage),
+        tertiaryContainer = sageSoft,
+        onTertiaryContainer = if (family == ThemeFamily.Paper) {
+            contrastingContent(sageSoft, AsterPaletteLight.sage, AsterPaletteDark.sage)
+        } else {
+            contrastingContent(sageSoft, sage, lerp(sage, Color.White, 0.45f))
+        },
+        background = canvas,
+        onBackground = ink,
+        surface = surface,
+        onSurface = ink,
+        surfaceVariant = surfaceInset,
+        onSurfaceVariant = mutedInk,
+        outline = mutedInk,
+        outlineVariant = hairline,
+        surfaceTint = Color.Transparent,
+        inverseSurface = ink,
+        inverseOnSurface = contrastingContent(ink),
+        inversePrimary = if (family == ThemeFamily.Paper) {
+            contrastingContent(ink, PaperAccentDeep, AsterPaletteDark.accent)
+        } else {
+            contrastingContent(ink, accentInk, lerp(accent, Color.White, 0.35f))
+        },
+        surfaceDim = if (dark) canvas else surfaceInset,
+        surfaceBright = if (dark) surfaceInset else warmWhite,
+        surfaceContainerLowest = if (dark) night else warmWhite,
+        surfaceContainer = surface,
+        surfaceContainerLow = surface,
+        surfaceContainerHigh = surfaceInset,
+        surfaceContainerHighest = lerp(surfaceInset, ink, 0.04f),
+        error = danger,
+        onError = contrastingContent(danger),
+        errorContainer = dangerSoft,
+        onErrorContainer = contrastingContent(dangerSoft, Color(0xFF9E3038), Color(0xFFFFB4AB)),
+        scrim = Color.Black
+    )
 
 /** Serif headings and sans-serif prose with zero tracking and CJK punctuation shaping. */
-private val ClaudeEditorialTypography = Typography(
-    displaySmall = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 30.sp,
-        lineHeight = 40.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
-        lineBreak = LineBreak.Heading
-    ),
-    headlineMedium = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Normal,
-        fontSize = 25.sp,
-        lineHeight = 34.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
-        lineBreak = LineBreak.Heading
-    ),
-    headlineSmall = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 20.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
-        lineBreak = LineBreak.Heading
-    ),
-    titleLarge = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontWeight = FontWeight.Medium,
-        fontSize = 20.sp,
-        lineHeight = 28.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
-        lineBreak = LineBreak.Heading
-    ),
-    titleMedium = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 16.sp,
-        lineHeight = 23.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
-        lineBreak = LineBreak.Heading
-    ),
-    titleSmall = TextStyle(
-        fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 14.sp,
-        lineHeight = 20.sp,
-        letterSpacing = 0.sp,
-        localeList = AsterReadingLocaleList,
-        fontFeatureSettings = CJK_SAFE_FONT_FEATURES
-    ),
+internal fun asterTypography(family: ThemeFamily): Typography {
+    // Liquid 家族标题改无衬线，并提一档字重补偿视觉重量；字号与行高保持不变。
+    val headingFamily = if (family == ThemeFamily.Liquid) FontFamily.SansSerif else FontFamily.Serif
+    val headingRegular = FontWeight.Medium
+    val headingStrong = if (family == ThemeFamily.Liquid) FontWeight.SemiBold else FontWeight.Medium
+    return Typography(
+        displaySmall = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = headingRegular,
+            fontSize = 29.sp,
+            lineHeight = 38.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+            lineBreak = LineBreak.Heading
+        ),
+        headlineMedium = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = headingRegular,
+            fontSize = 25.sp,
+            lineHeight = 34.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+            lineBreak = LineBreak.Heading
+        ),
+        headlineSmall = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = headingStrong,
+            fontSize = 20.sp,
+            lineHeight = 28.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+            lineBreak = LineBreak.Heading
+        ),
+        titleLarge = TextStyle(
+            fontFamily = headingFamily,
+            fontWeight = headingStrong,
+            fontSize = 20.sp,
+            lineHeight = 28.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+            lineBreak = LineBreak.Heading
+        ),
+        titleMedium = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 16.sp,
+            lineHeight = 24.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
+            lineBreak = LineBreak.Heading
+        ),
+        titleSmall = TextStyle(
+            fontFamily = FontFamily.SansSerif,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            letterSpacing = 0.sp,
+            localeList = AsterReadingLocaleList,
+            fontFeatureSettings = CJK_SAFE_FONT_FEATURES
+        ),
     bodyLarge = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
@@ -299,8 +380,8 @@ private val ClaudeEditorialTypography = Typography(
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 14.5.sp,
-        lineHeight = 22.5.sp,
+        fontSize = 15.sp,
+        lineHeight = 23.sp,
         letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
@@ -311,8 +392,8 @@ private val ClaudeEditorialTypography = Typography(
     bodySmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Normal,
-        fontSize = 12.5.sp,
-        lineHeight = 19.sp,
+        fontSize = 13.sp,
+        lineHeight = 20.sp,
         letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES,
@@ -325,26 +406,30 @@ private val ClaudeEditorialTypography = Typography(
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
+        letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     ),
     labelMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontSize = 12.5.sp,
+        lineHeight = 18.sp,
+        letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     ),
     labelSmall = TextStyle(
         fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
-        fontSize = 11.sp,
-        lineHeight = 15.sp,
+        fontSize = 12.sp,
+        lineHeight = 17.sp,
+        letterSpacing = 0.sp,
         localeList = AsterReadingLocaleList,
         fontFeatureSettings = CJK_SAFE_FONT_FEATURES
     )
-)
+    )
+}
 
 private val shapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
@@ -357,51 +442,29 @@ private val shapes = Shapes(
 @Composable
 fun AsterTheme(
     themeMode: String = THEME_MODE_ASTER,
+    themeFamily: String = THEME_FAMILY_PAPER,
     content: @Composable () -> Unit
 ) {
     val dark = themeIsDark(themeMode)
+    val family = themeFamilyOf(themeFamily)
     val fontFamily = FontFamily.SansSerif
-    val typography = ClaudeEditorialTypography
-    val target = if (dark) AsterPaletteDark else AsterPaletteLight
+    val typography = remember(family) { asterTypography(family) }
+    // Switch the page and foreground as one unit. Interpolating both makes them pass
+    // through the same luminance in the middle of every light/dark transition.
+    val palette = asterPaletteFor(family, dark)
     val motionEnabled = LocalAsterMotionEnabled.current
-    val blend by androidx.compose.animation.core.animateFloatAsState(
-        targetValue = if (dark) 1f else 0f,
-        animationSpec = if (motionEnabled) AsterSpring.editorial() else androidx.compose.animation.core.snap(),
-        label = "theme-palette-blend"
-    )
-
-    val palette = if (blend <= 0.001f) {
-        AsterPaletteLight
-    } else if (blend >= 0.999f) {
-        AsterPaletteDark
-    } else {
-        AsterPalette(
-            canvas = androidx.compose.ui.graphics.lerp(AsterPaletteLight.canvas, AsterPaletteDark.canvas, blend),
-            surface = androidx.compose.ui.graphics.lerp(AsterPaletteLight.surface, AsterPaletteDark.surface, blend),
-            ink = androidx.compose.ui.graphics.lerp(AsterPaletteLight.ink, AsterPaletteDark.ink, blend),
-            mutedInk = androidx.compose.ui.graphics.lerp(AsterPaletteLight.mutedInk, AsterPaletteDark.mutedInk, blend),
-            hairline = androidx.compose.ui.graphics.lerp(AsterPaletteLight.hairline, AsterPaletteDark.hairline, blend),
-            accent = androidx.compose.ui.graphics.lerp(AsterPaletteLight.accent, AsterPaletteDark.accent, blend),
-            accentInk = androidx.compose.ui.graphics.lerp(AsterPaletteLight.accentInk, AsterPaletteDark.accentInk, blend),
-            accentSoft = androidx.compose.ui.graphics.lerp(AsterPaletteLight.accentSoft, AsterPaletteDark.accentSoft, blend),
-            sage = androidx.compose.ui.graphics.lerp(AsterPaletteLight.sage, AsterPaletteDark.sage, blend),
-            sageSoft = androidx.compose.ui.graphics.lerp(AsterPaletteLight.sageSoft, AsterPaletteDark.sageSoft, blend),
-            surfaceInset = androidx.compose.ui.graphics.lerp(AsterPaletteLight.surfaceInset, AsterPaletteDark.surfaceInset, blend),
-            warmWhite = androidx.compose.ui.graphics.lerp(AsterPaletteLight.warmWhite, AsterPaletteDark.warmWhite, blend),
-            danger = androidx.compose.ui.graphics.lerp(AsterPaletteLight.danger, AsterPaletteDark.danger, blend),
-            dangerSoft = androidx.compose.ui.graphics.lerp(AsterPaletteLight.dangerSoft, AsterPaletteDark.dangerSoft, blend),
-            night = androidx.compose.ui.graphics.lerp(AsterPaletteLight.night, AsterPaletteDark.night, blend),
-            quoteAmber = androidx.compose.ui.graphics.lerp(AsterPaletteLight.quoteAmber, AsterPaletteDark.quoteAmber, blend),
-            bracketBlue = androidx.compose.ui.graphics.lerp(AsterPaletteLight.bracketBlue, AsterPaletteDark.bracketBlue, blend),
-            nameInk = androidx.compose.ui.graphics.lerp(AsterPaletteLight.nameInk, AsterPaletteDark.nameInk, blend),
-            amberSoft = androidx.compose.ui.graphics.lerp(AsterPaletteLight.amberSoft, AsterPaletteDark.amberSoft, blend)
-        )
-    }
-    val colorScheme = remember(palette, dark) { palette.toColorScheme(dark) }
+    val colorScheme = remember(palette, dark, family) { palette.toColorScheme(dark, family) }
+    val glassStyle = remember(family, dark) { asterGlassStyleFor(family, dark) }
+    val backdropState = remember { AsterBackdropState() }
+    val glassBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && motionEnabled
     CompositionLocalProvider(
         LocalAsterPalette provides palette,
         LocalThemeMode provides themeMode,
         LocalThemeDark provides dark,
+        LocalThemeFamily provides family,
+        LocalAsterGlass provides glassStyle,
+        LocalAsterGlassBlurEnabled provides glassBlurEnabled,
+        LocalAsterBackdropState provides backdropState,
         LocalAsterFontFamily provides fontFamily
     ) {
         MaterialTheme(

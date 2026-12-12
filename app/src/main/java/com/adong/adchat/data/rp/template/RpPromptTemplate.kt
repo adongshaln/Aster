@@ -2,8 +2,8 @@ package com.adong.adchat.data.rp.template
 
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.rp.helper.RpYaml
-import com.adong.adchat.data.story.StoryWorldBook
-import com.adong.adchat.data.story.StoryWorldBookEntry
+import com.adong.adchat.data.character.WorldBook
+import com.adong.adchat.data.character.WorldBookEntry
 import org.json.JSONObject
 
 /**
@@ -33,7 +33,7 @@ object RpPromptTemplate {
 
     data class Decorated(val decorators: Map<String, String>, val body: String)
 
-    data class Special(val entry: StoryWorldBookEntry, val kind: Kind, val index: Int?, val decorated: Decorated)
+    data class Special(val entry: WorldBookEntry, val kind: Kind, val index: Int?, val decorated: Decorated)
 
     /** Reads `@@name arg` lines at the start of an entry (each on its own line, no blank lines). */
     fun decorators(content: String): Decorated {
@@ -51,7 +51,7 @@ object RpPromptTemplate {
         return Decorated(found, rest)
     }
 
-    fun classify(entry: StoryWorldBookEntry): Special? {
+    fun classify(entry: WorldBookEntry): Special? {
         val decorated = decorators(entry.content)
         SPECIAL.find(entry.comment.trim())?.let { m ->
             if (m.value.equals("[InitialVariables]", true)) return Special(entry, Kind.InitialVariables, null, decorated)
@@ -79,7 +79,7 @@ object RpPromptTemplate {
     }
 
     /** World book without the template directive entries, for the regular world-info scan. */
-    fun scanBook(book: StoryWorldBook): StoryWorldBook {
+    fun scanBook(book: WorldBook): WorldBook {
         if (book.entries.none { classify(it) != null || decorators(it.content).decorators.isNotEmpty() }) return book
         return book.copy(entries = book.entries.mapNotNull { entry ->
             if (classify(entry) != null) null
@@ -88,11 +88,11 @@ object RpPromptTemplate {
     }
 
     /** Whether any template feature is in play (cheap check so plain chats skip the passes). */
-    fun active(book: StoryWorldBook, messages: List<ChatMessage>, system: String): Boolean =
+    fun active(book: WorldBook, messages: List<ChatMessage>, system: String): Boolean =
         RpTemplate.hasTags(system) || messages.any { RpTemplate.hasTags(it.content) } ||
             book.entries.any { it.enabled && classify(it) != null }
 
-    private fun specials(book: StoryWorldBook, kind: Kind, index: Int? = null): List<Special> =
+    private fun specials(book: WorldBook, kind: Kind, index: Int? = null): List<Special> =
         book.entries.asSequence().filter { it.enabled || "always_enabled" in decorators(it.content).decorators }
             .mapNotNull(::classify).filter { it.kind == kind && it.index == index }
             .sortedBy { it.entry.insertionOrder }.toList()
@@ -158,7 +158,7 @@ object RpPromptTemplate {
     }
 
     /** `[InitialVariables]` entries merged into one object (JSON first, then YAML), or null. */
-    fun initialVariables(book: StoryWorldBook, macros: (String) -> String): JSONObject? {
+    fun initialVariables(book: WorldBook, macros: (String) -> String): JSONObject? {
         val list = specials(book, Kind.InitialVariables)
         if (list.isEmpty()) return null
         val out = JSONObject()

@@ -47,7 +47,9 @@ internal fun HtmlArtifactCard(
     /** Stable key for remembering the measured height across recycling (e.g. "messageId:block"). */
     heightKey: String? = null,
     /** Card surfaces may load remote https images/media; other previews stay offline. */
-    remoteMedia: Boolean = false
+    remoteMedia: Boolean = false,
+    exportSource: String = code,
+    exportMimeType: String = "text/html"
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -91,7 +93,8 @@ internal fun HtmlArtifactCard(
                 // Only register CreateDocument launcher when export actions are actually shown,
                 // avoiding ActivityResultRegistry churn on every RP HTML block while scrolling.
                 HtmlArtifactActionsBar(
-                    code = code,
+                    code = exportSource,
+                    exportMimeType = exportMimeType,
                     filename = filename,
                     ready = ready,
                     canPreview = canPreview,
@@ -122,8 +125,8 @@ internal fun HtmlArtifactCard(
             }
         }
         var pendingFullscreenExport by remember { mutableStateOf<String?>(null) }
-        val fullscreenExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
-            val source = pendingFullscreenExport ?: code
+        val fullscreenExport = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportMimeType)) { uri ->
+            val source = pendingFullscreenExport ?: exportSource
             pendingFullscreenExport = null
             if (uri != null) scope.launch {
                 val result = runCatching {
@@ -177,7 +180,7 @@ internal fun HtmlArtifactCard(
                             contentDescription = if (fullscreenCopied) "已复制 HTML 代码" else "复制 HTML 代码",
                             tint = if (fullscreenCopied) AccentInk else MutedInk,
                             onClick = {
-                                if (safeCopyText(context, filename, code)) {
+                                if (safeCopyText(context, filename, exportSource)) {
                                     fullscreenCopied = true
                                 } else {
                                     Toast.makeText(context, "无法访问剪贴板", Toast.LENGTH_SHORT).show()
@@ -189,7 +192,7 @@ internal fun HtmlArtifactCard(
                             contentDescription = "导出 HTML",
                             tint = MutedInk,
                             onClick = {
-                                pendingFullscreenExport = code
+                                pendingFullscreenExport = exportSource
                                 runCatching { fullscreenExport.launch(filename) }.onFailure {
                                     pendingFullscreenExport = null
                                     Toast.makeText(context, "未找到可用的文件保存应用", Toast.LENGTH_SHORT).show()
@@ -218,6 +221,7 @@ internal fun HtmlArtifactCard(
 @Composable
 private fun HtmlArtifactActionsBar(
     code: String,
+    exportMimeType: String,
     filename: String,
     ready: Boolean,
     canPreview: Boolean,
@@ -233,7 +237,7 @@ private fun HtmlArtifactActionsBar(
         }
     }
     var pendingExport by remember { mutableStateOf<String?>(null) }
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/html")) { uri ->
+    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportMimeType)) { uri ->
         val source = pendingExport ?: code
         pendingExport = null
         if (uri != null) scope.launch {
@@ -278,7 +282,7 @@ private fun HtmlArtifactActionsBar(
             }
         )
         AsterPillButton(
-            text = "下载 HTML",
+            text = if (exportMimeType == "image/svg+xml") "下载 SVG" else "下载 HTML",
             icon = Icons.Rounded.Download,
             compact = true,
             enabled = ready,

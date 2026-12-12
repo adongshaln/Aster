@@ -50,7 +50,7 @@ class ModelContextTest {
         val image = ChatImageAttachment(uri="local",name="image")
         assertTrue(runCatching { ModelContextPolicy.prepare("",listOf(user("see").copy(attachments=listOf(image))),limits,true) }.isFailure)
     }
-    @Test fun storyContextIsNeverTrimmedAgainAndLegacyRemainsUnchanged() {
+    @Test fun prebuiltContextIsNeverTrimmedAgainAndLegacyRemainsUnchanged() {
         val history = listOf(user("old"),reply("中".repeat(2000)),user("current"))
         assertTrue(runCatching { ModelContextPolicy.prepare("",history,limits,false) }.isFailure)
         assertEquals(history,ModelContextPolicy.prepare("",history,null,false).history)

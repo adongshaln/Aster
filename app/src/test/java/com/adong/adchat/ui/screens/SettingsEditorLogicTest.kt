@@ -61,7 +61,7 @@ class SettingsEditorLogicTest {
         assertTrue(hasEditableProfileChanges(initial.copy(webSearchEnabled = true), initial))
     }
 
-    @Test fun profileDraftJsonRoundTripsEditableFields() {
+    @Test fun profileDraftUsesOpaqueSavedStateAndRemainsAvailableAcrossRotation() {
         val original = ApiProfile(
             id = "prof-42",
             name = "自定义网关",
@@ -73,15 +73,30 @@ class SettingsEditorLogicTest {
             webSearchEnabled = true,
             modelContexts = mapOf("claude-sonnet-4" to ModelContextLimits(200_000, 16_000))
         )
-        val encoded = encodeProfileDraft(original)
-        val decoded = decodeProfileDraft(encoded)
+        val drafts = ProfileDrafts()
+        val encoded = drafts.store(original)
+        assertFalse(encoded.contains(original.apiKey))
+        assertFalse(encoded.contains(original.baseUrl))
+        assertFalse(encoded.contains(original.extraHeaders))
+        val decoded = drafts.restore(encoded)
 
         assertNotNull(decoded)
         assertFalse(hasEditableProfileChanges(decoded!!, original))
         assertEquals(original.id, decoded.id)
         assertEquals(original.modelContexts, decoded.modelContexts)
-        assertNull(decodeProfileDraft(""))
-        assertNull(decodeProfileDraft("{not-json"))
+        assertNull(ProfileDrafts().restore(encoded))
+        drafts.discard(original.id)
+        assertNull(drafts.restore(encoded))
+    }
+
+    @Test fun connectionSetupSupportsLocalServersAndCustomAuthentication() {
+        val profile = ApiProfile(chatModel = "demo", baseUrl = "https://api.openai.com/")
+        assertTrue(profile.needsChatSetup())
+        assertFalse(profile.copy(extraHeaders = "Authorization: test").needsChatSetup())
+        assertFalse(profile.copy(apiKey = "example").needsChatSetup())
+        assertFalse(profile.copy(baseUrl = "http://localhost:8800").needsChatSetup())
+        assertTrue(profile.copy(baseUrl = "localhost").needsChatSetup())
+        assertTrue(profile.copy(baseUrl = "http://localhost", chatModel = "").needsChatSetup())
     }
 
     @Test fun billingRateInputValidationRejectsNegativeAndNonNumericValues() {

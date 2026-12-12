@@ -7,10 +7,8 @@ import androidx.activity.BackEventCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.PredictiveBackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -86,6 +84,15 @@ import com.adong.adchat.data.Conversation
 import com.adong.adchat.data.THEME_MODE_SYSTEM
 import com.adong.adchat.island.IslandService
 import com.adong.adchat.ui.MainViewModel
+import com.adong.adchat.update.LocalUpdater
+import com.adong.adchat.update.UpdateViewModel
+import com.adong.adchat.update.UpdateHost
+import com.adong.adchat.ui.workspace.WorkspaceScreen
+import com.adong.adchat.ui.workspace.WorkspaceViewModel
+import com.adong.adchat.island.StarIslandContentParser
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.foundation.clickable
+import android.net.Uri
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.media.MediaDownloadViewModel
 import com.adong.adchat.ui.rp.RpScreen
@@ -94,8 +101,9 @@ import com.adong.adchat.ui.screens.ChatScreen
 import com.adong.adchat.ui.screens.DrawScreen
 import com.adong.adchat.ui.screens.MediaDownloadScreen
 import com.adong.adchat.ui.screens.SettingsScreen
-import com.adong.adchat.ui.screens.StoryScreen
-import com.adong.adchat.ui.story.StoryViewModel
+import com.adong.adchat.ui.screens.needsChatSetup
+import com.adong.adchat.island.IslandChatHandoff
+import com.adong.adchat.island.IslandChatTransfers
 import com.adong.adchat.ui.theme.*
 import java.io.File
 import java.time.Instant
@@ -115,10 +123,13 @@ internal data class MediaHistoryOpenRequest(
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
+    private val updater: UpdateViewModel by viewModels()
     private var pendingMediaShare by mutableStateOf<String?>(null)
+    private var pendingStream by mutableStateOf<Pair<Uri, String>?>(null)
     private var pendingMediaHistory by mutableStateOf<MediaHistoryOpenRequest?>(null)
     private var pendingIslandSettings by mutableStateOf(false)
-    private var pendingIslandChatHandoff by mutableStateOf<Triple<String, String, String>?>(null)
+    private val islandQueue: com.adong.adchat.island.IslandTransferQueue by viewModels()
+    private val pendingIslandChats get() = islandQueue.items
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -129,11 +140,12 @@ class MainActivity : ComponentActivity() {
         ) com.adong.adchat.island.IslandService.start(this)
         setContent {
             val themeMode = viewModel.appConfig.themeMode
+            val themeFamily = viewModel.appConfig.themeFamily
             val dark = com.adong.adchat.ui.theme.themeIsDark(themeMode)
             // Re-sync when the mode changes even if its current effective colour stays the same
             // (for example, fixed dark -> system while the device is already dark). The island
             // keeps an explicit override, so it must receive the mode transition itself.
-            LaunchedEffect(dark, themeMode) {
+            LaunchedEffect(dark, themeMode, themeFamily) {
                 enableEdgeToEdge(
                     statusBarStyle = if (dark) androidx.activity.SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
                                      else androidx.activity.SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
@@ -143,16 +155,22 @@ class MainActivity : ComponentActivity() {
                 IslandService.syncTheme(
                     this@MainActivity,
                     dark,
-                    followSystem = themeMode == THEME_MODE_SYSTEM
+                    followSystem = themeMode == THEME_MODE_SYSTEM,
+                    family = themeFamily
                 )
             }
-            CompositionLocalProvider(LocalAsterMotionEnabled provides rememberAsterMotionEnabled()) {
-                AsterTheme(themeMode = themeMode) {
+            CompositionLocalProvider(
+                LocalAsterMotionEnabled provides (rememberAsterMotionEnabled() && rememberMotionPreferenceEnabled()),
+                LocalUpdater provides updater
+            ) {
+                AsterTheme(themeMode = themeMode, themeFamily = themeFamily) {
                     AsterApp(
                         vm = viewModel,
                         incomingMediaText = pendingMediaShare,
+                        incomingStream = pendingStream,
                         onMediaTextConsumed = {
                             pendingMediaShare = null
+                            pendingStream = null
                             clearSharedMediaIntent(intent)
                         },
                         mediaHistoryRequest = pendingMediaHistory,
@@ -165,14 +183,12 @@ class MainActivity : ComponentActivity() {
                             pendingIslandSettings = false
                             if (intent?.action == IslandService.ACTION_OPEN_SETTINGS) intent.action = null
                         },
-                        islandChatHandoff = pendingIslandChatHandoff,
+                        islandChatHandoff = pendingIslandChats.firstOrNull(),
                         onIslandChatHandoffConsumed = {
-                            pendingIslandChatHandoff = null
-                            if (intent?.action == IslandService.ACTION_CONTINUE_IN_CHAT) {
+                            pendingIslandChats.removeFirstOrNull()?.let { IslandChatTransfers.finish(it.token) }
+                            if (pendingIslandChats.isEmpty() && intent?.action == IslandService.ACTION_CONTINUE_IN_CHAT) {
                                 intent.action = null
-                                intent.removeExtra(IslandService.EXTRA_CHAT_SOURCE)
-                                intent.removeExtra(IslandService.EXTRA_CHAT_RESULT)
-                                intent.removeExtra(IslandService.EXTRA_CHAT_ACTION)
+                                intent.removeExtra(IslandService.EXTRA_CHAT_TRANSFER)
                             }
                         }
                     )
@@ -188,22 +204,31 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun applyIncomingIntent(intent: Intent?) {
-        extractSharedMediaText(intent)?.let { pendingMediaShare = it }
+        if (intent?.action == Intent.ACTION_SEND || intent?.action == Intent.ACTION_VIEW) {
+            pendingMediaShare = extractSharedMediaText(intent)
+            pendingStream = extractSharedStream(intent)
+        }
         extractMediaHistoryRequest(intent)?.let { pendingMediaHistory = it }
         if (intent?.action == IslandService.ACTION_OPEN_SETTINGS) {
             pendingIslandSettings = true
         }
-        extractIslandChatHandoff(intent)?.let { pendingIslandChatHandoff = it }
+        if (intent?.action == IslandService.ACTION_CONTINUE_IN_CHAT) {
+            val handoff = IslandChatTransfers.find(intent.getStringExtra(IslandService.EXTRA_CHAT_TRANSFER))
+            if (handoff != null && pendingIslandChats.none { it.token == handoff.token }) {
+                pendingIslandChats.add(handoff)
+            }
+        }
     }
+}
 
-    private fun extractIslandChatHandoff(intent: Intent?): Triple<String, String, String>? {
-        if (intent?.action != IslandService.ACTION_CONTINUE_IN_CHAT) return null
-        val source = intent.getStringExtra(IslandService.EXTRA_CHAT_SOURCE).orEmpty().trim()
-        if (source.isBlank()) return null
-        val result = intent.getStringExtra(IslandService.EXTRA_CHAT_RESULT).orEmpty().trim()
-        val actionLabel = intent.getStringExtra(IslandService.EXTRA_CHAT_ACTION).orEmpty().trim()
-        return Triple(source, result, actionLabel)
-    }
+@Suppress("DEPRECATION")
+internal fun extractSharedStream(intent: Intent): Pair<Uri, String>? {
+    if (intent.action != Intent.ACTION_SEND) return null
+    val type = intent.type ?: return null
+    if (!type.startsWith("image/") && type != "application/pdf" && !type.endsWith("wordprocessingml.document")) return null
+    val uri = runCatching { intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) }.getOrNull() ?: return null
+    if (uri.scheme != "content" || uri.authority.isNullOrBlank() || uri.authority == BuildConfig.APPLICATION_ID + ".files") return null
+    return uri to type
 }
 
 internal fun extractSharedMediaText(intent: Intent?): String? = when (intent?.action) {
@@ -217,6 +242,8 @@ internal fun clearSharedMediaIntent(intent: Intent?) {
     if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_VIEW) {
         intent.action = null
         intent.removeExtra(Intent.EXTRA_TEXT)
+        intent.removeExtra(Intent.EXTRA_STREAM)
+        intent.clipData = null
         intent.data = null
     }
 }
@@ -239,8 +266,9 @@ internal fun clearMediaHistoryIntent(intent: Intent?) {
 
 internal enum class AppPage(val label: String, val icon: ImageVector) {
     Chat("对话", Icons.Rounded.Forum),
+    Projects("项目", Icons.Rounded.FolderOpen),
+    Library("作品库", Icons.Rounded.CollectionsBookmark),
     Rp("剧情", Icons.Rounded.TheaterComedy),
-    Story("故事", Icons.Rounded.AutoStories),
     Draw("创作", Icons.Rounded.AutoAwesome),
     Media("下载", Icons.Rounded.DownloadForOffline),
     Settings("设置", Icons.Rounded.Tune)
@@ -254,12 +282,13 @@ private class TransitionZIndexHolder {
 private fun AsterApp(
     vm: MainViewModel,
     incomingMediaText: String?,
+    incomingStream: Pair<Uri, String>? = null,
     onMediaTextConsumed: () -> Unit,
     mediaHistoryRequest: MediaHistoryOpenRequest? = null,
     onMediaHistoryConsumed: () -> Unit = {},
     openIslandSettings: Boolean,
     onIslandSettingsConsumed: () -> Unit,
-    islandChatHandoff: Triple<String, String, String>? = null,
+    islandChatHandoff: IslandChatHandoff? = null,
     onIslandChatHandoffConsumed: () -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.Chat) }
@@ -273,18 +302,32 @@ private fun AsterApp(
     }
     val pageStates = rememberSaveableStateHolder()
     val mediaVm: MediaDownloadViewModel = viewModel()
-    val storyVm: StoryViewModel = viewModel()
+    val workspace: WorkspaceViewModel = viewModel()
     val rpVm: RpViewModel = viewModel()
+    (LocalUpdater.current as? UpdateViewModel)?.let { updates ->
+        UpdateHost(updates) {
+            val media = mediaVm.state.value
+            vm.isChatLoading || vm.isChatAttachmentLoading || vm.isImageLoading || vm.activeImageCount > 0 ||
+                vm.isTemporaryChat || rpVm.generating || workspace.busy ||
+                workspace.draft != null || workspace.editingProject != null ||
+                media.savingToGallery || media.phase in setOf(
+                    com.adong.adchat.ui.media.MediaWorkspacePhase.Downloading,
+                    com.adong.adchat.ui.media.MediaWorkspacePhase.Resolving
+                )
+        }
+    }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerMotion = remember(drawerState) { DrawerMotion(drawerState) }
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
-    var showStoryCreator by rememberSaveable { mutableStateOf(false) }
-    var storyTitle by rememberSaveable { mutableStateOf("") }
+    var requestConnectionSetup by rememberSaveable { mutableStateOf(false) }
     var mediaLoadedOnce by remember { mutableStateOf(false) }
 
-    val isDrawerOpen by remember(drawerState) {
-        derivedStateOf { drawerState.isOpen || drawerState.targetValue == DrawerValue.Open }
+    val isDrawerOpen by remember(drawerState, drawerMotion) {
+        derivedStateOf {
+            drawerState.isOpen || drawerState.targetValue == DrawerValue.Open || drawerMotion.fraction > 0f
+        }
     }
     val motionEnabled = LocalAsterMotionEnabled.current
 
@@ -300,7 +343,6 @@ private fun AsterApp(
                 mediaVm.ensureLoaded()
                 mediaLoadedOnce = true
             }
-            AppPage.Story -> storyVm.ensureLoaded()
             else -> Unit
         }
     }
@@ -327,23 +369,9 @@ private fun AsterApp(
         page = target
         scope.launch { drawerState.close() }
     }
-    fun requestStoryCreation() {
-        storyVm.ensureLoaded()
-        storyTitle = ""
-        showStoryCreator = true
-        scope.launch { drawerState.close() }
-    }
-    val cardPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
-            showStoryCreator = false
-            storyVm.ensureLoaded()
-            storyVm.importCharacterCard(uri, vm.chatProfile) { navigate(AppPage.Story) }
-        }
-    }
-    LaunchedEffect(storyVm.cardImportError) {
-        val message = storyVm.cardImportError ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(message)
-        storyVm.clearCardImportError()
+    fun openConnectionSetup() {
+        requestConnectionSetup = vm.pendingIllustrationServiceEdit == null && vm.turnProfile.needsChatSetup()
+        navigate(AppPage.Settings)
     }
 
     // Fallback back handler registered before ModalNavigationDrawer so ModalDrawerSheet(drawerState)
@@ -375,14 +403,50 @@ private fun AsterApp(
         }
     }
 
-    LaunchedEffect(incomingMediaText) {
-        incomingMediaText?.takeIf { it.isNotBlank() }?.let { sharedText ->
+    fun openWorkspace(target: AppPage, query: String = "", projectId: String? = null) {
+        if (target == AppPage.Projects) workspace.showProjects(query, focusProjectId = projectId)
+        if (target == AppPage.Library) workspace.showLibrary(query, focusProjectId = projectId)
+        navigate(target)
+    }
+
+    val shareText = incomingMediaText.orEmpty()
+    val shared = remember(shareText) { runCatching { StarIslandContentParser.parse(shareText) }.getOrNull() }
+    if (incomingStream == null && shared?.mediaLink != null) {
+        LaunchedEffect(shareText) {
             mediaVm.ensureLoaded()
             mediaLoadedOnce = true
-            mediaVm.acceptSharedText(sharedText)
+            mediaVm.acceptSharedText(shareText)
             navigate(AppPage.Media)
             onMediaTextConsumed()
         }
+    } else if ((shareText.isNotEmpty() || incomingStream != null) && vm.conversationsLoaded) {
+        val image = incomingStream?.second?.startsWith("image/") == true
+        val busy = vm.isChatAttachmentLoading || vm.isTemporaryChat || vm.isChatLoading
+        AdActionSheet(
+            title = when { image -> "收到图片"; incomingStream != null -> "收到文档"; shared?.url != null -> "收到网页"; else -> "收到文字" },
+            subtitle = if (busy) "请先结束临时对话或等待当前任务完成" else "只填入草稿，由你确认发送",
+            actions = buildList {
+                add(AdActionOption("chat", "在对话中提问", "保留当前草稿，附加到末尾", Icons.Rounded.Forum, enabled = !busy))
+                if (image) add(AdActionOption("draw", "作为创作参考图", "在创作中继续调整", Icons.Rounded.Brush))
+                if (incomingStream == null) add(AdActionOption("summary", "整理成摘要", "填入可编辑的摘要请求", Icons.Rounded.Subject, enabled = !busy))
+            },
+            onAction = { action ->
+                if (action.id == "draw" && incomingStream != null) {
+                    vm.addReferenceImage(incomingStream.first)
+                    navigate(AppPage.Draw)
+                } else {
+                    val text = when {
+                        action.id == "summary" -> "请总结以下内容的要点，保留关键信息：\n$shareText"
+                        else -> shareText
+                    }
+                    if (text.isNotBlank()) vm.updateChatInput(listOf(vm.chatInput, text).filter(String::isNotBlank).joinToString("\n\n"))
+                    incomingStream?.first?.let { if (image) vm.attachChatImages(listOf(it)) else vm.attachChatDocument(it) }
+                    navigate(AppPage.Chat)
+                }
+                onMediaTextConsumed()
+            },
+            onDismiss = onMediaTextConsumed
+        )
     }
 
     LaunchedEffect(mediaHistoryRequest) {
@@ -414,11 +478,18 @@ private fun AsterApp(
         }
     }
 
-    LaunchedEffect(islandChatHandoff) {
+    LaunchedEffect(islandChatHandoff, vm.isChatLoading, vm.isChatAttachmentLoading, vm.conversationsLoaded, vm.isTemporaryChat) {
         val handoff = islandChatHandoff ?: return@LaunchedEffect
-        vm.startConversationFromStarIsland(handoff.first, handoff.second, handoff.third)
-        navigate(AppPage.Chat)
-        onIslandChatHandoffConsumed()
+        if (vm.isTemporaryChat) {
+            vm.showNotice("星岛内容已暂存，退出临时对话后转入")
+        } else if (vm.isChatLoading || vm.isChatAttachmentLoading) {
+            vm.showNotice("已保留星岛内容，当前任务结束后转入对话")
+        } else if (vm.startConversationFromStarIsland(
+                handoff.source, handoff.result, handoff.actionLabel, handoff.history
+            )) {
+            navigate(AppPage.Chat)
+            onIslandChatHandoffConsumed()
+        }
     }
 
     LaunchedEffect(vm.notice) {
@@ -435,6 +506,11 @@ private fun AsterApp(
         if (vm.notice == message) vm.dismissNotice()
     }
 
+    // A transient receipt belongs to its source. Keep undo and credential warnings actionable.
+    LaunchedEffect(page, isDrawerOpen) {
+        val data = snackbarHostState.currentSnackbarData ?: return@LaunchedEffect
+        if (data.visuals.actionLabel == null && data.visuals.duration == SnackbarDuration.Short) data.dismiss()
+    }
     LaunchedEffect(vm.keyReentryWarning) {
         val message = vm.keyReentryWarning ?: return@LaunchedEffect
         snackbarHostState.currentSnackbarData?.dismiss()
@@ -466,13 +542,17 @@ private fun AsterApp(
     val activeHistory = if (page == AppPage.Rp) rpHistory else chatHistory
 
     Box(Modifier.fillMaxSize()) {
+        AsterBackdrop()
         ModalNavigationDrawer(
+            modifier = if (page == AppPage.Chat) {
+                Modifier.observeDrawerRelease(drawerMotion, LocalLayoutDirection.current == LayoutDirection.Rtl, scope)
+            } else Modifier,
             drawerState = drawerState,
             scrimColor = Night.copy(alpha = 0.36f),
-            // Opening by swipe anywhere on screen is too trigger-happy; a narrow mid-screen
-            // exclusion band + unconsumed body swipe gates it on Chat, closing keeps built-in gesture.
-            gesturesEnabled = drawerState.isOpen,
-            drawerContent = {
+            // Keep Material's recognizer alive throughout a drag in either direction.
+            // Chat filters unsuitable starts before they reach that recognizer.
+            gesturesEnabled = page == AppPage.Chat || drawerState.isOpen,
+            drawerContent = drawerMotion.measuredSheet {
                 AppDrawer(
                     vm = vm,
                     drawerState = drawerState,
@@ -480,7 +560,8 @@ private fun AsterApp(
                     currentPage = page,
                     onNewChat = { vm.newConversation(); navigate(AppPage.Chat) },
                     onConversation = { vm.selectConversation(it); navigate(AppPage.Chat) },
-                    onNavigate = { navigate(it) },
+                    onNavigate = { openWorkspace(it) },
+                    onWorkspaceSearch = { target, q -> openWorkspace(target, q) },
                     onClose = { focusManager.clearFocus(); scope.launch { drawerState.close() } },
                     onNotify = { msg ->
                         scope.launch {
@@ -488,31 +569,23 @@ private fun AsterApp(
                             snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
                         }
                     },
+                    activityRow = { ActivityCenter(vm, rpVm, mediaVm, compact = false) { navigate(it) } },
                     history = activeHistory
                 )
             }
         ) {
             val density = LocalDensity.current
             val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-            val stageCorner by animateDpAsState(
-                targetValue = if (isDrawerOpen && motionEnabled) 24.dp else 0.dp,
-                animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
-                label = "stage-drawer-corner"
-            )
-            val stageShiftPx = with(density) { 12.dp.toPx() }
-            val stageShift by animateFloatAsState(
-                targetValue = if (isDrawerOpen && motionEnabled) (if (rtl) -stageShiftPx else stageShiftPx) else 0f,
-                animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.spatial() },
-                label = "stage-drawer-shift"
-            )
+            val stageShiftPx = with(density) { 12.dp.toPx() } * if (rtl) -1f else 1f
             val backTravelPx = with(density) { 26.dp.toPx() }
 
             // Translate + round corners without scaling during drawer open so Clawd's composer anchor stays exact.
             Scaffold(
-                containerColor = Canvas,
+                containerColor = asterPageBackgroundColor(),
                 modifier = Modifier.graphicsLayer {
-                    translationX = if (motionEnabled) stageShift else 0f
-                    val radius = if (motionEnabled) stageCorner.coerceAtLeast(0.dp) else 0.dp
+                    val progress = if (motionEnabled) drawerMotion.fraction else 0f
+                    translationX = stageShiftPx * progress
+                    val radius = 24.dp * progress
                     if (radius > 0.dp) {
                         shape = RoundedCornerShape(radius)
                         clip = true
@@ -521,9 +594,8 @@ private fun AsterApp(
                     }
                 }
             ) { padding ->
-                val edgeToEdgePage = page == AppPage.Chat || page == AppPage.Story || page == AppPage.Rp
-                val pageBottomPadding = if (edgeToEdgePage) 0.dp else padding.calculateBottomPadding()
-                val chatEdgeSwipeEnabled = page == AppPage.Chat && !isDrawerOpen
+                val bottomInset = padding.calculateBottomPadding()
+                val chatEdgeSwipeEnabled = page == AppPage.Chat && !drawerState.isOpen
                 val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
                 val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
                 val topExclusionMarginPx = statusBarTopPx + with(density) { 72.dp.toPx() }
@@ -550,9 +622,13 @@ private fun AsterApp(
 
                 Box(
                     Modifier.fillMaxSize()
-                        .padding(bottom = pageBottomPadding)
-                        .consumeWindowInsets(PaddingValues(bottom = pageBottomPadding))
-                        .background(Brush.verticalGradient(listOf(WarmWhite, Canvas, Canvas)))
+                        .then(
+                            if (LocalAsterGlass.current == null) {
+                                Modifier.background(Brush.verticalGradient(listOf(WarmWhite, Canvas, Canvas)))
+                            } else {
+                                Modifier
+                            }
+                        )
                         .then(exclusionModifier)
                         .drawerEdgeSwipe(
                             enabled = chatEdgeSwipeEnabled,
@@ -560,7 +636,7 @@ private fun AsterApp(
                             bottomSafeInsetPx = bottomExclusionMarginPx,
                             edgeWidthPx = edgeExclusionWidthPx,
                             maxBandHeightPx = maxExclusionBandHeightPx,
-                            onOpen = openDrawer
+                            onOpen = { focusManager.clearFocus() }
                         ),
                     contentAlignment = Alignment.TopCenter
                 ) {
@@ -584,7 +660,8 @@ private fun AsterApp(
                     }
 
                     pageTransition.AnimatedContent(
-                        modifier = Modifier.widthIn(max = 900.dp).fillMaxSize(),
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.TopCenter,
                         transitionSpec = {
                             val fromPredictiveBack = predictiveBackCommitActive &&
                                 targetState == AppPage.Chat &&
@@ -623,11 +700,15 @@ private fun AsterApp(
                             }
                         }
                     ) { target ->
-                        val pageBackground = MaterialTheme.colorScheme.background
+                        val pageBackground = asterPageBackgroundColor()
+                        val readingPage = target == AppPage.Chat || target == AppPage.Rp
+                        val pageBottomPadding = if (readingPage) 0.dp else bottomInset
                         val receivesPredictiveBackLayer = target != AppPage.Chat &&
                             (target == page || (predictiveBackCommitActive && target == predictiveBackExitingPage))
                         Box(
-                            Modifier.fillMaxSize()
+                            Modifier.widthIn(max = if (readingPage) 900.dp else 1280.dp).fillMaxSize()
+                                .padding(bottom = pageBottomPadding)
+                                .consumeWindowInsets(PaddingValues(bottom = pageBottomPadding))
                                 .graphicsLayer {
                                     val p = if (motionEnabled && receivesPredictiveBackLayer) {
                                         pageBackProgress.value.coerceIn(0f, 1f)
@@ -654,22 +735,48 @@ private fun AsterApp(
                         ) {
                             pageStates.SaveableStateProvider(target.name) {
                                 when (target) {
-                                    AppPage.Chat -> ChatScreen(
-                                        vm,
-                                        onOpenDrawer = openDrawer,
+                                    AppPage.Chat -> key(vm.isTemporaryChat) {
+                                        ChatScreen(
+                                            vm,
+                                            onOpenDrawer = openDrawer,
+                                            onOpenSettings = ::openConnectionSetup,
+                                            onLibrary = { openWorkspace(AppPage.Library, projectId = vm.activeProject?.id) },
+                                            onProjects = { openWorkspace(AppPage.Projects, projectId = vm.activeProject?.id) },
+                                            activityAction = { ActivityCenter(vm, rpVm, mediaVm, compact = true) { navigate(it) } },
+                                            onSaveWork = { message ->
+                                                vm.activeConversationId?.let {
+                                                    workspace.saveMessage(it, message)
+                                                    navigate(AppPage.Library)
+                                                }
+                                            }
+                                        )
+                                    }
+                                    AppPage.Library, AppPage.Projects -> WorkspaceScreen(
+                                        workspace = workspace, vm = vm, onOpenDrawer = openDrawer,
+                                        libraryPage = target == AppPage.Library,
+                                        onNewChat = { if (vm.startProjectChat(it)) navigate(AppPage.Chat) },
+                                        onConversation = { id, message ->
+                                            if (message == null) vm.selectConversation(id) else vm.openConversationAtMessage(id, message)
+                                            navigate(AppPage.Chat)
+                                        },
+                                        onReference = {
+                                            vm.referenceWork(it)
+                                            navigate(AppPage.Chat)
+                                        },
+                                        onSwitchSection = { library ->
+                                            val project = workspace.projectId ?: workspace.libraryProjectId.takeIf { workspace.onlyProject }
+                                            openWorkspace(if (library) AppPage.Library else AppPage.Projects, projectId = project)
+                                        },
+                                        onReferenceImage = {
+                                            vm.attachChatImages(listOf(Uri.parse(it.source)))
+                                            navigate(AppPage.Chat)
+                                        },
                                         onOpenSettings = { navigate(AppPage.Settings) }
                                     )
                                     AppPage.Rp -> RpScreen(
                                         rpVm,
                                         vm,
                                         onOpenDrawer = openDrawer,
-                                        onOpenSettings = { navigate(AppPage.Settings) }
-                                    )
-                                    AppPage.Story -> StoryScreen(
-                                        mainVm = vm,
-                                        storyVm = storyVm,
-                                        onOpenDrawer = openDrawer,
-                                        onCreateStory = ::requestStoryCreation,
                                         onOpenSettings = { navigate(AppPage.Settings) }
                                     )
                                     AppPage.Draw -> DrawScreen(
@@ -682,7 +789,10 @@ private fun AsterApp(
                                         vm,
                                         onOpenDrawer = openDrawer,
                                         openIslandSettings = openIslandSettings,
-                                        onIslandSettingsConsumed = onIslandSettingsConsumed
+                                        onIslandSettingsConsumed = onIslandSettingsConsumed,
+                                        openConnectionSetup = requestConnectionSetup,
+                                        onConnectionSetupConsumed = { requestConnectionSetup = false },
+                                        onConnectionReady = { navigate(AppPage.Chat) }
                                     )
                                 }
                             }
@@ -694,12 +804,16 @@ private fun AsterApp(
 
         // Elevated above ModalNavigationDrawer so Undo/status snackbars stay fully visible & interactive
         // even while the navigation drawer is open.
+        val workspaceNotice = isDrawerOpen || page == AppPage.Projects || page == AppPage.Library
         SnackbarHost(
             hostState = snackbarHostState,
-            modifier = Modifier.align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 64.dp, start = 16.dp, end = 16.dp)
-                .widthIn(max = 520.dp)
+            modifier = (if (workspaceNotice) {
+                // The reader's citation, export and version actions sit directly below the header.
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding()
+                    .padding(bottom = if (isDrawerOpen) 76.dp else 18.dp)
+            } else {
+                Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 64.dp)
+            }).padding(horizontal = 16.dp).widthIn(max = 520.dp)
         ) { data ->
             AsterPaperSnackbar(
                 message = data.visuals.message,
@@ -710,60 +824,6 @@ private fun AsterApp(
         }
     }
 
-    if (showStoryCreator) {
-        AdModalDialog(
-            title = "新建故事",
-            subtitle = "只需要一个名字，设定可以之后慢慢讨论",
-            icon = Icons.Rounded.AutoStories,
-            onDismiss = { showStoryCreator = false },
-            content = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    AsterTextField(
-                        value = storyTitle,
-                        onValueChange = { if (it.length <= 60) storyTitle = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = "故事名称",
-                        placeholder = "例如：庄园物语",
-                        supportingText = "${storyTitle.length}/60",
-                        showClearButton = true
-                    )
-                    if (vm.chatProfile.chatModel.isBlank()) {
-                        Text("当前没有可用的对话模型，请先在设置中完成服务配置。", color = Danger, style = MaterialTheme.typography.bodySmall)
-                    } else {
-                        Text("使用 ${vm.chatProfile.name} · ${vm.chatProfile.chatModel}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-                    }
-                    AsterPillButton(
-                        text = "导入角色卡",
-                        icon = Icons.Rounded.FileUpload,
-                        enabled = vm.chatProfile.chatModel.isNotBlank(),
-                        onClick = {
-                            cardPicker.launch(arrayOf("image/png", "application/json", "application/zip", "text/plain", "application/octet-stream"))
-                        },
-                        modifier = Modifier.fillMaxWidth().height(48.dp)
-                    )
-                    Text("导入后不进入讨论。开场白会去掉网页和样式，只留下正文。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-                }
-            },
-            actions = {
-                AsterPillButton(
-                    text = "取消",
-                    onClick = { showStoryCreator = false },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                )
-                AsterPillButton(
-                    text = "创建",
-                    primary = true,
-                    enabled = storyTitle.isNotBlank() && vm.chatProfile.chatModel.isNotBlank(),
-                    onClick = {
-                        storyVm.ensureLoaded()
-                        storyVm.createStory(storyTitle, vm.chatProfile) { navigate(AppPage.Story) }
-                        showStoryCreator = false
-                    },
-                    modifier = Modifier.weight(1f).height(48.dp)
-                )
-            }
-        )
-    }
 }
 
 /**
@@ -945,31 +1005,26 @@ private class DrawerEdgeSwipeNode(
                 down.position.x < (widthF - bodyHorizontalGuardPx) &&
                 down.position.y >= topSafeInsetPx &&
                 down.position.y <= (heightF - bottomSafeInsetPx)
-            if (!inEdgeBand && !inSafeBody) return
-
             trackedPointerId = down.id
             startedInEdgeBand = inEdgeBand
             dx = 0f
             dy = 0f
-            rejected = false
+            rejected = !inEdgeBand && !inSafeBody
             triggered = false
             return
         }
 
-        val targetPass = if (startedInEdgeBand) PointerEventPass.Main else PointerEventPass.Final
-        if (pass != targetPass) return
+        // Main travels from child to parent. A code block, table or selection handle has
+        // already had the chance to claim this change. Never consume a vertical drag.
+        if (pass != PointerEventPass.Main) return
 
         val change = pointerEvent.changes.firstOrNull { it.id == tracked }
         if (change == null || !change.pressed) {
             resetTracking()
             return
         }
-        if (pointerEvent.changes.size > 1) {
-            rejected = true
-            return
-        }
-        if (rejected || triggered) return
-
+        if (triggered) return
+        if (pointerEvent.changes.size > 1) rejected = true
         if (change.isConsumed) {
             rejected = true
             return
@@ -978,33 +1033,36 @@ private class DrawerEdgeSwipeNode(
         val delta = change.positionChange()
         dx += delta.x
         dy += delta.y
-        val inwardTravel = if (rtl) -dx else dx
-        val absDy = abs(dy)
-        val absDx = abs(dx)
-
-        if (startedInEdgeBand) {
-            val triggerPx = with(density) { 64.dp.toPx() }
-            if (inwardTravel < -touchSlop || (absDy > touchSlop && absDy >= absDx)) {
-                rejected = true
-            } else if (inwardTravel > absDy * 1.8f && inwardTravel >= triggerPx) {
-                change.consume()
+        if (abs(dy) >= touchSlop && abs(dy) >= abs(dx)) rejected = true
+        when (drawerSwipe(dx, dy, touchSlop, rtl, startedInEdgeBand, rejected)) {
+            DrawerSwipe.Wait -> Unit
+            DrawerSwipe.Allow -> {
+                // Leave the slop-crossing event and every following delta for Material.
                 triggered = true
                 onOpen()
             }
-        } else {
-            val triggerPx = with(density) { 96.dp.toPx() }
-            if (inwardTravel < -touchSlop || (absDy > touchSlop && absDy >= absDx * 0.85f)) {
-                rejected = true
-            } else if (inwardTravel > absDy * 2.4f && inwardTravel >= triggerPx) {
-                change.consume()
+            DrawerSwipe.Reject -> {
+                // Cancel only the parent's pending drag. Further events belong to the child.
                 triggered = true
-                onOpen()
+                change.consume()
             }
         }
     }
 }
 
 private val DRAWER_WHITESPACE_REGEX = Regex("\\s+")
+private val DRAWER_BLOCK_PREFIX = Regex("(?m)^[ \\t]*(?:#{1,6}|>|[-*+])[ \\t]+")
+private val DRAWER_TABLE_RULE = Regex("(?m)^[ \\t]*\\|(?:[ \\t]*:?-{3,}:?[ \\t]*\\|)+[ \\t]*$")
+private val DRAWER_TABLE_EDGE = Regex("(?m)^\\||\\|[ \\t]*$")
+
+/** Use the displayed text for both the preview and match offsets. Preserve the original message. */
+internal fun drawerReadingText(content: String): String {
+    val plain = com.adong.adchat.ui.markdown.stripNameMarks(content)
+        .replace(DRAWER_BLOCK_PREFIX, "")
+        .replace(DRAWER_TABLE_RULE, "")
+        .replace(DRAWER_TABLE_EDGE, "")
+    return plain.replace(DRAWER_WHITESPACE_REGEX, " ").trim()
+}
 
 internal data class DrawerMessageMatch(
     val messageId: Long,
@@ -1031,12 +1089,16 @@ internal fun findDrawerMessageMatch(
     val needle = query.trim().replace(DRAWER_WHITESPACE_REGEX, " ")
     if (needle.isEmpty()) return null
     val maxChars = maxSnippetChars.coerceAtLeast(12)
-    val matchedMsg = conversation.messages.asReversed().firstOrNull { msg ->
-        !msg.isContinuation && msg.content.isNotBlank() &&
-            msg.content.replace(DRAWER_WHITESPACE_REGEX, " ").contains(needle, ignoreCase = true)
+    val (matchedMsg, normalized) = conversation.messages.asReversed().firstNotNullOfOrNull { msg ->
+        if (msg.isContinuation || msg.content.isBlank()) return@firstNotNullOfOrNull null
+        // Avoid parsing long non-matches for the usual single-term search.
+        if (' ' !in needle && !msg.content.contains(needle, ignoreCase = true) &&
+            '<' !in msg.content && '*' !in msg.content && '＜' !in msg.content) return@firstNotNullOfOrNull null
+        val visible = drawerReadingText(msg.content)
+        if (visible.contains(needle, ignoreCase = true)) msg to visible
+        else msg.content.replace(DRAWER_WHITESPACE_REGEX, " ").trim()
+            .takeIf { it.contains(needle, ignoreCase = true) }?.let { msg to it }
     } ?: return null
-
-    val normalized = matchedMsg.content.replace(DRAWER_WHITESPACE_REGEX, " ").trim()
     val hitIndex = normalized.indexOf(needle, ignoreCase = true)
     if (hitIndex < 0) return null
 
@@ -1093,9 +1155,13 @@ internal fun filterDrawerConversations(
             continue
         }
         val titleMatch = conversation.title.contains(needle, ignoreCase = true)
+        val fileMatch = conversation.messages.any { msg ->
+            msg.references.any { it.name.contains(needle, ignoreCase = true) } ||
+                msg.generatedFiles.any { it.name.contains(needle, ignoreCase = true) }
+        }
         val tagMatch = conversation.tags.any { it.contains(needle, ignoreCase = true) }
         val messageMatch = findDrawerMessageMatch(conversation, needle)
-        if (titleMatch || tagMatch || messageMatch != null) {
+        if (titleMatch || tagMatch || fileMatch || messageMatch != null) {
             result.add(DrawerConversationEntry(conversation, matchedMessage = messageMatch))
         }
     }
@@ -1140,27 +1206,29 @@ private fun buildDrawerListModel(
 private fun DrawerWorkspaceEntry(page: AppPage, selected: Boolean, onNavigate: (AppPage) -> Unit, modifier: Modifier) {
     val interaction = remember(page) { MutableInteractionSource() }
     val motionEnabled = LocalAsterMotionEnabled.current
-    val fill by animateColorAsState(
-        if (selected) Ink else Surface,
-        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
-        label = "workspace-fill"
-    )
+    val fill = if (selected) AccentSoft else Color.Transparent
+    val tint = if (selected) AccentInk else Ink
+    val compact = LocalDensity.current.fontScale > 1.15f
     Surface(
         onClick = rememberAsterClick({ onNavigate(page) }),
-        interactionSource = interaction,
-        color = fill,
-        contentColor = contrastingContent(fill),
+        interactionSource = interaction, color = fill, contentColor = tint,
         shape = AsterShape.control,
         modifier = modifier.semantics { this.selected = selected }
-            .appleSpringPressable(pressedScale = 0.98f, enableHaptics = false, interactionSource = interaction)
+            .appleSpringPressable(pressedScale = 0.975f, enabled = motionEnabled,
+                enableHaptics = false, interactionSource = interaction)
     ) {
-        Row(
-            Modifier.heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Icon(page.icon, null, Modifier.size(18.dp))
-            Text(page.label, style = MaterialTheme.typography.labelLarge)
+        if (compact) {
+            Column(Modifier.heightIn(min = 56.dp).padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+                Icon(page.icon, null, Modifier.size(18.dp))
+                Text(page.label, style = MaterialTheme.typography.labelMedium, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+            }
+        } else {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+                Icon(page.icon, null, Modifier.size(18.dp))
+                Text(page.label, style = MaterialTheme.typography.labelLarge)
+            }
         }
     }
 }
@@ -1176,8 +1244,11 @@ internal fun AppDrawer(
     onNavigate: (AppPage) -> Unit,
     onClose: () -> Unit,
     onNotify: (String) -> Unit = {},
-    history: DrawerHistory = remember(vm) { DrawerHistory.chat(vm) }
+    onWorkspaceSearch: (AppPage, String) -> Unit = { target, _ -> onNavigate(target) },
+    history: DrawerHistory = remember(vm) { DrawerHistory.chat(vm) },
+    activityRow: @Composable () -> Unit = {}
 ) {
+    var arranging by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var deleteCandidate by remember { mutableStateOf<Conversation?>(null) }
     var renameCandidate by remember { mutableStateOf<Conversation?>(null) }
@@ -1201,10 +1272,19 @@ internal fun AppDrawer(
     }
 
     // Skip history snapshot reads, sorting, date grouping, and search filtering while closed.
-    val drawerModel by remember(history, isDrawerOpen, normalizedQuery, conversationFilter) {
-        derivedStateOf {
-            if (!isDrawerOpen) DrawerListModel.Empty
-            else buildDrawerListModel(history.items(), normalizedQuery, conversationFilter)
+    val snapshot = if (isDrawerOpen) history.items() else emptyList()
+    val drawerModel by produceState(
+        DrawerListModel.Empty, snapshot, isDrawerOpen, normalizedQuery, conversationFilter
+    ) {
+        value = when {
+            !isDrawerOpen -> DrawerListModel.Empty
+            normalizedQuery.isBlank() -> buildDrawerListModel(snapshot, "", conversationFilter)
+            else -> {
+                kotlinx.coroutines.delay(100L)
+                withContext(Dispatchers.Default) {
+                    buildDrawerListModel(snapshot, normalizedQuery, conversationFilter)
+                }
+            }
         }
     }
     val visibleEntries = drawerModel.visible
@@ -1260,18 +1340,19 @@ internal fun AppDrawer(
     val deletableSelectedIds = remember(selectedIds, history, isDrawerOpen) {
         if (!isDrawerOpen || selectedIds.isEmpty()) emptyList()
         else {
-            val activeBusyId = if (history.busy()) history.activeId() else null
+            val activeBusyId = if (history.page == AppPage.Chat) vm.generatingConversationId else if (history.busy()) history.activeId() else null
             selectedIds.filterNot { it == activeBusyId }
         }
     }
 
     ModalDrawerSheet(
         drawerState = drawerState,
-        drawerContainerColor = Canvas,
+        drawerContainerColor = asterGlassSurfaceColor(Canvas),
         drawerContentColor = Ink,
         drawerShape = RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp),
         windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = Modifier.fillMaxWidth(.90f).widthIn(max = 360.dp).fillMaxHeight()
+            .asterGlass(RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp), backdrop = false)
     ) {
         Column(
             Modifier.fillMaxSize()
@@ -1285,22 +1366,19 @@ internal fun AppDrawer(
             ) {
                 AsterMark(Modifier.size(26.dp))
                 Spacer(Modifier.width(8.dp))
-                AsterWordmark(size = 26)
+                AsterWordmark(size = 23)
                 Spacer(Modifier.weight(1f))
-                AsterPillButton(
-                    "新建",
-                    history.onNew ?: onNewChat,
-                    compact = true,
-                    icon = Icons.Rounded.Add,
-                    enabled = !history.busy(),
-                    modifier = Modifier.semantics { contentDescription = history.newLabel }
-                )
+                if (!keyboardVisible && !selectionMode && normalizedQuery.isBlank()) {
+                    AsterIconButton(Icons.Rounded.Tune, "排列工作区", { arranging = true }, tint = MutedInk)
+                }
+                AsterIconButton(Icons.Rounded.AddComment, history.newLabel, history.onNew ?: onNewChat,
+                    enabled = if (history.page == AppPage.Chat) vm.conversationsLoaded && !vm.isChatAttachmentLoading else !history.busy())
                 AsterIconButton(Icons.Rounded.Close, "关闭侧栏", onClose)
             }
             AsterTextField(
                 value = query,
                 onValueChange = { query = it },
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp),
                 placeholder = history.searchHint,
                 showClearButton = true,
                 clearContentDescription = "清空搜索",
@@ -1312,21 +1390,21 @@ internal fun AppDrawer(
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
                 exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.editorial()) else ExitTransition.None
             ) {
-                Column(
-                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(AppPage.Chat, AppPage.Rp, AppPage.Draw, AppPage.Media).chunked(2).forEach { pages ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            pages.forEach { item ->
-                                DrawerWorkspaceEntry(item, currentPage == item, onNavigate, Modifier.weight(1f))
-                            }
-                        }
-                    }
+                Column {
+                    WorkspaceShortcuts(currentPage, onNavigate, arranging) { arranging = false }
+                    if (isDrawerOpen) activityRow()
+                }
+            }
+            if (normalizedQuery.isNotEmpty() && !selectionMode) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AsterPillButton("搜项目", { onWorkspaceSearch(AppPage.Projects, normalizedQuery) },
+                        compact = true, icon = Icons.Rounded.FolderOpen, modifier = Modifier.weight(1f))
+                    AsterPillButton("搜作品", { onWorkspaceSearch(AppPage.Library, normalizedQuery) },
+                        compact = true, icon = Icons.Rounded.CollectionsBookmark, modifier = Modifier.weight(1f))
                 }
             }
             val dividerPad by animateDpAsState(
-                targetValue = if (keyboardVisible || selectionMode) 4.dp else 10.dp,
+                targetValue = if (keyboardVisible || selectionMode) 2.dp else 6.dp,
                 animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
                 label = "drawer-divider-pad"
             )
@@ -1380,12 +1458,21 @@ internal fun AppDrawer(
                 }
             }
             val filters = listOf("all", "favorites", "archived")
-            AsterSegmentedControl(
-                labels = listOf("全部", "收藏", "归档"),
-                selectedIndex = filters.indexOf(conversationFilter).coerceAtLeast(0),
-                onSelect = { conversationFilter = filters[it] },
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
-            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                listOf("全部", "收藏", "归档").forEachIndexed { index, label ->
+                    val selected = filters[index] == conversationFilter
+                    Box(Modifier.weight(1f).heightIn(min = 48.dp).clip(AsterShape.control)
+                        .semantics { this.selected = selected }
+                        .clickable(role = androidx.compose.ui.semantics.Role.Tab, onClick = rememberAsterClick({ conversationFilter = filters[index] })),
+                        contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) AccentInk else MutedInk,
+                            modifier = Modifier.padding(vertical = 8.dp))
+                        if (selected) Box(Modifier.align(Alignment.BottomCenter).width(24.dp)
+                            .height(2.dp).background(AccentInk, RoundedCornerShape(1.dp)))
+                    }
+                }
+            }
             key(history.page) {
                 val historyState = rememberLazyListState()
                 LaunchedEffect(normalizedQuery, conversationFilter) {
@@ -1446,7 +1533,7 @@ internal fun AppDrawer(
                                 conversation = conversation,
                                 matchedMessage = entry.matchedMessage,
                                 selected = currentPage == history.page && history.activeId() == conversation.id,
-                                generating = history.busy() && history.activeId() == conversation.id,
+                                generating = if (history.page == AppPage.Chat) vm.generatingConversationId == conversation.id else history.busy() && history.activeId() == conversation.id,
                                 selectionMode = selectionMode,
                                 checked = conversation.id in selectedIds,
                                 supportsUndoDelete = history.supportsUndoDelete,
@@ -1492,7 +1579,7 @@ internal fun AppDrawer(
                                 conversation = conversation,
                                 matchedMessage = entry.matchedMessage,
                                 selected = currentPage == history.page && history.activeId() == conversation.id,
-                                generating = history.busy() && history.activeId() == conversation.id,
+                                generating = if (history.page == AppPage.Chat) vm.generatingConversationId == conversation.id else history.busy() && history.activeId() == conversation.id,
                                 selectionMode = selectionMode,
                                 checked = conversation.id in selectedIds,
                                 supportsUndoDelete = history.supportsUndoDelete,
@@ -1558,6 +1645,11 @@ internal fun AppDrawer(
                         ) {
                             Icon(Icons.Rounded.Tune, null, Modifier.size(20.dp))
                             Text("设置", Modifier.weight(1f).padding(start = 12.dp), style = MaterialTheme.typography.labelLarge)
+                            val updates = LocalUpdater.current
+                            val notification by remember(updates) { derivedStateOf { updates?.state?.badge == true } }
+                            if (notification) Box(Modifier.padding(end = 7.dp).size(8.dp)
+                                .background(Accent, androidx.compose.foundation.shape.CircleShape)
+                                .semantics { contentDescription = "有可用的 Aster 更新" })
                             Text(
                                 "Aster ${BuildConfig.VERSION_NAME}",
                                 color = if (settingsSelected) settingsContent.copy(alpha = 0.72f) else MutedInk,
@@ -1802,8 +1894,8 @@ private fun ConversationRow(
         label = "conversation-selection"
     )
     val preview = remember(conversation.messages, generating) {
-        if (generating) "正在生成…" else conversation.messages.lastOrNull { it.content.isNotBlank() }
-            ?.content?.take(180)?.replace(DRAWER_WHITESPACE_REGEX, " ")?.trim().orEmpty().ifBlank { "还没有消息" }
+        if (generating) "正在生成…" else conversation.messages.lastOrNull { !it.isContinuation && it.content.isNotBlank() }
+            ?.content?.take(180)?.let(::drawerReadingText).orEmpty().ifBlank { "还没有消息" }
     }
     val accentInkColor = AccentInk
     val accentSoftColor = AccentSoft
@@ -1998,7 +2090,7 @@ internal class DrawerHistory(
             itemNoun = "对话",
             deleteLabel = "删除对话",
             supportsUndoDelete = true,
-            searchHint = "搜索对话、消息或标签",
+            searchHint = "搜索对话、文件或标签",
             newLabel = "新建对话",
             items = { vm.conversations.toList() },
             activeId = { vm.activeConversationId },
@@ -2035,7 +2127,6 @@ internal class DrawerHistory(
             delete = vm::deleteSession,
             onSelect = { id ->
                 if (vm.selectSession(id)) {
-                    vm.draft = ""
                     onSelected()
                 } else {
                     vm.error?.takeIf(String::isNotBlank)?.let(onSelectRejected)
@@ -2043,5 +2134,40 @@ internal class DrawerHistory(
             },
             onNew = { vm.requestNewSession(); onSelected() }
         )
+    }
+}
+
+@Composable
+private fun WorkspaceShortcuts(current: AppPage, navigate: (AppPage) -> Unit, arranging: Boolean, close: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("aster_navigation", 0) }
+    val defaults = listOf(AppPage.Projects, AppPage.Library, AppPage.Rp, AppPage.Draw, AppPage.Media)
+    var order by remember {
+        val saved = prefs.getString("order", "").orEmpty().split(",")
+        mutableStateOf((saved.mapNotNull { name -> defaults.find { it.name == name } } + defaults).distinct())
+    }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        (listOf(AppPage.Chat) + order).chunked(3).forEach { row ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                row.forEach { target ->
+                    DrawerWorkspaceEntry(target, current == target, navigate, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    if (arranging) AsterOptionsSheet("排列工作区", "对话保持在第一位，其他入口可以调换顺序", close) {
+        order.forEachIndexed { index, entry ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(entry.icon, null, tint = if (index == 0) AccentInk else MutedInk)
+                Text(entry.label, Modifier.padding(horizontal = 12.dp).weight(1f), color = Ink)
+                fun move(to: Int) {
+                    order = order.toMutableList().apply { add(to, removeAt(index)) }
+                    prefs.edit().putString("order", order.joinToString(",") { it.name }).apply()
+                }
+                AsterIconButton(Icons.Rounded.VerticalAlignTop, "固定" + entry.label, { move(0) }, enabled = index > 0)
+                AsterIconButton(Icons.Rounded.ArrowUpward, "上移" + entry.label, { move(index - 1) }, enabled = index > 0)
+                AsterIconButton(Icons.Rounded.ArrowDownward, "下移" + entry.label, { move(index + 1) }, enabled = index < order.lastIndex)
+            }
+        }
     }
 }

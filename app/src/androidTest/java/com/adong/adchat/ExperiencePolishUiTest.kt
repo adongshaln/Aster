@@ -68,8 +68,10 @@ class ExperiencePolishUiTest {
         }
     }
 
-    private fun model(): MainViewModel = rule.runOnIdle {
-        ViewModelProvider(rule.activity)[MainViewModel::class.java].also { vm ->
+    private fun model(): MainViewModel {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        rule.waitUntil(15_000) { vm.conversationsLoaded }
+        rule.runOnIdle {
             vm.setThemeMode(THEME_MODE_ASTER)
             vm.conversations.clear()
             vm.conversations.addAll(listOf(
@@ -81,6 +83,7 @@ class ExperiencePolishUiTest {
                     messages = listOf(ChatMessage(role = "assistant", content = "这段资料已经整理完毕。")))
             ))
         }
+        return vm
     }
 
     @Test fun drawerKeepsOnlyActiveWorkspacesAndReadableFilters() {

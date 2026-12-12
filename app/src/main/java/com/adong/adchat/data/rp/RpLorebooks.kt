@@ -1,13 +1,20 @@
 package com.adong.adchat.data.rp
 
 import android.content.Context
-import com.adong.adchat.data.story.StoryWorldBook
-import com.adong.adchat.data.story.StoryWorldBookEntry
-import com.adong.adchat.data.story.WorldLogic
+import android.net.Uri
+import android.provider.OpenableColumns
+import com.adong.adchat.data.character.WorldBook
+import com.adong.adchat.data.character.WorldBookEntry
+import com.adong.adchat.data.character.WorldLogic
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 
 /** Where a library book came from; card books are kept so the user can reuse them on other chats. */
 enum class RpLorebookSource { Imported, Card, Created }
@@ -16,7 +23,7 @@ enum class RpLorebookSource { Imported, Card, Created }
 data class RpLorebook(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
-    val book: StoryWorldBook,
+    val book: WorldBook,
     val source: RpLorebookSource = RpLorebookSource.Imported,
     /** Card key ([RpCardKey]) for card-sourced books, so re-imports update instead of duplicating. */
     val cardKey: String = "",
@@ -30,7 +37,7 @@ data class RpLorebook(
         fun fromJson(obj: JSONObject): RpLorebook = RpLorebook(
             id = obj.optString("id").ifBlank { UUID.randomUUID().toString() },
             name = obj.optString("name"),
-            book = StoryWorldBook.fromJson(obj.optJSONObject("book") ?: JSONObject()),
+            book = WorldBook.fromJson(obj.optJSONObject("book") ?: JSONObject()),
             source = runCatching { RpLorebookSource.valueOf(obj.optString("source")) }.getOrDefault(RpLorebookSource.Imported),
             cardKey = obj.optString("card_key"),
             updatedAt = obj.optLong("updated_at")
@@ -52,6 +59,22 @@ class RpLorebookStore internal constructor(private val dir: File) {
 
     private val settingsFile = File(dir, "settings.json")
     @Volatile private var cache: List<RpLorebook>? = null
+    private val _revision = MutableStateFlow(0)
+    val revision: StateFlow<Int> = _revision.asStateFlow()
+    private val changeListeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addChangeListener(listener: () -> Unit) {
+        changeListeners.addIfAbsent(listener)
+    }
+
+    fun removeChangeListener(listener: () -> Unit) {
+        changeListeners.remove(listener)
+    }
+
+    private fun bumpRevision() {
+        _revision.value = _revision.value + 1
+        changeListeners.forEach { listener -> runCatching { listener() } }
+    }
 
     @Synchronized
     fun list(): List<RpLorebook> = cache ?: run {
@@ -70,18 +93,49 @@ class RpLorebookStore internal constructor(private val dir: File) {
         val stamped = book.copy(updatedAt = System.currentTimeMillis())
         write(File(dir, RpStore.safeName(stamped.id) + ".json"), stamped.toJson().toString())
         cache = (list().filterNot { it.id == stamped.id } + stamped).sortedByDescending { it.updatedAt }
+        bumpRevision()
         return stamped
+    }
+
+    /** Updates entry enabled flags in one atomic write, avoiding N full-file rewrites on batch toggles. */
+    @Synchronized
+    fun setEntriesEnabled(id: String, predicate: (index: Int, entry: WorldBookEntry) -> Boolean): RpLorebook? {
+        val current = get(id) ?: return null
+        var changed = false
+        val updatedEntries = current.book.entries.mapIndexed { index, entry ->
+            val next = predicate(index, entry)
+            if (next != entry.enabled) {
+                changed = true
+                entry.copy(enabled = next)
+            } else entry
+        }
+        if (!changed) return current
+        return save(current.copy(book = current.book.copy(entries = updatedEntries)))
     }
 
     @Synchronized
     fun delete(id: String) {
         File(dir, RpStore.safeName(id) + ".json").delete()
         cache = list().filterNot { it.id == id }
-        setGlobal(id, false)
+        val currentSettings = settings()
+        val rpGlobals = readIdSet(currentSettings, "global").toMutableSet()
+        val chatGlobals = readIdSet(currentSettings, "chat_global").toMutableSet()
+        val removedGlobal = rpGlobals.remove(id)
+        val removedChatGlobal = chatGlobals.remove(id)
+        if (removedGlobal || removedChatGlobal) {
+            dir.mkdirs()
+            val updated = JSONObject(currentSettings.toString())
+                .put("global", JSONArray(rpGlobals.toList()))
+                .put("chat_global", JSONArray(chatGlobals.toList()))
+            write(settingsFile, updated.toString())
+            cachedSettings = updated
+            cachedSettingsStamp = settingsFile.lastModified()
+        }
+        bumpRevision()
     }
 
     /** Saves (or refreshes) the card's embedded book in the library; returns its id, or null if empty. */
-    fun saveCardBook(cardKey: String, cardName: String, book: StoryWorldBook): String? {
+    fun saveCardBook(cardKey: String, cardName: String, book: WorldBook): String? {
         if (book.entries.isEmpty() || cardKey.isBlank()) return null
         val existing = list().firstOrNull { it.source == RpLorebookSource.Card && it.cardKey == cardKey }
         val name = book.name.ifBlank { "$cardName 的世界书" }
@@ -108,9 +162,11 @@ class RpLorebookStore internal constructor(private val dir: File) {
         return parsed
     }
 
-    fun globalIds(): Set<String> = settings().optJSONArray("global")?.let { a ->
+    private fun readIdSet(obj: JSONObject, key: String): Set<String> = obj.optJSONArray(key)?.let { a ->
         (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotBlank) }.toSet()
     }.orEmpty()
+
+    fun globalIds(): Set<String> = readIdSet(settings(), "global")
 
     @Synchronized
     fun setGlobal(id: String, enabled: Boolean) {
@@ -120,6 +176,46 @@ class RpLorebookStore internal constructor(private val dir: File) {
         write(settingsFile, updated.toString())
         cachedSettings = updated
         cachedSettingsStamp = settingsFile.lastModified()
+        bumpRevision()
+    }
+
+    /** Books globally enabled for quick Chat conversations (kept strictly separate from RP's [globalIds]). */
+    fun chatGlobalIds(): Set<String> = readIdSet(settings(), "chat_global")
+
+    @Synchronized
+    fun setChatGlobal(id: String, enabled: Boolean) {
+        val ids = chatGlobalIds().toMutableSet().apply { if (enabled) add(id) else remove(id) }
+        dir.mkdirs()
+        val updated = JSONObject(settings().toString()).put("chat_global", JSONArray(ids.toList()))
+        write(settingsFile, updated.toString())
+        cachedSettings = updated
+        cachedSettingsStamp = settingsFile.lastModified()
+        bumpRevision()
+    }
+
+    /** Placement preference for Chat worldbook entries: `"before_history"` (default, cache-friendly) or `"original_depth"`. */
+    fun chatPlacement(): String = settings().optString("chat_placement")
+        .takeIf { it == "before_history" || it == "original_depth" }
+        ?: "before_history"
+
+    @Synchronized
+    fun setChatPlacement(wire: String) {
+        val safe = if (wire == "original_depth") "original_depth" else "before_history"
+        dir.mkdirs()
+        val updated = JSONObject(settings().toString()).put("chat_placement", safe)
+        write(settingsFile, updated.toString())
+        cachedSettings = updated
+        cachedSettingsStamp = settingsFile.lastModified()
+        bumpRevision()
+    }
+
+    /** Books active for a Chat conversation: conversation-bound books first, then chat-global books (deduplicated). */
+    fun activeChatBooks(boundIds: List<String>): List<WorldBook> {
+        val seen = LinkedHashSet<String>()
+        fun take(id: String): WorldBook? = id.takeIf { seen.add(it) }?.let(::get)?.book
+        val bound = boundIds.mapNotNull(::take)
+        val global = chatGlobalIds().mapNotNull(::take)
+        return bound + global
     }
 
     fun strategy(): RpWorldStrategy =
@@ -132,15 +228,16 @@ class RpLorebookStore internal constructor(private val dir: File) {
         write(settingsFile, updated.toString())
         cachedSettings = updated
         cachedSettingsStamp = settingsFile.lastModified()
+        bumpRevision()
     }
 
     /**
      * Books active for a session in ST scan order: chat → persona → (character, global by strategy).
      * A book listed in several places is used once, at its first position (ST skips duplicates).
      */
-    fun activeBooks(session: RpSession, personaLorebook: String? = null): List<StoryWorldBook> {
+    fun activeBooks(session: RpSession, personaLorebook: String? = null): List<WorldBook> {
         val seen = LinkedHashSet<String>()
-        fun take(id: String?): StoryWorldBook? = id?.takeIf { seen.add(it) }?.let(::get)?.book
+        fun take(id: String?): WorldBook? = id?.takeIf { seen.add(it) }?.let(::get)?.book
         val chat = session.chatLorebookIds.mapNotNull(::take)
         val persona = listOfNotNull(take(personaLorebook))
         // The card's own book: the library copy (user-edited) when saved, else the embedded one.
@@ -163,18 +260,54 @@ class RpLorebookStore internal constructor(private val dir: File) {
     }
 
     companion object {
+        private val instances = ConcurrentHashMap<String, RpLorebookStore>()
+
+        /** Process-wide shared store so Chat and RP tabs always observe the same library and entry toggles. */
+        fun shared(context: Context): RpLorebookStore {
+            val dir = File(File(context.applicationContext.filesDir, "rp"), "lorebooks")
+            val key = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            return instances.computeIfAbsent(key) { RpLorebookStore(dir) }
+        }
+
+        /** Resolves a human-readable document filename from SAF before falling back to URI path segments. */
+        fun resolveDocumentDisplayName(context: Context, uri: Uri, fallback: String = "lorebook.json"): String {
+            val queried = runCatching {
+                context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf(String::isNotBlank) else null
+                    } else null
+                }
+            }.getOrNull()
+            return queried ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf(String::isNotBlank) ?: fallback
+        }
+
         /**
          * Merges books into one scan input. Entry uids are re-based per book so timed effects and
-         * dedupe never collide; for [RpWorldStrategy.Evenly] character and global entries interleave
-         * by order (the engine sorts by insertion order anyway, so plain concatenation suffices).
+         * dedupe never collide even when books use large random 6-digit ST uids (e.g. 0..999,999).
          */
-        fun merge(books: List<StoryWorldBook>): StoryWorldBook {
-            if (books.isEmpty()) return StoryWorldBook()
+        fun merge(books: List<WorldBook>): WorldBook {
+            if (books.isEmpty()) return WorldBook()
             if (books.size == 1) return books.first()
+            val maxUid = books.asSequence()
+                .flatMap { it.entries.asSequence() }
+                .maxOfOrNull { it.uid.coerceAtLeast(0).toLong() } ?: 0L
+            val stride = maxOf(100_000L, maxUid + 1L)
+            val usedUids = HashSet<Int>()
+            var fallbackSeq = 0
             val entries = books.flatMapIndexed { bookIndex, book ->
                 book.entries.mapIndexed { i, entry ->
-                    val uid = if (entry.uid >= 0) entry.uid else i
-                    entry.copy(uid = bookIndex * 100_000 + uid)
+                    val baseUid = if (entry.uid >= 0) entry.uid.toLong() else i.toLong()
+                    val candidateLong = bookIndex.toLong() * stride + baseUid
+                    var resolved = if (candidateLong in 0L..Int.MAX_VALUE.toLong()) {
+                        candidateLong.toInt()
+                    } else {
+                        fallbackSeq++
+                    }
+                    while (!usedUids.add(resolved)) {
+                        resolved = fallbackSeq++
+                    }
+                    entry.copy(uid = resolved)
                 }
             }
             val first = books.first()
@@ -199,17 +332,21 @@ class RpLorebookStore internal constructor(private val dir: File) {
                 .any { entriesNode.optJSONObject(it)?.has("keysecondary") == true || entriesNode.optJSONObject(it)?.has("disable") == true })
             val book = if (native) parseNative(root) else parseCharacterBook(root)
             require(book.entries.isNotEmpty()) { "文件里没有世界书条目" }
-            val name = root.optString("name").ifBlank { fallbackName.substringBeforeLast('.') }.ifBlank { "导入的世界书" }
+            val originalName = root.optJSONObject("originalData")?.optString("name").orEmpty().trim()
+            val name = root.optString("name").trim()
+                .ifBlank { originalName }
+                .ifBlank { fallbackName.substringBeforeLast('.').trim() }
+                .ifBlank { "导入的世界书" }
             return RpLorebook(name = name, book = book.copy(name = name))
         }
 
-        private fun parseCharacterBook(root: JSONObject): StoryWorldBook {
+        private fun parseCharacterBook(root: JSONObject): WorldBook {
             val wrapper = JSONObject().put("data", JSONObject().put("name", "x").put("description", "x").put("character_book", root))
-            return com.adong.adchat.data.story.CharacterCardFile.parse(wrapper.toString().toByteArray()).rawCard.worldBook
+            return com.adong.adchat.data.character.CharacterCardFile.parse(wrapper.toString().toByteArray()).rawCard.worldBook
         }
 
         /** SillyTavern world-info file (world-info.js entry format). */
-        private fun parseNative(root: JSONObject): StoryWorldBook {
+        private fun parseNative(root: JSONObject): WorldBook {
             val node = root.opt("entries")
             val items: List<JSONObject> = when (node) {
                 is JSONObject -> node.keys().asSequence().mapNotNull { node.optJSONObject(it) }.toList()
@@ -219,7 +356,7 @@ class RpLorebookStore internal constructor(private val dir: File) {
             val entries = items.mapIndexed { index, e ->
                 val logic = e.optInt("selectiveLogic", 0)
                 val position = e.optInt("position", 0)
-                StoryWorldBookEntry(
+                WorldBookEntry(
                     keys = e.optJSONArray("key").strings(),
                     secondaryKeys = e.optJSONArray("keysecondary").strings(),
                     logic = WorldLogic.fromSt(logic),
@@ -267,7 +404,7 @@ class RpLorebookStore internal constructor(private val dir: File) {
                     automationId = e.optString("automationId")
                 )
             }
-            return StoryWorldBook(entries = entries, recursive = false, recursiveScanning = null)
+            return WorldBook(entries = entries, recursive = false, recursiveScanning = null)
         }
 
         private fun JSONArray?.strings(): List<String> =

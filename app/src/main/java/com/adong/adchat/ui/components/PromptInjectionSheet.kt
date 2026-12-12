@@ -43,7 +43,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.adong.adchat.data.ChatWorldBookPlacement
 import com.adong.adchat.data.InjectionModeProfile
+import com.adong.adchat.data.NarrativeStylePack
+import com.adong.adchat.data.NarrativeStylePackCatalog
+import com.adong.adchat.data.NarrativeStyleVariant
 import com.adong.adchat.data.OutputLengthTier
 import com.adong.adchat.data.PromptInjectionDefaults
 import com.adong.adchat.data.PromptInjectionEntry
@@ -76,6 +80,15 @@ fun PromptInjectionSheet(
     customSystemPrompt: String = "",
     hasAttachments: Boolean = false,
     configuredMaxOutputTokens: Int? = null,
+    worldEntryCount: Int = 0,
+    worldChars: Int = 0,
+    worldEstimatedTokens: Int = 0,
+    worldPlacement: ChatWorldBookPlacement = ChatWorldBookPlacement.BeforeHistory,
+    narrativeStylePackEnabled: Boolean = false,
+    narrativeStylePackVariant: NarrativeStyleVariant = NarrativeStyleVariant.DEFAULT,
+    narrativeStylePack: NarrativeStylePack? = null,
+    onNarrativeStylePackEnabledChange: (Boolean) -> Unit = {},
+    onNarrativeStylePackVariantChange: (NarrativeStyleVariant) -> Unit = {},
     onEnabledChange: (Boolean) -> Unit,
     onToggleEntry: (String) -> Unit,
     onUpdateEntry: (id: String, name: String, role: String, position: String, content: String, depth: Int) -> Unit,
@@ -95,6 +108,7 @@ fun PromptInjectionSheet(
     var editingEntryId by remember { mutableStateOf<String?>(null) }
     var addingNew by remember { mutableStateOf(false) }
     var showPreview by remember { mutableStateOf(false) }
+    var showStylePackDetails by remember { mutableStateOf(false) }
     var showImportDialog by remember { mutableStateOf(false) }
     var importDraft by remember { mutableStateOf("") }
     var exportedNotice by remember { mutableStateOf(false) }
@@ -103,6 +117,13 @@ fun PromptInjectionSheet(
     var showCustomOutputLengthDialog by remember { mutableStateOf(false) }
     val masterInteraction = remember { MutableInteractionSource() }
     val onMasterClick = rememberAsterClick({ onEnabledChange(!enabled) })
+    val stylePackInteraction = remember { MutableInteractionSource() }
+    val onStylePackClick = rememberAsterClick({ onNarrativeStylePackEnabledChange(!narrativeStylePackEnabled) })
+    val resolvedStylePack = remember(context, narrativeStylePack, narrativeStylePackVariant) {
+        narrativeStylePack?.takeIf { it.variant == narrativeStylePackVariant && !it.isEmpty }
+            ?: NarrativeStylePackCatalog.load(context, narrativeStylePackVariant)
+    }
+    val activeStylePack = if (narrativeStylePackEnabled) resolvedStylePack else null
 
     fun applyOutputLengthPrompt(entry: PromptInjectionEntry, content: String) {
         onUpdateEntry(entry.id, entry.name, entry.role, entry.position, content, entry.depth)
@@ -116,22 +137,37 @@ fun PromptInjectionSheet(
         }
     }
 
-    val pipelinePreview = remember(preset, customSystemPrompt, apiMode, hasAttachments) {
+    val pipelinePreview = remember(
+        enabled, preset, customSystemPrompt, apiMode, hasAttachments,
+        worldEntryCount, worldChars, worldEstimatedTokens, worldPlacement, activeStylePack
+    ) {
         PromptInjectionRuntime.buildPipelinePreview(
             preset = preset,
             customSystemPrompt = customSystemPrompt,
             protocol = apiMode,
-            hasAttachments = hasAttachments
+            hasAttachments = hasAttachments,
+            worldEntryCount = worldEntryCount,
+            worldChars = worldChars,
+            worldEstimatedTokens = worldEstimatedTokens,
+            worldPlacement = worldPlacement,
+            injectionEnabled = enabled,
+            stylePack = activeStylePack
         )
     }
-    val readinessWarnings = remember(enabled, preset, customSystemPrompt, apiMode, hasAttachments, configuredMaxOutputTokens) {
+    val readinessWarnings = remember(
+        enabled, preset, customSystemPrompt, apiMode, hasAttachments,
+        configuredMaxOutputTokens, worldEntryCount, worldChars, activeStylePack
+    ) {
         PromptInjectionRuntime.buildReadinessWarnings(
             enabled = enabled,
             preset = preset,
             customSystemPrompt = customSystemPrompt,
             protocol = apiMode,
             hasAttachments = hasAttachments,
-            configuredMaxOutputTokens = configuredMaxOutputTokens
+            configuredMaxOutputTokens = configuredMaxOutputTokens,
+            worldEntryCount = worldEntryCount,
+            worldChars = worldChars,
+            stylePack = activeStylePack
         )
     }
     val matchedProfile = remember(preset) { preset.matchingProfile() }
@@ -143,9 +179,14 @@ fun PromptInjectionSheet(
         }
     }
 
+    val sheetSubtitle = buildString {
+        append("${preset.name} · 已启用 ${preset.enabledCount}/${preset.entries.size} 项")
+        if (narrativeStylePackEnabled) append(" + 核心文风包")
+    }
+
     AsterOptionsSheet(
         title = "提示词按需注入",
-        subtitle = "${preset.name} · 已启用 ${preset.enabledCount}/${preset.entries.size} 项",
+        subtitle = sheetSubtitle,
         onDismiss = onDismiss
     ) {
         // Master Switch Card
@@ -181,6 +222,130 @@ fun PromptInjectionSheet(
                 }
                 Spacer(Modifier.width(10.dp))
                 AsterSwitch(checked = enabled, onCheckedChange = onEnabledChange)
+            }
+        }
+
+        // Standalone Narrative Style Pack Card (1 Master Switch, Independently Toggleable)
+        Surface(
+            color = Surface,
+            shape = AsterShape.control,
+            border = BorderStroke(1.dp, if (narrativeStylePackEnabled) Accent.copy(alpha = 0.45f) else Hairline),
+            modifier = Modifier.fillMaxWidth().appleSpringPressable(
+                pressedScale = 0.985f,
+                enableHaptics = false,
+                interactionSource = stylePackInteraction
+            )
+        ) {
+            Column {
+                Row(
+                    Modifier
+                        .clickable(interactionSource = stylePackInteraction, indication = null, onClick = onStylePackClick)
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "核心叙事文风包",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = if (narrativeStylePackEnabled) AccentInk else Ink,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            PositionBadge("独立总开关 · ${resolvedStylePack.sections.size} 合 1")
+                        }
+                        Spacer(Modifier.height(2.dp))
+                        val styleSummary = when {
+                            narrativeStylePackEnabled && enabled ->
+                                "已缝入提示词注入（${narrativeStylePackVariant.shortLabel}）· 约 ${resolvedStylePack.totalChars} 字 / ${resolvedStylePack.estimatedTokens} tokens"
+                            narrativeStylePackEnabled ->
+                                "已独立直连启用（${narrativeStylePackVariant.shortLabel} · 不启越狱隧道）· 约 ${resolvedStylePack.totalChars} 字 / ${resolvedStylePack.estimatedTokens} tokens"
+                            else ->
+                                "一键统一启用 🅰️ V30 文风 + 🅱️1 肉体 + 🅱️2 对白 + 🅱️3 词汇 · 可独立开启"
+                        }
+                        Text(
+                            styleSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedInk,
+                            lineHeight = 16.sp
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    AsterSwitch(
+                        checked = narrativeStylePackEnabled,
+                        onCheckedChange = onNarrativeStylePackEnabledChange
+                    )
+                }
+
+                FlowRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 14.dp, end = 14.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    NarrativeStyleVariant.entries.forEach { variant ->
+                        AsterPillButton(
+                            text = if (variant == NarrativeStyleVariant.Version2) "${variant.shortLabel} · 推荐" else variant.shortLabel,
+                            compact = true,
+                            selected = narrativeStylePackVariant == variant,
+                            onClick = { onNarrativeStylePackVariantChange(variant) }
+                        )
+                    }
+                    AsterPillButton(
+                        text = if (showStylePackDetails) "收起条目" else "包含条目 (${resolvedStylePack.sections.size})",
+                        icon = if (showStylePackDetails) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        compact = true,
+                        onClick = { showStylePackDetails = !showStylePackDetails }
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = showStylePackDetails,
+                    enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                    exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                ) {
+                    Column(
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HorizontalDivider(color = Hairline)
+                        Text(
+                            "以下全部条目由上方总开关统一启停（V30 版本一/二仅示例二不同，单选避免重复注入）：",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MutedInk,
+                            lineHeight = 16.sp
+                        )
+                        resolvedStylePack.sections.forEach { section ->
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PositionBadge(section.tag)
+                                Text(
+                                    section.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = Ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    "${section.charCount} 字",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedInk
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -220,6 +385,7 @@ fun PromptInjectionSheet(
                                                 true,
                                                 preset.recentHistoryWindow
                                             )
+                                            "tunnel-large-worldbook" -> onApplyProfile(InjectionModeProfile.DirectCompatible)
                                         }
                                     }
                                 )

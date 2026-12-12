@@ -1,13 +1,13 @@
 package com.adong.adchat.data.rp
 
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RpOpeningsTest {
-    private val card = StoryCharacterCard(name = "朝凪", description = "图书管理员", personality = "", scenario = "")
+    private val card = CharacterCard(name = "朝凪", description = "图书管理员", personality = "", scenario = "")
     private val config = RpConfig(
         source = RpSource.CharacterCard, card = card,
         opening = "开场一", openings = listOf("开场一", "开场二", "开场三")

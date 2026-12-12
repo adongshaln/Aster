@@ -1,7 +1,7 @@
 package com.adong.adchat.data.rp
 
 import android.content.Context
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -21,7 +21,7 @@ import java.nio.file.Files
 class RpPersistenceTest {
     private val context: Context get() = RuntimeEnvironment.getApplication()
     private val root: File = Files.createTempDirectory("rp-test").toFile()
-    private val card = StoryCharacterCard(name = "朝凪", description = "图书管理员", personality = "", scenario = "")
+    private val card = CharacterCard(name = "朝凪", description = "图书管理员", personality = "", scenario = "")
 
     private fun session(id: String, vararg texts: String) = RpSession(
         id = id, title = id, config = RpConfig(card = card),
@@ -207,5 +207,56 @@ class RpPersistenceTest {
         assertEquals("我是刺客", store.resolve(locked, "阿东").persona.description)
         assertEquals(RpPersonaSource.Chat, store.resolve(locked, "阿东").source)
         assertEquals(locked, store.migrateLegacy(locked, "阿东"))
+    }
+
+    @Test
+    fun draftsSurviveRestartIndependentlyOfCheckpointsAndAreRemovedWithTheirSession() {
+        val store = RpStore(root, null, debounceMs = 10_000)
+        val base = session("a", "开场", "你好")
+        store.save(base)
+        store.save(session("b", "序章"))
+        store.saveDraft("a", "第一行")
+        store.saveDraft("b", "另一段剧情")
+        store.checkpoint(base, RpPendingReply(RpGenerationType.Normal, "半句话"))
+        store.saveDraft("a", "第一行\n第二行")
+        store.close()
+        val restored = RpStore(root, null)
+        assertEquals("第一行\n第二行", restored.loadDraft("a"))
+        assertEquals("另一段剧情", restored.loadDraft("b"))
+        assertEquals("半句话", restored.loadSession("a")!!.messages.last().content)
+        restored.delete("a")
+        restored.close()
+        assertEquals("", RpStore(root, null).loadDraft("a"))
+        assertEquals("另一段剧情", RpStore(root, null).loadDraft("b"))
+    }
+
+    @Test
+    fun failedWritesRetainLatestPendingVersionAndCanRetry() {
+        val obstruction = File(root, "sessions").apply { writeText("占位文件") }
+        val store = RpStore(root, null, debounceMs = 10_000)
+        store.save(session("a", "旧版本"))
+        store.flush()
+        assertTrue(store.saveFailed.value)
+        assertEquals("占位文件", obstruction.readText())
+        store.save(session("a", "新版本"))
+        assertTrue(obstruction.delete())
+        store.retrySave()
+        store.flush()
+        assertFalse(store.saveFailed.value)
+        assertEquals("新版本", store.loadSession("a")!!.messages.single().content)
+        store.close()
+    }
+
+    @Test
+    fun partiallyReadableLegacyDataRetainsOriginalEvenWhenOtherSessionsMigrate() {
+        val prefs = context.getSharedPreferences("rp-legacy-broken", Context.MODE_PRIVATE)
+        listOf("invalid", """[{"id":"a","messages":[]},false]""", """[{"messages":[]}]""").forEach { raw ->
+            prefs.edit().putString("sessions", raw).commit()
+            val store = RpStore(root, prefs)
+            store.loadAll()
+            assertTrue(store.legacyRetained.value)
+            assertEquals(raw, prefs.getString("sessions", null))
+            store.close()
+        }
     }
 }

@@ -8,7 +8,7 @@ import com.adong.adchat.data.rp.helper.RpYaml
 import com.adong.adchat.data.rp.template.RpTplValues.normalize
 import com.adong.adchat.data.rp.template.RpTplValues.toNumber
 import com.adong.adchat.data.rp.template.RpTplValues.toStr
-import com.adong.adchat.data.story.StoryWorldBook
+import com.adong.adchat.data.character.WorldBook
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -23,7 +23,7 @@ data class RpTplContext(
     val stage: RpTplStage,
     val variables: RpVariableStore,
     val messages: List<RpPromptMessage>,
-    val worldBook: StoryWorldBook,
+    val worldBook: WorldBook,
     val userName: String,
     val charName: String,
     val chatId: String,

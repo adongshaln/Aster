@@ -3,13 +3,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-4.4.0%20(build%2091)-D97757?style=flat-square&labelColor=262624" alt="Release 4.4.0 (build 91)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-5.2.0%20(build%2094)-D97757?style=flat-square&labelColor=262624" alt="Release 5.2.0 (build 94)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
 </p>
 
 ---
+
+**[下载 Aster 5.2.0 正式版](https://github.com/adongshaln/Aster/releases/download/v5.2.0/Aster-v5.2.0.apk)**　[版本说明](CHANGELOG.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md)
+
+使用原签名正式版的用户可直接覆盖安装，请保留原应用。独立预览版使用不同包名，数据与正式版分开保存。
+
+从 5.2 起，可在「设置 → 软件更新」手动检查正式版。默认在应用回到前台后每天最多自动检查一次，可在同一页面关闭。检查仅向 GitHub Releases 请求更新清单，不附带对话、模型密钥或本地资料。访问 GitHub 受限时可稍后重试。
+
+下载支持暂停和继续。非计费 Wi-Fi 自动下载默认关闭。更新清单与 APK 会校验正式签名，安装前还会核对包名、版本、大小和 SHA-256。首次安装时 Android 可能提示允许 Aster 安装应用，最终由你在系统界面确认。
 
 **Aster** 是一款以**纸墨排版美学**与**连续解析弹簧物理**为核心的原生 Android 多模型工作台。
 
@@ -61,7 +69,7 @@ Aster 的所有界面遵循同一套物理与材质法则，不允许任何生�
 - **侧边导航胶囊**可收回，支持在当前聊天的提问或当前剧情的回合间快速定位。剧情与聊天正文采用一致的页面边距。
 - **卡片呈现与权限**：支持剧情 HTML 状态栏、正则、模板及本地 helper 资源；卡片脚本需要明确授权，无脚本授权的状态栏仍能正常展开与测量高度。
 
-旧故事工作区已废弃，不再作为当前功能入口。剧情 RP 与其数据结构、交互流程分别维护。
+已移除旧故事模式，原存档不会自动删除。剧情 RP 继续独立维护。
 
 ### 4. 制图与视觉流水线 —— 并发画布与原位嵌字翻译
 - **三协议绘图引擎**：统一接入 OpenAI Images、Gemini 视觉生成模型与 NovelAI Diffusion，支持多参考图编辑与多任务独立快照并发生成。
@@ -132,7 +140,7 @@ python3 tools/mock_api.py --port 8001 --label image-api
 
 ### 持续集成与固定签名
 - 本地签名可将 `keystore.properties.example` 复制为 `keystore.properties`（已被 Git 忽略，切勿提交私钥）；升级覆盖安装需保持同一套签名证书。
-- GitHub Actions 在推送与 `v*` 标签发布时执行单元测试、Release 构建与 `apksigner` 签名校验，并在版本标签构建成功后发布附带正式签名 APK 的 GitHub Release。
+- GitHub Actions 在普通分支上运行单元测试并构建未签名 APK。推送与 APK 版本匹配的正式标签后，独立任务完成签名，核对草稿附件后公开发布 APK 和 `aster-update.json`。详见[在线更新发布流程](docs/RELEASING.md)。
 
 <br/>
 
@@ -145,7 +153,6 @@ python3 tools/mock_api.py --port 8001 --label image-api
 | 星岛轮廓拓扑、屏幕提问与无障碍边界 | [docs/STAR_ISLAND.md](docs/STAR_ISLAND.md) · [docs/ISLAND_CLAUDE_INK.md](docs/ISLAND_CLAUDE_INK.md) |
 | 输入胶囊、内联预测、思考浮层与 Clawd 物理 | [docs/COMPOSER_CAPSULE.md](docs/COMPOSER_CAPSULE.md) · [docs/CLAWD_NATIVE_PORT.md](docs/CLAWD_NATIVE_PORT.md) |
 | 原生视觉升级与实际覆盖记录 | [docs/ASTER_DESIGN_UPGRADE_PLAN.md](docs/ASTER_DESIGN_UPGRADE_PLAN.md) · [docs/ASTER_VISUAL_UPGRADE_DELIVERY.md](docs/ASTER_VISUAL_UPGRADE_DELIVERY.md) |
-| 旧故事模式历史方案（已废弃） | [docs/STORY_MODE_IMPLEMENTATION_PLAN.md](docs/STORY_MODE_IMPLEMENTATION_PLAN.md) · [docs/STORY_MODE_ACCEPTANCE.md](docs/STORY_MODE_ACCEPTANCE.md) |
 | Anthropic 联网搜索、委托搜索与上下文预算 | [docs/ANTHROPIC_MESSAGES.md](docs/ANTHROPIC_MESSAGES.md) · [docs/DELEGATED_SEARCH.md](docs/DELEGATED_SEARCH.md) · [docs/MODEL_CONTEXT.md](docs/MODEL_CONTEXT.md) |
 | 离线文档生成、沙盒预览与 Skill 包规范 | [docs/DOCUMENT_GENERATION.md](docs/DOCUMENT_GENERATION.md) · [docs/HTML_PREVIEW.md](docs/HTML_PREVIEW.md) · [docs/SKILLS.md](docs/SKILLS.md) |
 | 完整稳定版演进历史 | [CHANGELOG.md](CHANGELOG.md) |

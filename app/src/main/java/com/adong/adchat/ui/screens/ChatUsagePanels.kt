@@ -246,7 +246,10 @@ internal fun GeneratedFilesPanel(files: List<ChatFileAttachment>, onSaveFile: (C
                 HtmlArtifactCard(
                     code = "<!DOCTYPE html><html><head><meta name='viewport' content='width=device-width,initial-scale=1'><style>html,body{margin:0;padding:8px;background:$svgBg;color:$svgFg;display:flex;justify-content:center}svg{max-width:100%;height:auto}</style></head><body>" +
                         file.content + "</body></html>",
-                    filename = file.name
+                    filename = file.name,
+                    exportSource = file.content,
+                    exportMimeType = "image/svg+xml",
+                    allowScripts = false
                 )
                 return@forEach
             }

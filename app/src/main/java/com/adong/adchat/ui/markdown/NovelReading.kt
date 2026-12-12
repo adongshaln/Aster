@@ -72,7 +72,7 @@ private val CJK_TERMINAL_ENDS = setOf('。', '！', '？', '”', '』', '」', 
 private val DIALOGUE_OPENERS = setOf('“', '「', '『')
 
 /**
- * Decides whether a single source newline in chat/story prose represents an intentional paragraph
+ * Decides whether a single source newline in chat prose represents an intentional paragraph
  * or dialogue break rather than a mid-clause hard line wrap.
  * Keeps mid-sentence wraps (e.g. ending in `，` or plain words) reflowed smoothly, while stopping
  * separate Chinese sentences, dialogue turns, and bold lead-ins from slamming into a wall of text.

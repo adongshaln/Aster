@@ -20,12 +20,16 @@ android {
         applicationId = "com.adong.adchat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 91
-        versionName = "4.4.0"
+        versionCode = 94
+        versionName = "5.2.0"
+        manifestPlaceholders["asterLabel"] = "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         vectorDrawables { useSupportLibrary = true }
     }
+
+    // Bundle the same human-readable notes that the signed release manifest carries.
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("release-notes"))
 
     signingConfigs {
         if (hasReleaseSigning) {
@@ -39,6 +43,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            if (providers.gradleProperty("asterPreview").orNull == "true") {
+                applicationIdSuffix = ".preview"
+                manifestPlaceholders["asterLabel"] = "Aster 预览版"
+                versionNameSuffix = "-preview"
+            }
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true

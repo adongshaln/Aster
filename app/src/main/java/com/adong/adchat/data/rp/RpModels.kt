@@ -4,8 +4,8 @@ import androidx.compose.runtime.Immutable
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.TavernCharacterContext
 import com.adong.adchat.data.TokenUsage
-import com.adong.adchat.data.story.ImportedCharacterCard
-import com.adong.adchat.data.story.StoryCharacterCard
+import com.adong.adchat.data.character.ImportedCharacterCard
+import com.adong.adchat.data.character.CharacterCard
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -17,7 +17,7 @@ enum class RpSource { CharacterCard, Text }
 
 /**
  * Unified RP setup. Whether imported from a Tavern character card or typed as plain text, the
- * character/world fields live in one [StoryCharacterCard] (stored raw, macros unexpanded) so prompt
+ * character/world fields live in one [CharacterCard] (stored raw, macros unexpanded) so prompt
  * assembly, world book, memory and generation share a single path.
  *
  * [opening]/[openings]/[openingIndex] and [userPersona] are import sources and legacy fields only:
@@ -26,7 +26,7 @@ enum class RpSource { CharacterCard, Text }
 @Immutable
 data class RpConfig(
     val source: RpSource = RpSource.Text,
-    val card: StoryCharacterCard = StoryCharacterCard(name = "", description = "", personality = "", scenario = ""),
+    val card: CharacterCard = CharacterCard(name = "", description = "", personality = "", scenario = ""),
     val opening: String = "",
     val userPersona: String = "",
     val presetId: String? = null,
@@ -89,7 +89,7 @@ data class RpConfig(
 
         fun fromJson(obj: JSONObject): RpConfig = RpConfig(
             source = runCatching { RpSource.valueOf(obj.optString("source")) }.getOrDefault(RpSource.Text),
-            card = StoryCharacterCard.decode(obj.optJSONObject("card") ?: JSONObject()),
+            card = CharacterCard.decode(obj.optJSONObject("card") ?: JSONObject()),
             opening = obj.optString("opening"),
             userPersona = obj.optString("user_persona"),
             presetId = obj.optString("preset_id").takeIf { it.isNotBlank() && !obj.isNull("preset_id") },
@@ -103,7 +103,7 @@ data class RpConfig(
 
 /** Stable identity of a character card, used for persona connections and the Character variable scope. */
 object RpCardKey {
-    fun of(card: StoryCharacterCard): String {
+    fun of(card: CharacterCard): String {
         val name = card.name.trim()
         if (name.isEmpty()) return ""
         val seed = listOf(name, card.creator.trim(), card.creationDate?.toString().orEmpty()).joinToString("\u0000")

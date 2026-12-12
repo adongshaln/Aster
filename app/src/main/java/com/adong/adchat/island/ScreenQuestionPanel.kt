@@ -1,7 +1,6 @@
 package com.adong.adchat.island
 
 import android.animation.LayoutTransition
-import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -57,14 +56,21 @@ internal class ScreenQuestionPanel(
     private var working = false
     private var hasConversation = false
     private var isCompact = false
+    private var animationsEnabled = android.animation.ValueAnimator.areAnimatorsEnabled() &&
+        com.adong.adchat.ui.theme.MotionPreference(context).enabled
     private var renderedPreview: android.graphics.Bitmap? = null
     private var renderedHistory: List<com.adong.adchat.data.ChatMessage>? = null
     private var renderedQuestion = ""
     private var renderedAnswerBody = ""
     private var titleTypeface: Typeface = Typeface.SERIF
 
-    private val title = label("问问这里", 19f)
-    private val modeBadge = label("极速模式", 11f).apply {
+    private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+    private val title = label("选区问答", 18f).apply {
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        if (android.os.Build.VERSION.SDK_INT >= 28) isAccessibilityHeading = true
+    }
+    private val modeBadge = label("回答中", 12f).apply {
         typeface = IslandTypefaces.uiMedium
         gravity = Gravity.CENTER
         setPadding(dp(8), dp(3), dp(8), dp(3))
@@ -76,11 +82,11 @@ internal class ScreenQuestionPanel(
         clipToOutline = true
         contentDescription = "将发送的选中区域"
     }
-    private val description = label("已锁定屏幕选区 · 极速直答", 13f).apply {
+    private val description = label("已选中区域", 14f).apply {
         typeface = IslandTypefaces.uiMedium
         setLineSpacing(dpF(2f), 1f)
     }
-    private val previewMeta = label("仅在内存中处理选区 · 支持 Markdown 排版与连续追问", 11.5f).apply {
+    private val previewMeta = label("提问会向模型发送选区", 12f).apply {
         typeface = IslandTypefaces.uiRegular
         maxLines = 2
         ellipsize = android.text.TextUtils.TruncateAt.END
@@ -88,7 +94,8 @@ internal class ScreenQuestionPanel(
     private val previewRow = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        setPadding(dp(10), dp(8), dp(12), dp(8))
+        // A thumbnail and two lines of text share the page surface, without another card.
+        setPadding(0, 0, 0, 0)
     }
 
     private val quickChips = mutableListOf<TextView>()
@@ -108,7 +115,7 @@ internal class ScreenQuestionPanel(
     private val activeTurnContainer = LinearLayout(context).apply {
         orientation = VERTICAL
     }
-    private val activeUserRole = label("你", 11f).apply {
+    private val activeUserRole = label("你", 12f).apply {
         typeface = IslandTypefaces.uiBold
     }
     private val activeUserQuestion = label("", 13.5f).apply {
@@ -123,7 +130,7 @@ internal class ScreenQuestionPanel(
             topMargin = dp(3)
         })
     }
-    private val activeAssistantRole = label("星岛 · 极速回答", 11f).apply {
+    private val activeAssistantRole = label("星岛", 12f).apply {
         typeface = IslandTypefaces.uiBold
     }
     private val answerMarkdown = IslandMarkdownView(context, palette)
@@ -137,7 +144,7 @@ internal class ScreenQuestionPanel(
     }
     private val conversation = LinearLayout(context).apply {
         orientation = VERTICAL
-        setPadding(dp(10), dp(10), dp(10), dp(10))
+        setPadding(0, dp(4), 0, dp(4))
         addView(historyContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
         addView(activeTurnContainer, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
     }
@@ -158,13 +165,19 @@ internal class ScreenQuestionPanel(
     private val tools = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
         visibility = GONE
-        layoutTransition = smoothLayoutTransition()
+        if (animationsEnabled) layoutTransition = smoothLayoutTransition()
+    }
+    private val toolsScroll = HorizontalScrollView(context).apply {
+        isFillViewport = true
+        isHorizontalScrollBarEnabled = false
+        addView(tools, LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT))
+        visibility = GONE
     }
     private val send = pillButton("发送", primary = true) { submit() }
     private val input = EditText(context).apply {
-        hint = "想了解这里的什么？可点上方快捷指令或直接提问…"
+        hint = "想了解选区里的什么？"
         textSize = 15f
-        typeface = IslandTypefaces.regular
+        typeface = IslandTypefaces.uiRegular
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         minLines = 1
@@ -192,12 +205,10 @@ internal class ScreenQuestionPanel(
 
     init {
         orientation = VERTICAL
-        layoutTransition = smoothLayoutTransition()
         setPadding(dp(18), dp(46), dp(18), dp(10))
 
-        val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
-        title.typeface = Typeface.SERIF
         loadTitleTypeface()
+        status.accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         val titleWrap = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -219,13 +230,13 @@ internal class ScreenQuestionPanel(
                 topMargin = dp(3)
             })
         }
-        previewRow.addView(preview, LayoutParams(dp(52), dp(52)))
+        previewRow.addView(preview, LayoutParams(dp(44), dp(44)))
         previewRow.addView(previewTexts, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(12) })
         addView(previewRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(11)
+            topMargin = dp(6)
         })
 
-        val chipHeight = scaledRowHeight(30, 12f, 12)
+        val chipHeight = scaledRowHeight(48, 13f, 12)
         QUICK_PROMPTS.forEachIndexed { index, (chipLabel, promptText) ->
             val chip = pillButton(chipLabel, compact = true) {
                 if (!working) {
@@ -234,13 +245,14 @@ internal class ScreenQuestionPanel(
                     callbacks.onScreenQuestionRequested(promptText)
                 }
             }
+            chip.contentDescription = "$chipLabel，发送选区并提问"
             quickChips += chip
             quickChipsRow.addView(chip, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeight).apply {
                 if (index > 0) marginStart = dp(7)
             })
         }
         addView(quickChipsScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            topMargin = dp(9)
+            topMargin = dp(8)
         })
 
         activeTurnContainer.addView(activeUserBubble, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
@@ -252,13 +264,13 @@ internal class ScreenQuestionPanel(
             topMargin = dp(10)
         })
 
-        val toolBtnHeight = scaledRowHeight(36, 12f, 12)
+        val toolBtnHeight = scaledRowHeight(48, 13f, 12)
         tools.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
         tools.addView(configure, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         tools.addView(copy, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         tools.addView(continueInChat, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
         tools.addView(stop, LayoutParams(LayoutParams.WRAP_CONTENT, toolBtnHeight).apply { marginStart = dp(6) })
-        addView(tools, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        addView(toolsScroll, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
             topMargin = dp(8)
         })
 
@@ -274,17 +286,20 @@ internal class ScreenQuestionPanel(
         applyPalette(palette)
     }
 
-    private fun loadTitleTypeface() {
-        titleTypeface = IslandTypefaces.bold
+    private fun loadTitleTypeface(liquid: Boolean = palette.glass) {
+        titleTypeface = if (liquid) IslandTypefaces.uiBold else IslandTypefaces.bold
         title.typeface = titleTypeface
     }
+
+    /** Liquid 家族标题改无衬线；纸墨家族保持衬线。 */
+    fun setLiquid(liquid: Boolean) = loadTitleTypeface(liquid)
 
     private fun label(value: String, size: Float) = TextView(context).apply {
         text = value
         textSize = size
         includeFontPadding = false
         gravity = Gravity.CENTER_VERTICAL
-        typeface = IslandTypefaces.regular
+        typeface = IslandTypefaces.uiRegular
     }
 
     private fun pillButton(
@@ -292,11 +307,13 @@ internal class ScreenQuestionPanel(
         onClick: () -> Unit = {},
         primary: Boolean = false,
         compact: Boolean = false,
-    ) = label(value, if (compact) 12f else 13f).apply {
+    ) = label(value, 13f).apply {
         gravity = Gravity.CENTER
         typeface = IslandTypefaces.uiMedium
         maxLines = 1
         contentDescription = value
+        minimumWidth = dp(48)
+        minimumHeight = dp(48)
         val padH = dp(if (compact) 11 else 13)
         setPadding(padH, 0, padH, 0)
         setOnTouchListener { view, event ->
@@ -306,7 +323,7 @@ internal class ScreenQuestionPanel(
                 else -> return@setOnTouchListener false
             }
             view.animate().cancel()
-            if (!ValueAnimator.areAnimatorsEnabled()) {
+            if (!animationsEnabled) {
                 view.scaleX = 1f
                 view.scaleY = 1f
                 return@setOnTouchListener false
@@ -331,6 +348,21 @@ internal class ScreenQuestionPanel(
         action: () -> Unit,
     ) = pillButton(value, onClick = action, primary = primary, compact = compact)
 
+    fun setMotionEnabled(enabled: Boolean) {
+        if (animationsEnabled == enabled) return
+        animationsEnabled = enabled
+        tools.layoutTransition = if (enabled) smoothLayoutTransition() else null
+        if (!enabled) {
+            TransitionManager.endTransitions(conversation)
+            (quickChips + listOf(collapse, close, copy, continueInChat, stop, configure, send)).forEach {
+                it.animate().cancel()
+                it.scaleX = 1f
+                it.scaleY = 1f
+            }
+            send.alpha = if (send.isEnabled) 1f else 0.45f
+        }
+    }
+
     private fun smoothLayoutTransition() = LayoutTransition().apply {
         setDuration(200L)
         setInterpolator(LayoutTransition.APPEARING, SPRING_INTERPOLATOR)
@@ -344,7 +376,7 @@ internal class ScreenQuestionPanel(
         send.isEnabled = enabled
         send.animate().cancel()
         send.animate().alpha(if (enabled) 1f else 0.45f)
-            .setDuration(if (ValueAnimator.areAnimatorsEnabled()) 180L else 0L)
+            .setDuration(if (animationsEnabled) 180L else 0L)
             .setInterpolator(SPRING_INTERPOLATOR)
             .start()
     }
@@ -356,6 +388,7 @@ internal class ScreenQuestionPanel(
 
     fun applyPalette(next: IslandPalette) {
         palette = next
+        loadTitleTypeface()
         listOf(title, description, activeUserQuestion).forEach { it.setTextColor(next.ink) }
         listOf(previewMeta, status).forEach { it.setTextColor(next.muted) }
         activeUserRole.setTextColor(next.muted)
@@ -378,23 +411,19 @@ internal class ScreenQuestionPanel(
                 radiusDp = 15,
             )
         }
-        previewRow.background = pillDrawable(next.well, next.edge, radiusDp = 16)
         preview.background = pillDrawable(next.paper, next.edge, radiusDp = 11)
         activeUserBubble.background = pillDrawable(
             fillColor = IslandMarkdown.blendColor(next.paper, next.clay, 0.09f),
             strokeColor = IslandMarkdown.blendColor(next.edge, next.clay, 0.25f),
             radiusDp = 14,
         )
-        activeAssistantCard.background = pillDrawable(
-            fillColor = next.paper,
-            strokeColor = next.edge,
-            radiusDp = 15,
-        )
+        activeAssistantCard.background = null
+        activeAssistantCard.setPadding(dp(2), dp(8), dp(2), dp(8))
         answerMarkdown.applyPalette(next)
         input.setTextColor(next.ink)
         input.setHintTextColor(next.muted)
         input.background = pillDrawable(next.well, next.edge, radiusDp = 21)
-        scroll.background = pillDrawable(next.well, next.edge, radiusDp = 18)
+        scroll.background = null
         send.setTextColor(next.onInk)
         send.background = pillDrawable(next.ink, strokeColor = 0, radiusDp = 24)
         renderedHistory?.let { rebuildHistoryViews(it) }
@@ -406,20 +435,31 @@ internal class ScreenQuestionPanel(
         cornerRadius = dpF(radiusDp.toFloat())
     }
 
+    /** With little space above the keyboard only the composer stays pinned. Everything
+     * else lives in one vertical scroller, including the first-turn shortcuts and controls. */
     fun setCompact(compact: Boolean) {
+        if (isCompact == compact) return
+        val followTail = hasConversation && !scroll.canScrollVertically(1)
         isCompact = compact
-        previewRow.visibility = if (compact && hasConversation) GONE else VISIBLE
-        // 键盘展开但尚未发起首轮提问时，保留紧凑的一行横向快捷提问胶囊条。
+        val fixed = listOf(header, previewRow, quickChipsScroll)
+        for (view in fixed + toolsScroll) (view.parent as? android.view.ViewGroup)?.removeView(view)
+        val parent = if (compact) conversation else this
+        fixed.forEachIndexed { i, view -> parent.addView(view, i) }
+        if (compact) conversation.addView(toolsScroll)
+        else addView(toolsScroll, indexOfChild(scroll) + 1)
+        input.maxLines = if (compact) 1 else 3
+        setPadding(dp(18), dp(if (compact) 44 else 46), dp(18), dp(10))
+        updateSections()
+        if (followTail) scroll.post { scroll.scrollTo(0, (conversation.height - scroll.height).coerceAtLeast(0)) }
+    }
+
+    private fun updateSections() {
+        scroll.visibility = if (hasConversation || isCompact) VISIBLE else GONE
+        previewRow.visibility = if (!hasConversation && !isCompact) VISIBLE else GONE
         quickChipsScroll.visibility = if (hasConversation) GONE else VISIBLE
-        (quickChipsScroll.layoutParams as? LayoutParams)?.let { lp ->
-            val wantTop = dp(if (compact) 6 else 9)
-            if (lp.topMargin != wantTop) {
-                lp.topMargin = wantTop
-                quickChipsScroll.layoutParams = lp
-            }
-        }
-        // Keep >= 44dp top clearance below tagTop (9.5dp) so the header never touches the camera lens/ring.
-        setPadding(dp(18), dp(if (compact) 44 else 46), dp(18), dp(if (compact) 12 else 10))
+        toolsScroll.visibility = if (hasConversation) VISIBLE else GONE
+        tools.visibility = toolsScroll.visibility
+        modeBadge.visibility = if (working && !isCompact && resources.configuration.fontScale < 1.3f) VISIBLE else GONE
     }
 
     private fun rebuildHistoryViews(messages: List<com.adong.adchat.data.ChatMessage>) {
@@ -436,7 +476,8 @@ internal class ScreenQuestionPanel(
                         radiusDp = 14,
                     )
                 } else {
-                    pillDrawable(fillColor = palette.paper, strokeColor = palette.edge, radiusDp = 15)
+                    setPadding(dp(2), dp(8), dp(2), dp(8))
+                    null
                 }
             }
             val roleLabel = label(if (isUser) "你" else "星岛", 11f).apply {
@@ -478,29 +519,26 @@ internal class ScreenQuestionPanel(
             val widthPx = session.attachment.width
             val heightPx = session.attachment.height
             description.text = if (widthPx > 0 && heightPx > 0) {
-                "已锁定选区（${widthPx}×${heightPx}） · 极速直答"
+                "选区 ${widthPx} × ${heightPx}"
             } else {
-                "已锁定屏幕选区 · 极速直答"
+                "已选中区域"
             }
             working = session.task?.phase == StarIslandPhase.Working
-            modeBadge.text = if (working) "极速生成中" else "极速模式"
+            input.hint = if (session.question.isBlank()) "提问并发送选区" else "继续追问…"
             if (input.text.toString() != session.draft) {
                 input.setText(session.draft)
                 input.setSelection(input.length())
             }
             val task = session.task
             hasConversation = session.history.isNotEmpty() || session.question.isNotBlank() || task != null
-            scroll.visibility = if (hasConversation) VISIBLE else GONE
-            tools.visibility = if (hasConversation) VISIBLE else GONE
-            quickChipsScroll.visibility = if (hasConversation) GONE else VISIBLE
-            previewRow.visibility = if (isCompact && hasConversation) GONE else VISIBLE
+            updateSections()
 
             if (renderedHistory !== session.history) {
                 renderedHistory = session.history
                 rebuildHistoryViews(session.history)
                 val visibility = if (session.history.isEmpty()) GONE else VISIBLE
                 if (historyContainer.visibility != visibility) {
-                    TransitionManager.beginDelayedTransition(conversation, AutoTransition().apply {
+                    if (animationsEnabled) TransitionManager.beginDelayedTransition(conversation, AutoTransition().apply {
                         duration = 200L
                         interpolator = SPRING_INTERPOLATOR
                     })
@@ -543,14 +581,14 @@ internal class ScreenQuestionPanel(
                 renderedAnswerBody = ""
                 answerMarkdown.setMarkdown("")
             }
-            status.text = when (task?.phase) {
-                StarIslandPhase.Working -> "正在极速回答…"
-                StarIslandPhase.Complete -> "支持 Markdown 排版 · 可继续追问"
+            val statusLabel = when (task?.phase) {
+                StarIslandPhase.Working -> "正在回答…"
+                StarIslandPhase.Complete -> "已回答"
                 StarIslandPhase.Stopped -> "已停止，可继续提问"
                 StarIslandPhase.Error -> if (task.needsConfiguration) "请检查模型设置" else "未完成，可重新发送"
                 null -> ""
             }
-            status.contentDescription = task?.detail ?: status.text
+            if (status.text.toString() != statusLabel) status.text = statusLabel
             stop.visibility = if (working) VISIBLE else GONE
             configure.visibility = if (task?.needsConfiguration == true) VISIBLE else GONE
             val hasAnswer = !task?.output.isNullOrBlank()

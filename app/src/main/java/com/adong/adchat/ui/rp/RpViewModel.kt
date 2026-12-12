@@ -12,7 +12,12 @@ import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.ChatMessage
+import com.adong.adchat.data.ChatUsageRecord
+import com.adong.adchat.data.ChatUsageStore
+import com.adong.adchat.data.TokenUsage
+import com.adong.adchat.data.rp.RpMemoryState
 import com.adong.adchat.data.ConfigStore
+import com.adong.adchat.data.PromptInjectionRuntime
 import com.adong.adchat.data.PromptInjectionStore
 import com.adong.adchat.data.SkillRuntime
 import com.adong.adchat.data.TavernPreset
@@ -54,7 +59,7 @@ import com.adong.adchat.data.rp.prompt.RpMacros
 import com.adong.adchat.data.rp.prompt.RpPromptEngine
 import com.adong.adchat.data.rp.prompt.RpPromptOptions
 import com.adong.adchat.data.rp.prompt.RpRegex
-import com.adong.adchat.data.story.CharacterCardFile
+import com.adong.adchat.data.character.CharacterCardFile
 import com.adong.adchat.data.summary
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -77,12 +82,24 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     private val storeLazy = lazy { RpStore(application) }
     private val store: RpStore by storeLazy
     private val memoryStore by lazy { RpMemoryStore(application) }
+    private val usageStore by lazy { ChatUsageStore(application) }
+    internal val saveFailed get() = store.saveFailed
+    internal val legacyRetained get() = store.legacyRetained
+    fun retrySave() = store.retrySave()
+    fun flushPendingSaves() {
+        if (storeLazy.isInitialized()) viewModelScope.launch { store.flushAsync() }
+    }
+
     private val configStore by lazy { ConfigStore(application) }
     private val api by lazy { ApiRepository(skillLoader = SkillRuntime.persistent(application)) }
     private val tavernPresetStore by lazy { TavernPresetStore(application) }
     private val injectionStore by lazy { PromptInjectionStore(application) }
     val personaStore by lazy { RpPersonaStore(application) }
-    val lorebookStore by lazy { com.adong.adchat.data.rp.RpLorebookStore(application) }
+    val lorebookStore by lazy { com.adong.adchat.data.rp.RpLorebookStore.shared(application) }
+    private var lorebookListenerRegistered = false
+    private val lorebookChangeListener: () -> Unit = {
+        viewModelScope.launch { refreshLorebooksAsync() }
+    }
     var lorebooks by mutableStateOf<List<com.adong.adchat.data.rp.RpLorebook>>(emptyList())
         private set
     var globalLorebookIds by mutableStateOf<Set<String>>(emptySet())
@@ -115,7 +132,15 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     var error by mutableStateOf<String?>(null)
         private set
     /** Composer draft owned here so /setinput and impersonate can fill it. */
-    var draft by mutableStateOf("")
+    private val drafts = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    var draft: String
+        get() = activeSessionId?.let { drafts[it] }.orEmpty()
+        set(value) {
+            val id = activeSessionId ?: return
+            if (drafts[id] == value) return
+            if (value.isEmpty()) drafts.remove(id) else drafts[id] = value
+            store.saveDraft(id, value)
+        }
     /** Bumped to move focus into the composer (edit & resend, impersonate). */
     var draftFocusRequest by mutableIntStateOf(0)
         private set
@@ -169,7 +194,13 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                     if (migrated !== session) store.save(migrated)
                 }
             }
+            val restoredDrafts = withContext(Dispatchers.IO) {
+                loaded.associate { it.id to store.loadDraft(it.id) }
+            }
             val missing = loaded.filter { stored -> sessions.none { it.id == stored.id } }
+            missing.forEach { session ->
+                restoredDrafts[session.id]?.takeIf(String::isNotEmpty)?.let { drafts[session.id] = it }
+            }
             sessions.addAll(missing)
             missing.forEach { sessionsMirror.putIfAbsent(it.id, it) }
             if (activeSessionId == null) {
@@ -179,6 +210,8 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             }
             refreshPresets()
             personas = withContext(Dispatchers.IO) { personaStore.list() }
+            lorebookStore.addChangeListener(lorebookChangeListener)
+            lorebookListenerRegistered = true
             refreshLorebooksAsync()
         }
     }
@@ -216,6 +249,8 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         memoryStatus = ""
         lastWorldEntries = emptyList()
     }
+
+    fun consumeSetupRequest() { setupRequest = 0 }
 
     fun requestNewSession() {
         if (generating) return
@@ -280,6 +315,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         variableStores.keys.filter { it.startsWith(id + "\u0000") }.forEach { variableStores.remove(it)?.deleteSession() }
         sessions.removeAll { it.id == id }
         sessionsMirror.remove(id)
+        drafts.remove(id)
         store.delete(id)
         if (activeSessionId == id) switchActiveSession(sessions.firstOrNull()?.id)
     }
@@ -382,11 +418,17 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun setLorebookEntryEnabled(id: String, index: Int, enabled: Boolean) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
-                val book = lorebookStore.get(id) ?: return@withContext
-                val entries = book.book.entries.toMutableList()
-                if (index !in entries.indices) return@withContext
-                entries[index] = entries[index].copy(enabled = enabled)
-                lorebookStore.save(book.copy(book = book.book.copy(entries = entries)))
+                lorebookStore.setEntriesEnabled(id) { i, entry -> if (i == index) enabled else entry.enabled }
+            }
+            refreshLorebooksAsync()
+        }
+    }
+
+    /** Batch-enables or disables all entries of a library book in one atomic disk write. */
+    fun setLorebookAllEntriesEnabled(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                lorebookStore.setEntriesEnabled(id) { _, _ -> enabled }
             }
             refreshLorebooksAsync()
         }
@@ -395,17 +437,17 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun worldBookKey(session: RpSession): String =
         "$lorebookRevision:${session.cardBookEnabled}:${session.chatLorebookIds.joinToString(",")}:${session.personaId.orEmpty()}:${resolvedPersona(session)?.persona?.lorebook.orEmpty()}"
 
-    private fun activeWorldBook(session: RpSession): com.adong.adchat.data.story.StoryWorldBook =
+    private fun activeWorldBook(session: RpSession): com.adong.adchat.data.character.WorldBook =
         activeWorldBookForBridge(session)
 
-    private fun activeWorldBookForBridge(session: RpSession): com.adong.adchat.data.story.StoryWorldBook {
+    private fun activeWorldBookForBridge(session: RpSession): com.adong.adchat.data.character.WorldBook {
         val persona = resolvedPersonaForBridge(session).persona.lorebook
         return com.adong.adchat.data.rp.RpLorebookStore.merge(lorebookStore.activeBooks(session, persona))
     }
 
     /* ---------------- presets ---------------- */
 
-    /* ---- preset editing (same store as Story mode; edits apply per preset, never to the file) ---- */
+    /* ---- preset editing (edits apply per preset, never to the file) ---- */
 
     var presetConfiguration by mutableStateOf<com.adong.adchat.data.TavernPresetConfiguration?>(null)
         private set
@@ -534,6 +576,29 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun memorySummaryFor(sessionId: String): String? = memoryStore.summary(sessionId)
+
+    suspend fun memoryPreview(session: RpSession): RpMemoryState? = withContext(Dispatchers.Default) {
+        memoryStore.state(session.id)?.takeIf { RpMemory.isValid(it, session.messages) }
+    }
+
+    fun reviseMemory(sessionId: String, original: RpMemoryState, value: String): Boolean {
+        val session = activeSession ?: return false
+        val text = value.trim()
+        if (session.id != sessionId || !session.memoryEnabled || memoryBusy || generating ||
+            text.length !in 1..3000 || memoryStore.state(sessionId) != original ||
+            !RpMemory.isValid(original, session.messages)
+        ) return false
+        memoryStore.saveState(sessionId, original.copy(summary = text))
+        memoryStatus = "已保存修改 · ${text.length} 字"
+        return true
+    }
+
+    fun summarizeNow() {
+        val session = activeSession ?: return
+        if (!session.memoryEnabled || memoryBusy || generating) return
+        memoryStatus = "暂无需要整理的新消息"
+        maybeScheduleMemory(session.id)
+    }
 
     fun clearMemory(sessionId: String) {
         memoryJobs.remove(sessionId)?.cancel()
@@ -1083,8 +1148,8 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
      * Built presentations of displayed messages. Items leaving and re-entering the list while scrolling
      * reuse these instead of re-running regex, macros, templates and HTML parsing on the main thread.
      */
-    private val presentationCache = object : LinkedHashMap<String, com.adong.adchat.data.story.StoryProsePresentation>(64, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.adong.adchat.data.story.StoryProsePresentation>?) = size > 160
+    private val presentationCache = object : LinkedHashMap<String, com.adong.adchat.data.character.ProsePresentation>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, com.adong.adchat.data.character.ProsePresentation>?) = size > 160
     }
 
     fun presentation(
@@ -1096,7 +1161,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         regexScripts: List<TavernRegexScript>,
         macros: RpMacroContext,
         revision: Int
-    ): com.adong.adchat.data.story.StoryProsePresentation {
+    ): com.adong.adchat.data.character.ProsePresentation {
         val key = listOf(
             session.id, index, role, depth, revision, templatesEnabled, worldBookKey(session),
             System.identityHashCode(regexScripts), System.identityHashCode(macros),
@@ -1118,6 +1183,18 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
+    /** A regeneration, an impersonation, and a summary call each consume a distinct request. */
+    private fun recordUsage(id: String, route: Route, usage: TokenUsage) {
+        val record = ChatUsageRecord(
+            id = "rp:${java.util.UUID.randomUUID()}",
+            conversationId = id, createdAt = System.currentTimeMillis(),
+            profileName = route.profile.name, model = route.model, usage = usage, mode = "rp"
+        )
+        viewModelScope.launch {
+            if (!usageStore.record(record)) error = "本次用量记录未能保存"
+        }
+    }
+
     private suspend fun quietGenerate(session: RpSession, route: Route, prompt: String, raw: Boolean): String {
         val prepared = if (raw) null else buildPrompt(session, RpGenerationType.Quiet, route, quietPrompt = RpMacros.expand(prompt, macroContextForBridge(session)))
         val wire = prepared?.let { sendable(route, it, RpGenerationType.Quiet) }
@@ -1132,6 +1209,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             generationOptions = prepared?.generationOptions ?: com.adong.adchat.data.ChatGenerationOptions(),
             onDelta = {}
         )
+        recordUsage(session.id, route, result.usage)
         return result.text
     }
 
@@ -1160,9 +1238,21 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                     updateSession(updated)
                     checkpointBase = updated
                 }
-                val injection = if (base.injectionEnabled) {
-                    withContext(Dispatchers.IO) { injectionStore.loadPreset().takeIf { it.enabledCount > 0 } }
-                } else null
+                val injection = withContext(Dispatchers.IO) {
+                    val stylePack = if (injectionStore.isNarrativeStylePackEnabled()) {
+                        injectionStore.loadNarrativeStylePack()
+                    } else null
+                    val preset = if (base.injectionEnabled) {
+                        injectionStore.loadPreset()
+                    } else {
+                        com.adong.adchat.data.PromptInjectionDefaults.builtInNyGeminiPreset
+                    }
+                    PromptInjectionRuntime.resolveEffectivePreset(
+                        injectionEnabled = base.injectionEnabled,
+                        preset = preset,
+                        stylePack = stylePack
+                    )
+                }
                 val wire = sendable(route, prepared, type)
                 var lastUiPushMs = Long.MIN_VALUE
                 var lastHelperPushMs = Long.MIN_VALUE
@@ -1226,6 +1316,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                 )
+                recordUsage(base.id, route, result.usage)
                 val finalContent = contentBuffer.toString()
                 val finalReasoning = reasoningBuffer.toString()
                 withContext(Dispatchers.Main.immediate) {
@@ -1395,19 +1486,28 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         val session = sessionById(sessionId) ?: return
         if (!session.memoryEnabled || sessionId != activeSessionId) return
         if (memoryJobs[sessionId]?.isActive == true) return
-        val route = route(session) ?: return
-        val plan = RpMemory.plan(session.messages, memoryStore.validState(sessionId, session.messages)) ?: return
+        val snapshot = session.messages
+        if (snapshot.size < RpMemory.MIN_MESSAGES) return
+        // Planning belongs to the cancellable job too. Clearing memory, switching sessions or
+        // disabling summaries must also cancel work still computing a large prefix hash.
         scheduleMemoryTask(sessionId) {
-            RpMemory.summarize(api, route.profile, route.model, memoryStore, sessionId, plan) {
-                sessionSnapshotById(sessionId)?.messages
-            }
+            val plan = withContext(Dispatchers.Default) {
+                RpMemory.plan(snapshot, memoryStore.state(sessionId))
+            } ?: return@scheduleMemoryTask null
+            val current = sessionById(sessionId) ?: return@scheduleMemoryTask null
+            if (current.messages !== snapshot) return@scheduleMemoryTask null
+            val route = route(current) ?: return@scheduleMemoryTask null
+            RpMemory.summarize(api, route.profile, route.model, memoryStore, sessionId, plan,
+                onUsage = { usage -> recordUsage(sessionId, route, usage) }
+            ) { sessionSnapshotById(sessionId)?.messages.orEmpty() }
         }
     }
 
-    internal fun scheduleMemoryTask(sessionId: String, runner: suspend () -> String): Job? {
+    internal fun scheduleMemoryTask(sessionId: String, runner: suspend () -> String?): Job? {
         val session = sessionById(sessionId) ?: return null
         if (!session.memoryEnabled || sessionId != activeSessionId) return null
         if (memoryJobs[sessionId]?.isActive == true) return null
+        val previousStatus = memoryStatus
         memoryBusy = true
         memoryStatus = "正在整理剧情摘要…"
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -1415,7 +1515,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val summary = runner()
                 if (memoryJobs[sessionId] === myJob && sessionId == activeSessionId) {
-                    memoryStatus = "剧情摘要已更新 · ${summary.length} 字"
+                    memoryStatus = if (summary != null) "剧情摘要已更新 · ${summary.length} 字" else previousStatus
                 }
             } catch (cancelled: CancellationException) {
                 if (memoryJobs[sessionId] === myJob && sessionId == activeSessionId) {
@@ -1454,6 +1554,10 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (lorebookListenerRegistered) {
+            lorebookStore.removeChangeListener(lorebookChangeListener)
+            lorebookListenerRegistered = false
+        }
         generationJob?.cancel()
         memoryJobs.values.forEach { it.cancel() }
         memoryJobs.clear()
@@ -1472,7 +1576,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
 /** Cheap gate so plain messages skip the render pass. */
 private object RpTemplateQuick {
-    fun needs(content: String, book: com.adong.adchat.data.story.StoryWorldBook): Boolean =
+    fun needs(content: String, book: com.adong.adchat.data.character.WorldBook): Boolean =
         content.contains("<%") || content.contains("&lt;%") || book.entries.any { e ->
             e.enabled && com.adong.adchat.data.rp.template.RpPromptTemplate.classify(e)?.kind.let {
                 it == com.adong.adchat.data.rp.template.RpPromptTemplate.Kind.RenderBefore ||

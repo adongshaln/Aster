@@ -79,6 +79,8 @@ import com.adong.adchat.ui.ForegroundEffect
 import com.adong.adchat.ui.components.AsterMark
 import com.adong.adchat.ui.theme.AccentInk
 import com.adong.adchat.ui.theme.AsterPaletteDark
+import com.adong.adchat.ui.theme.LocalThemeFamily
+import com.adong.adchat.ui.theme.asterPaletteFor
 import com.adong.adchat.ui.theme.AsterSpring
 import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.LocalThemeDark
@@ -137,7 +139,11 @@ internal fun ClawdGreetingMascotStage(
 ) {
     val context = LocalContext.current
     val night = LocalThemeDark.current
-    val motionEnabled = LocalAsterMotionEnabled.current
+    val mode = rememberClawdMode()
+    if (!mode.showGreeting) return
+    // Static mode still accepts taps to cycle the greeting and swipes to change its look.
+    val quiet = mode == ClawdMode.Quiet || !LocalAsterMotionEnabled.current
+    val motionEnabled = !quiet
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
     val d = density.density
@@ -152,8 +158,8 @@ internal fun ClawdGreetingMascotStage(
     val bundle by produceState(ClawdBundleCache.cached, context.applicationContext) {
         value = ClawdBundleCache.load(context.applicationContext)
     }
-    val pixelFont by produceState(ClawdPixelFontCache.cached, context.applicationContext) {
-        value = ClawdPixelFontCache.load(context.applicationContext)
+    val pixelFont by produceState(ClawdPixelFontCache.cached, context.applicationContext, quiet) {
+        if (!quiet) value = ClawdPixelFontCache.load(context.applicationContext)
     }
     val rig = bundle?.rig
 
@@ -207,13 +213,15 @@ internal fun ClawdGreetingMascotStage(
         notifyBrainChanged()
     }
 
-    LaunchedEffect(compact, rig) {
+    LaunchedEffect(compact, rig, quiet) {
+        if (quiet) return@LaunchedEffect
         brain.onComposerFocusChanged(compact, SystemClock.elapsedRealtime(), rig)
         notifyBrainChanged()
     }
 
     // 通过 snapshotFlow 监听草稿末尾标点，不让 EmptyChat 或 ChatScreen 随打字重组
-    LaunchedEffect(rig) {
+    ForegroundEffect(rig, quiet) {
+        if (quiet) return@ForegroundEffect
         snapshotFlow { latestDraftProvider() }
             .distinctUntilChanged()
             .collect { draft ->
@@ -223,7 +231,8 @@ internal fun ClawdGreetingMascotStage(
             }
     }
 
-    DisposableEffect(controller, rig) {
+    DisposableEffect(controller, rig, quiet) {
+        if (quiet) return@DisposableEffect onDispose { }
         controller.onGreetingTapped = {
             brain.onGreetingTapped(SystemClock.elapsedRealtime(), rig)
             notifyBrainChanged()
@@ -252,6 +261,10 @@ internal fun ClawdGreetingMascotStage(
     }
 
     fun triggerTap() {
+        if (quiet) {
+            latestOnCycleGreeting()
+            return
+        }
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         triggerBouncePop()
         val reaction = brain.onTap(SystemClock.elapsedRealtime(), rig)
@@ -262,6 +275,7 @@ internal fun ClawdGreetingMascotStage(
     }
 
     fun triggerPet() {
+        if (quiet) return
         haptics.performHapticFeedback(HapticFeedbackType.LongPress)
         triggerBouncePop()
         brain.onPet(SystemClock.elapsedRealtime(), rig)
@@ -269,7 +283,7 @@ internal fun ClawdGreetingMascotStage(
     }
 
     fun triggerCycleLook(step: Int) {
-        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (!quiet) haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         triggerBouncePop()
         val chosen = brain.cycleLook(SystemClock.elapsedRealtime(), rig, step)
         lookStore.savePinnedLook(chosen)
@@ -305,7 +319,7 @@ internal fun ClawdGreetingMascotStage(
                             true
                         }
                     }
-                    .pointerInput(rig) {
+                    .pointerInput(rig, quiet) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             down.consume()
@@ -402,7 +416,7 @@ internal fun ClawdGreetingMascotStage(
                         cellDp = animatedCellDp,
                         night = night,
                         motionEnabled = motionEnabled,
-                        allowAmbient = !compact,
+                        allowAmbient = !compact && !quiet,
                         touchSquashX = { touchSquashX.value },
                         touchSquashY = { touchSquashY.value },
                     )
@@ -411,7 +425,7 @@ internal fun ClawdGreetingMascotStage(
         }
 
         // 右侧平时完全留白；仅在大 Clawd 开口说话时，弹出复古像素风格对话框 + 12px 像素字体
-        val whisperText = brainSnapshot.whisper
+        val whisperText = brainSnapshot.whisper.takeUnless { quiet }
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -551,7 +565,8 @@ private fun GreetingClawdCanvas(
     touchSquashX: () -> Float,
     touchSquashY: () -> Float,
 ) {
-    val nightInkArgb = remember { AsterPaletteDark.ink.copy(alpha = 0.88f).toArgb() }
+    val family = LocalThemeFamily.current
+    val nightInkArgb = remember(family) { asterPaletteFor(family, dark = true).ink.copy(alpha = 0.88f).toArgb() }
     val palArgb = remember(night, nightInkArgb, rig) {
         rig.pal.mapValues { (ch, v) ->
             if (night && (ch == "e" || ch == "k")) nightInkArgb else ClawdLoader.colorArgb(v)
@@ -588,6 +603,13 @@ private fun GreetingClawdCanvas(
     val latestOnSnapshotSync by rememberUpdatedState(onSnapshotSync)
 
     ForegroundEffect(rig, palArgb, motionEnabled) {
+        if (!motionEnabled) {
+            sampled = SampledGreetingFrame(
+                staticRestFrame(rig, spriteCache, win, symPivot),
+                CostumeAnchor(0f, 6f, 0f, 8f, false),
+            )
+            return@ForegroundEffect
+        }
         var lastFrameAtMs = 0L
         var idleEnteredAtMs = -1L
         var lastIdleWakeMs = -1L
@@ -595,12 +617,6 @@ private fun GreetingClawdCanvas(
         fun renderNow(nowMs: Long): SampledGreetingFrame {
             val st = brain.state
             val clipId = st.clipId
-            if (!motionEnabled && clipId == null) {
-                return SampledGreetingFrame(
-                    staticRestFrame(rig, spriteCache, win, symPivot),
-                    CostumeAnchor(0f, 6f, 0f, 8f, false),
-                )
-            }
             if (clipId == null) {
                 if (idleEnteredAtMs < 0L) idleEnteredAtMs = nowMs
                 val idleElapsed = (nowMs - idleEnteredAtMs).coerceAtLeast(0L)
@@ -637,18 +653,6 @@ private fun GreetingClawdCanvas(
             val st = brain.state
             val sigP = st.signatureProgressAt(checkNow)
             val isPureIdle = st.clipId == null && sigP < 0f
-
-            if (!motionEnabled) {
-                sampled = SampledGreetingFrame(
-                    staticRestFrame(rig, spriteCache, win, symPivot),
-                    CostumeAnchor(0f, 6f, 0f, 8f, false),
-                )
-                signatureProgress = -1f
-                val sleepMs = brainNextWait.coerceAtLeast(16L)
-                val woke = withTimeoutOrNull(sleepMs) { wakeChannel.receive() } != null
-                if (woke && SystemClock.elapsedRealtime() == checkNow) yield()
-                continue
-            }
 
             if (isPureIdle) {
                 if (idleEnteredAtMs < 0L) idleEnteredAtMs = checkNow

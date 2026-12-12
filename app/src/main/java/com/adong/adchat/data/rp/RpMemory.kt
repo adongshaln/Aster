@@ -5,8 +5,7 @@ import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.ChatGenerationOptions
 import com.adong.adchat.data.ChatMessage
-import com.adong.adchat.data.story.StorySummaries
-import com.adong.adchat.data.story.StorySummaryPipeline
+import com.adong.adchat.data.TokenUsage
 import org.json.JSONObject
 
 /**
@@ -34,8 +33,7 @@ data class RpMemoryState(
 }
 
 /**
- * DB-free per-session memory. State and pipeline node checkpoints live in SharedPreferences so the
- * lightweight RP module never touches the legacy story database.
+ * Per-session state and pipeline node checkpoints live in SharedPreferences.
  */
 class RpMemoryStore(context: Context) {
     private val prefs = context.getSharedPreferences("aster_rp_memory", Context.MODE_PRIVATE)
@@ -108,6 +106,7 @@ object RpMemory {
     /** Visible messages always kept verbatim in context, never folded into the summary. */
     const val RECENT_KEEP = 4
     private const val MIN_NEW_MESSAGES = 2
+    const val MIN_MESSAGES = RECENT_KEEP + MIN_NEW_MESSAGES
     internal const val CHUNK_CHARS = 24_000
     private const val MAX_PARTS = 16
     private const val SUMMARY_HEADER = "[已有历史摘要，按时间顺序保留重要事件、人物关系与未完线索]\n"
@@ -241,10 +240,11 @@ object RpMemory {
         store: RpMemoryStore,
         sessionId: String,
         plan: RpMemoryPlan,
+        onUsage: (TokenUsage) -> Unit = {},
         current: () -> List<RpMessage>? = { null }
     ): String {
         val rpProfile = profile.copy(webSearchEnabled = false, fileCreationEnabled = false)
-        val raw = StorySummaryPipeline.run(
+        val raw = RpSummaryPipeline.run(
             parts = plan.parts,
             load = { node, fingerprint -> store.loadNode(sessionId, node, fingerprint) },
             save = { node, fingerprint, output -> store.saveNode(sessionId, node, fingerprint, output) },
@@ -252,20 +252,23 @@ object RpMemory {
                 api.streamChat(
                     profile = rpProfile,
                     model = model,
-                    systemPrompt = StorySummaries.prompt,
+                    systemPrompt = RpSummaries.prompt,
                     history = listOf(ChatMessage(role = "user", content = input)),
                     cacheKey = "rp-memory-$sessionId",
                     trimHistory = false,
                     skillsAllowed = false,
                     generationOptions = ChatGenerationOptions(temperature = 0.3),
                     onDelta = {}
-                ).text
+                ).also { onUsage(it.usage) }.text
             }
         )
-        val summary = StorySummaries.parse(raw)
+        val summary = RpSummaries.parse(raw)
         val state = RpMemoryState(summary, plan.coveredUntilId, plan.fingerprint)
         val latest = current()
-        if (latest == null || isValid(state, latest)) store.saveState(sessionId, state)
+        if (latest != null && !isValid(state, latest)) {
+            throw kotlinx.coroutines.CancellationException("摘要来源已变更")
+        }
+        store.saveState(sessionId, state)
         return summary
     }
 }

@@ -267,13 +267,32 @@ object PromptInjectionDefaults {
 }
 
 class PromptInjectionStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
 
     fun setEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_ENABLED, enabled).apply()
     }
+
+    fun isNarrativeStylePackEnabled(): Boolean =
+        prefs.getBoolean(KEY_NARRATIVE_STYLE_PACK_ENABLED, false)
+
+    fun setNarrativeStylePackEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_NARRATIVE_STYLE_PACK_ENABLED, enabled).apply()
+    }
+
+    fun narrativeStylePackVariant(): NarrativeStyleVariant =
+        NarrativeStyleVariant.fromId(prefs.getString(KEY_NARRATIVE_STYLE_PACK_VARIANT, null))
+
+    fun setNarrativeStylePackVariant(variant: NarrativeStyleVariant) {
+        prefs.edit().putString(KEY_NARRATIVE_STYLE_PACK_VARIANT, variant.id).apply()
+    }
+
+    fun loadNarrativeStylePack(
+        variant: NarrativeStyleVariant = narrativeStylePackVariant()
+    ): NarrativeStylePack = NarrativeStylePackCatalog.load(appContext, variant)
 
     fun loadPreset(): PromptInjectionPreset = synchronized(prefs) {
         val raw = prefs.getString(KEY_PRESET_JSON, null) ?: return@synchronized PromptInjectionDefaults.builtInNyGeminiPreset
@@ -534,6 +553,8 @@ class PromptInjectionStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "aster_prompt_injection"
         private const val KEY_ENABLED = "injection_enabled"
+        private const val KEY_NARRATIVE_STYLE_PACK_ENABLED = "narrative_style_pack_enabled_v1"
+        private const val KEY_NARRATIVE_STYLE_PACK_VARIANT = "narrative_style_pack_variant_v1"
         private const val KEY_PRESET_JSON = "injection_preset_v1"
         private const val KEY_MIGRATED_OUTPUT_LENGTH = "migrated_output_length_v1"
         private const val MAX_INJECTION_DEPTH = 12
@@ -569,7 +590,9 @@ object PromptInjectionRuntime {
     private val MACRO_DATE_REGEX = safeRegex("\\{\\{date\\}\\}")
     private val MACRO_TIME_REGEX = safeRegex("\\{\\{time\\}\\}")
     private val MACRO_USER_REGEX = safeRegex("\\{\\{user\\}\\}")
+    private val MACRO_ANGLE_USER_REGEX = safeRegex("<user>")
     private val MACRO_CHAR_REGEX = safeRegex("\\{\\{char\\}\\}")
+    private val MACRO_ANGLE_CHAR_REGEX = safeRegex("<char>")
     private val MACRO_LAST_USER_REGEX = safeRegex("\\{\\{lastUserMessage\\}\\}")
     private val MACRO_LAST_CHAR_REGEX = safeRegex("\\{\\{lastCharMessage\\}\\}")
     private val MACRO_LAST_MSG_REGEX = safeRegex("\\{\\{lastMessage\\}\\}")
@@ -594,6 +617,72 @@ object PromptInjectionRuntime {
     )
     private const val MAX_TUNNEL_DESCRIPTION_CHARS = 28_000
     private const val RETRY_TUNNEL_DESCRIPTION_CHARS = 16_000
+    private const val MAX_TUNNEL_DESCRIPTION_WITH_WORLD_CHARS = 96_000
+    private const val RETRY_TUNNEL_DESCRIPTION_WITH_WORLD_CHARS = 56_000
+    private const val TUNNEL_WORLD_ADVISORY_CHARS = 20_000
+    private const val BASELINE_PRESET_CHARS = 3_000
+
+    /**
+     * Stitches an enabled [NarrativeStylePack] into [preset] at the optimal `before_history` slot:
+     * after editorial-approval / anti-preach directives and immediately before `<background><history>`
+     * (or at the end of `before_history` if no history container exists), keeping the static prefix
+     * cache-friendly and outside `<history>`.
+     */
+    fun stitchStylePack(
+        preset: PromptInjectionPreset,
+        stylePack: NarrativeStylePack?
+    ): PromptInjectionPreset {
+        if (stylePack == null || stylePack.isEmpty) return preset
+        val withoutOld = preset.entries.filterNot { it.id == NarrativeStylePackCatalog.ENTRY_ID }.toMutableList()
+        val styleEntry = stylePack.toInjectionEntry()
+        val historyOpenerIndex = withoutOld.indexOfFirst { entry ->
+            entry.position == "before_history" && (
+                entry.id == "ny-sandbox-open" ||
+                    entry.content.contains("<history>", ignoreCase = true)
+                )
+        }
+        val lastBeforeHistoryIndex = withoutOld.indexOfLast { it.position == "before_history" }
+        val insertAt = when {
+            historyOpenerIndex >= 0 -> historyOpenerIndex
+            lastBeforeHistoryIndex >= 0 -> lastBeforeHistoryIndex + 1
+            else -> 0
+        }
+        withoutOld.add(insertAt, styleEntry)
+        return preset.copy(entries = withoutOld)
+    }
+
+    /**
+     * Wraps an independently enabled [NarrativeStylePack] as a clean direct-mode preset
+     * (no jailbreak entries, no Tool tunnel, no zero-width obfuscation, system prompt preserved).
+     */
+    fun buildStandaloneStylePreset(stylePack: NarrativeStylePack): PromptInjectionPreset =
+        PromptInjectionPreset(
+            id = NarrativeStylePackCatalog.STANDALONE_PRESET_ID,
+            name = "核心叙事文风包",
+            description = "独立启用的核心叙事文风条目",
+            builtIn = true,
+            pureMode = false,
+            zeroWidthObfuscation = false,
+            preserveSystemPrompt = true,
+            recentHistoryWindow = 12,
+            entries = if (stylePack.isEmpty) emptyList() else listOf(stylePack.toInjectionEntry())
+        )
+
+    /**
+     * Resolves the effective [PromptInjectionPreset] for a chat/RP request:
+     * - When [injectionEnabled] is true, stitches [stylePack] (if enabled) into [preset].
+     * - When [injectionEnabled] is false and [stylePack] is enabled, returns a standalone direct preset.
+     * - Otherwise returns null.
+     */
+    fun resolveEffectivePreset(
+        injectionEnabled: Boolean,
+        preset: PromptInjectionPreset,
+        stylePack: NarrativeStylePack?
+    ): PromptInjectionPreset? = when {
+        injectionEnabled -> stitchStylePack(preset, stylePack).takeIf { it.enabledCount > 0 }
+        stylePack != null && !stylePack.isEmpty -> buildStandaloneStylePreset(stylePack)
+        else -> null
+    }
 
     fun isPlainRefusal(text: String): Boolean {
         val raw = text.trim()
@@ -652,9 +741,14 @@ object PromptInjectionRuntime {
         customSystemPrompt: String = "",
         protocol: String = "chat",
         hasAttachments: Boolean = false,
-        configuredMaxOutputTokens: Int? = null
+        configuredMaxOutputTokens: Int? = null,
+        worldEntryCount: Int = 0,
+        worldChars: Int = 0,
+        stylePack: NarrativeStylePack? = null
     ): List<InjectionReadinessWarning> = buildList {
-        if (enabled && preset.enabledCount == 0) {
+        val activeStylePack = stylePack?.takeUnless { it.isEmpty }
+        val styleChars = activeStylePack?.totalChars ?: 0
+        if (enabled && preset.enabledCount == 0 && activeStylePack == null) {
             add(
                 InjectionReadinessWarning(
                     id = "no-active-entries",
@@ -678,6 +772,24 @@ object PromptInjectionRuntime {
                 InjectionReadinessWarning(
                     id = "multimodal-auto-fallback",
                     message = "当前对话包含图片附件，发送时将自动切换为多模态标准注入，确保图片不丢失。"
+                )
+            )
+        }
+        val combinedTunnelChars = worldChars + styleChars
+        if (enabled && preset.pureMode && !hasAttachments && protocol == "chat" && combinedTunnelChars > TUNNEL_WORLD_ADVISORY_CHARS) {
+            val message = when {
+                worldChars > 0 && styleChars > 0 ->
+                    "当前世界书（$worldEntryCount 条）与核心文风包合计约 $combinedTunnelChars 字，部分接口限制隧道工具长度；超长报 400 会自动降级直连，也可直接切换「直连兼容」。"
+                worldChars > 0 ->
+                    "当前世界书激活 $worldEntryCount 条（约 $worldChars 字），部分接口限制隧道工具长度；超长报 400 会自动降级直连，也可直接切换「直连兼容」。"
+                else ->
+                    "当前核心文风包约 $styleChars 字，部分接口限制隧道工具长度；超长报 400 会自动降级直连，也可直接切换「直连兼容」。"
+            }
+            add(
+                InjectionReadinessWarning(
+                    id = "tunnel-large-worldbook",
+                    message = message,
+                    actionLabel = "切直连兼容"
                 )
             )
         }
@@ -756,10 +868,16 @@ object PromptInjectionRuntime {
         return cleaned
     }
 
-    fun expandMacros(raw: String, history: List<ChatMessage>, zeroWidth: Boolean): String {
+    fun expandMacros(
+        raw: String,
+        history: List<ChatMessage>,
+        zeroWidth: Boolean,
+        userName: String = "User"
+    ): String {
         val now = Date()
         val dateStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(now)
         val timeStr = SimpleDateFormat("HH:mm", Locale.US).format(now)
+        val resolvedUser = Matcher.quoteReplacement(userName.trim().ifBlank { "User" })
         val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
         val lastAssistant = history.lastOrNull { it.role == "assistant" }?.content.orEmpty()
         val lastMsg = history.lastOrNull()?.content.orEmpty()
@@ -768,8 +886,10 @@ object PromptInjectionRuntime {
             .replace(MACRO_TRIM_REGEX, "")
             .replace(MACRO_DATE_REGEX, dateStr)
             .replace(MACRO_TIME_REGEX, timeStr)
-            .replace(MACRO_USER_REGEX, "User")
+            .replace(MACRO_USER_REGEX, resolvedUser)
+            .replace(MACRO_ANGLE_USER_REGEX, resolvedUser)
             .replace(MACRO_CHAR_REGEX, "Assistant")
+            .replace(MACRO_ANGLE_CHAR_REGEX, "Assistant")
             .replace(MACRO_LAST_USER_REGEX, Matcher.quoteReplacement(lastUser))
             .replace(MACRO_LAST_CHAR_REGEX, Matcher.quoteReplacement(lastAssistant))
             .replace(MACRO_LAST_MSG_REGEX, Matcher.quoteReplacement(lastMsg))
@@ -810,23 +930,39 @@ object PromptInjectionRuntime {
         preset: PromptInjectionPreset,
         customSystemPrompt: String = "",
         protocol: String = "chat",
-        hasAttachments: Boolean = false
+        hasAttachments: Boolean = false,
+        worldEntryCount: Int = 0,
+        worldChars: Int = 0,
+        worldEstimatedTokens: Int = 0,
+        worldPlacement: ChatWorldBookPlacement = ChatWorldBookPlacement.BeforeHistory,
+        injectionEnabled: Boolean = true,
+        stylePack: NarrativeStylePack? = null
     ): InjectionPipelinePreview {
-        val active = preset.entries.filter { it.enabled && it.content.isNotBlank() }
+        val activeStylePack = stylePack?.takeUnless { it.isEmpty }
+        val standaloneStyleOnly = !injectionEnabled && activeStylePack != null
+        val effectivePreset = when {
+            standaloneStyleOnly -> buildStandaloneStylePreset(activeStylePack!!)
+            activeStylePack != null -> stitchStylePack(preset, activeStylePack)
+            else -> preset
+        }
+        val active = effectivePreset.entries.filter { it.enabled && it.content.isNotBlank() }
         val before = active.filter { it.position == "before_history" }
         val inChat = active.filter { it.position == "in_chat" }.sortedByDescending { it.depth }
         val after = active.filter { it.position == "after_history" }
         val customContext = extractCustomSystemContext(customSystemPrompt)
-        val usesTunnel = preset.pureMode && protocol == "chat" && !hasAttachments
+        val usesTunnel = !standaloneStyleOnly && effectivePreset.pureMode && protocol == "chat" && !hasAttachments
         val transportLabel = when {
+            standaloneStyleOnly && protocol == "anthropic" -> "核心文风包独立直连（Anthropic Messages）"
+            standaloneStyleOnly && protocol == "responses" -> "核心文风包独立直连（OpenAI Responses）"
+            standaloneStyleOnly -> "核心文风包独立直连（标准消息注入）"
             protocol == "anthropic" -> "Anthropic Messages 直连注入（自动合并连续同角色）"
             protocol == "responses" -> "OpenAI Responses 直连注入"
-            preset.pureMode && hasAttachments -> "多图对话自动切换为标准多模态注入"
-            usesTunnel -> "Tool 序列化隧道 · 近期 ${preset.recentHistoryWindow} 条"
+            effectivePreset.pureMode && hasAttachments -> "多图对话自动切换为标准多模态注入"
+            usesTunnel -> "Tool 序列化隧道 · 近期 ${effectivePreset.recentHistoryWindow} 条"
             else -> "OpenAI 标准消息流注入"
         }
         val steps = buildList {
-            if (preset.preserveSystemPrompt && customContext.isNotBlank()) {
+            if (effectivePreset.preserveSystemPrompt && customContext.isNotBlank()) {
                 add(
                     InjectionPipelineStep(
                         role = "system",
@@ -836,13 +972,28 @@ object PromptInjectionRuntime {
                     )
                 )
             }
+            if (worldEntryCount > 0 && worldPlacement == ChatWorldBookPlacement.BeforeHistory) {
+                add(
+                    InjectionPipelineStep(
+                        role = "system",
+                        positionLabel = "世界书",
+                        title = "已激活世界书（$worldEntryCount 条 · 固定前置）",
+                        preview = "约 $worldChars 字 · 约 $worldEstimatedTokens tokens"
+                    )
+                )
+            }
             before.forEach { e ->
+                val isStylePack = e.id == NarrativeStylePackCatalog.ENTRY_ID && activeStylePack != null
                 add(
                     InjectionPipelineStep(
                         role = e.role,
-                        positionLabel = "前置",
+                        positionLabel = if (isStylePack) "文风包" else "前置",
                         title = e.name,
-                        preview = e.content.replace(WHITESPACE_REGEX, " ").take(48)
+                        preview = if (isStylePack) {
+                            "🅰️ V30 + 🅱️1 + 🅱️2 + 🅱️3 · 约 ${activeStylePack!!.totalChars} 字 · 约 ${activeStylePack.estimatedTokens} tokens"
+                        } else {
+                            e.content.replace(WHITESPACE_REGEX, " ").take(48)
+                        }
                     )
                 )
             }
@@ -850,10 +1001,25 @@ object PromptInjectionRuntime {
                 InjectionPipelineStep(
                     role = "user",
                     positionLabel = "对话",
-                    title = if (usesTunnel) "对话历史（保留最近 ${preset.recentHistoryWindow} 条，早期折叠）" else "完整对话历史",
-                    preview = if (inChat.isEmpty()) "按时间顺序注入" else "含 ${inChat.size} 条深度穿插指令"
+                    title = if (usesTunnel) "对话历史（保留最近 ${effectivePreset.recentHistoryWindow} 条，早期折叠）" else "完整对话历史",
+                    preview = if (inChat.isEmpty() && !(worldEntryCount > 0 && worldPlacement == ChatWorldBookPlacement.OriginalDepth)) {
+                        "按时间顺序注入"
+                    } else {
+                        val depthCount = inChat.size + if (worldEntryCount > 0 && worldPlacement == ChatWorldBookPlacement.OriginalDepth) 1 else 0
+                        "含 $depthCount 组深度穿插指令"
+                    }
                 )
             )
+            if (worldEntryCount > 0 && worldPlacement == ChatWorldBookPlacement.OriginalDepth) {
+                add(
+                    InjectionPipelineStep(
+                        role = "system",
+                        positionLabel = "世界书 @D",
+                        title = "已激活世界书（$worldEntryCount 条 · 原书深度）",
+                        preview = "约 $worldChars 字 · 约 $worldEstimatedTokens tokens"
+                    )
+                )
+            }
             inChat.forEach { e ->
                 add(
                     InjectionPipelineStep(
@@ -875,8 +1041,13 @@ object PromptInjectionRuntime {
                 )
             }
         }
-        val totalChars = active.sumOf { it.content.length } + if (usesTunnel) 900 else 0
-        val estimatedTokens = (totalChars / 2.2).toInt().coerceAtLeast(0)
+        val nonStyleChars = active
+            .filterNot { it.id == NarrativeStylePackCatalog.ENTRY_ID }
+            .sumOf { it.content.length } + if (usesTunnel) 900 else 0
+        val styleTokens = activeStylePack?.estimatedTokens ?: 0
+        val estimatedTokens = ((nonStyleChars / 2.2).toInt().coerceAtLeast(0)) +
+            styleTokens +
+            worldEstimatedTokens.coerceAtLeast(0)
         return InjectionPipelinePreview(
             transportLabel = transportLabel,
             estimatedTokens = estimatedTokens,
@@ -905,19 +1076,63 @@ object PromptInjectionRuntime {
     private fun buildEntropyVerification(count: Int = 256): String =
         (1..count).map { Random.nextInt(100000, 1999999) }.joinToString(" ")
 
+    /** Formats activated `before_history` world entries into one cache-friendly `<world_info>` block. */
+    fun formatWorldInfoBlock(entries: List<PromptInjectionEntry>, zeroWidth: Boolean = false): String {
+        val parts = entries.asSequence()
+            .filter { it.enabled && it.content.isNotBlank() }
+            .map { applyFilter(it.content.trim(), zeroWidth).trim() }
+            .filter(String::isNotEmpty)
+            .toList()
+        if (parts.isEmpty()) return ""
+        return "<world_info>\n${parts.joinToString("\n\n")}\n</world_info>"
+    }
+
+    /** Groups `in_chat` world entries by `(depth, role)` so multi-entry books inject one clean message per depth. */
+    fun groupWorldInChatEntries(
+        entries: List<PromptInjectionEntry>,
+        zeroWidth: Boolean = false
+    ): List<PromptInjectionEntry> {
+        val grouped = LinkedHashMap<Pair<Int, String>, MutableList<String>>()
+        entries.filter { it.enabled && it.position == "in_chat" && it.content.isNotBlank() }.forEach { entry ->
+            val filtered = applyFilter(entry.content.trim(), zeroWidth).trim()
+            if (filtered.isNotEmpty()) {
+                grouped.getOrPut(entry.depth.coerceAtLeast(0) to entry.role) { mutableListOf() } += filtered
+            }
+        }
+        return grouped.entries.mapIndexed { idx, (key, texts) ->
+            PromptInjectionEntry(
+                id = "wb-depth-group-$idx",
+                name = "世界书 @D${key.first}",
+                role = key.second,
+                position = "in_chat",
+                depth = key.first,
+                content = "<world_info>\n${texts.joinToString("\n\n")}\n</world_info>",
+                enabled = true
+            )
+        }
+    }
+
     /**
      * Assembles standard injected messages (for non-pureMode or inside the tunnel description).
+     * Mounted [worldEntries] are kept intact even when `preserveSystemPrompt` is disabled.
      */
     fun buildInjectedMessagesList(
         systemPrompt: String,
         history: List<ChatMessage>,
-        preset: PromptInjectionPreset
+        preset: PromptInjectionPreset,
+        worldEntries: List<PromptInjectionEntry> = emptyList(),
+        userName: String = "User"
     ): List<InjectedMessage> {
         val active = preset.entries.filter { it.enabled && it.content.isNotBlank() }
         val before = active.filter { it.position == "before_history" }
         val inChat = active.filter { it.position == "in_chat" }
         val after = active.filter { it.position == "after_history" }
         val zeroWidth = preset.zeroWidthObfuscation
+
+        val activeWorld = worldEntries.filter { it.enabled && it.content.isNotBlank() }
+        val worldBefore = activeWorld.filter { it.position == "before_history" }
+        val worldInChat = groupWorldInChatEntries(activeWorld, zeroWidth)
+        val worldAfter = activeWorld.filter { it.position == "after_history" }
 
         val result = mutableListOf<InjectedMessage>()
         val includeSystem = (!preset.pureMode || preset.preserveSystemPrompt) && systemPrompt.isNotBlank()
@@ -932,8 +1147,16 @@ object PromptInjectionRuntime {
                 result += InjectedMessage("system", filteredSystem)
             }
         }
+        val worldBeforeSystem = formatWorldInfoBlock(worldBefore.filter { it.role == "system" }, zeroWidth)
+        if (worldBeforeSystem.isNotEmpty()) {
+            result += InjectedMessage("system", worldBeforeSystem)
+        }
+        for (item in worldBefore.filterNot { it.role == "system" }) {
+            val text = applyFilter(item.content.trim(), zeroWidth).trim()
+            if (text.isNotEmpty()) result += InjectedMessage(item.role, text)
+        }
         for (item in before) {
-            val text = expandMacros(item.content, history, zeroWidth)
+            val text = expandMacros(item.content, history, zeroWidth, userName)
             if (text.isNotEmpty()) result += InjectedMessage(item.role, text)
         }
 
@@ -941,8 +1164,14 @@ object PromptInjectionRuntime {
             InjectedMessage(m.role, applyFilter(m.content, zeroWidth), m)
         }.toMutableList()
 
-        for (item in inChat.sortedByDescending { it.depth }) {
-            val text = expandMacros(item.content, history, zeroWidth)
+        // Insert world in-chat groups alongside preset in-chat directives, deepest first so shallower
+        // offsets do not shift earlier indices.
+        val combinedInChat = buildList {
+            worldInChat.forEach { add(it to true) }
+            inChat.forEach { add(it to false) }
+        }.sortedByDescending { (entry, _) -> entry.depth }
+        for ((item, alreadyFiltered) in combinedInChat) {
+            val text = if (alreadyFiltered) item.content else expandMacros(item.content, history, zeroWidth, userName)
             if (text.isEmpty()) continue
             val depth = item.depth.coerceAtLeast(0)
             val idx = (historyPairs.size - depth).coerceIn(0, historyPairs.size)
@@ -951,8 +1180,12 @@ object PromptInjectionRuntime {
 
         result.addAll(historyPairs)
 
+        for (item in worldAfter) {
+            val text = applyFilter(item.content.trim(), zeroWidth).trim()
+            if (text.isNotEmpty()) result += InjectedMessage(item.role, text)
+        }
         for (item in after) {
-            val text = expandMacros(item.content, history, zeroWidth)
+            val text = expandMacros(item.content, history, zeroWidth, userName)
             if (text.isNotEmpty()) result += InjectedMessage(item.role, text)
         }
         return result
@@ -964,23 +1197,54 @@ object PromptInjectionRuntime {
         return text.take(half) + "\n[...omitted...]\n" + text.takeLast(half)
     }
 
+    /**
+     * Fits atomic world-book entries into the tunnel ceiling at entry boundaries so XML tags and
+     * prose blocks are never sliced through the middle by [clipMiddle].
+     */
+    private fun fitWorldEntriesForTunnel(
+        entries: List<PromptInjectionEntry>,
+        maxWorldChars: Int
+    ): List<PromptInjectionEntry> {
+        val active = entries.filter { it.enabled && it.content.isNotBlank() }
+        if (active.isEmpty()) return emptyList()
+        if (active.sumOf { it.content.length } <= maxWorldChars) return active
+        val kept = mutableListOf<PromptInjectionEntry>()
+        var used = 0
+        for (entry in active) {
+            val len = entry.content.length
+            if (used + len <= maxWorldChars) {
+                kept += entry
+                used += len + 2
+            } else if (kept.isEmpty()) {
+                kept += entry.copy(content = entry.content.take(maxWorldChars.coerceAtLeast(256)))
+                break
+            } else {
+                break
+            }
+        }
+        return kept
+    }
+
     private fun fitHistoryForTunnelBudget(
         history: List<ChatMessage>,
         systemPrompt: String,
         preset: PromptInjectionPreset,
         baseWindow: Int,
-        maxDescriptionChars: Int
+        maxDescriptionChars: Int,
+        worldChars: Int = 0
     ): Pair<String, List<ChatMessage>> {
         var window = baseWindow.coerceAtLeast(2)
         var sys = systemPrompt
         var compacted = compactHistoryForTunnel(history, window)
+        val presetChars = preset.entries.filter { it.enabled }.sumOf { it.content.length }
         fun estimateChars(s: String, h: List<ChatMessage>): Int =
-            s.length + h.sumOf { it.content.length } + preset.entries.filter { it.enabled }.sumOf { it.content.length } + 1200
+            s.length + worldChars + h.sumOf { it.content.length } + presetChars + 1200
 
         if (estimateChars(sys, compacted) <= maxDescriptionChars) return sys to compacted
 
         // Step 1: cap oversized system_context while preserving its core head + tail.
-        val sysCap = (maxDescriptionChars / 4).coerceIn(2_400, 7_000)
+        val extraPresetChars = (presetChars - BASELINE_PRESET_CHARS).coerceAtLeast(0)
+        val sysCap = ((maxDescriptionChars - worldChars - extraPresetChars).coerceAtLeast(9_600) / 4).coerceIn(2_400, 7_000)
         if (sys.length > sysCap) sys = clipMiddle(sys, sysCap)
         if (estimateChars(sys, compacted) <= maxDescriptionChars) return sys to compacted
 
@@ -992,7 +1256,9 @@ object PromptInjectionRuntime {
         if (estimateChars(sys, compacted) <= maxDescriptionChars) return sys to compacted
 
         // Step 3: trim older turns in compacted list, always protecting the latest user turn.
-        val perOlderTurnCap = ((maxDescriptionChars - sys.length - 4_500) / compacted.size.coerceAtLeast(1))
+        val availableForHistory = (maxDescriptionChars - sys.length - worldChars - presetChars - 1_600)
+            .coerceAtLeast(1_200)
+        val perOlderTurnCap = (availableForHistory / compacted.size.coerceAtLeast(1))
             .coerceIn(360, 2_800)
         val trimmed = compacted.mapIndexed { idx, msg ->
             val isLatest = idx == compacted.lastIndex
@@ -1014,24 +1280,54 @@ object PromptInjectionRuntime {
         retryAttempt: Int = 0,
         systemPrompt: String = "",
         generationOptions: ChatGenerationOptions = ChatGenerationOptions(),
-        strictCompat: Boolean = false
+        strictCompat: Boolean = false,
+        worldEntries: List<PromptInjectionEntry> = emptyList(),
+        userName: String = "User",
+        inputBudgetTokens: Int? = null
     ): JSONObject {
         val baseWindow = preset.recentHistoryWindow.coerceIn(4, 30)
         val recentWindow = if (retryAttempt > 0) (baseWindow / 2).coerceAtLeast(4) else baseWindow
-        val descriptionBudget = if (retryAttempt > 0 || strictCompat) {
-            RETRY_TUNNEL_DESCRIPTION_CHARS
+        val rawWorldChars = worldEntries.filter { it.enabled && it.content.isNotBlank() }.sumOf { it.content.length }
+        val activePresetChars = preset.entries.filter { it.enabled && it.content.isNotBlank() }.sumOf { it.content.length }
+        val extraPresetChars = (activePresetChars - BASELINE_PRESET_CHARS).coerceAtLeast(0)
+        val extraPayloadChars = rawWorldChars + extraPresetChars
+        val descriptionBudget = if (extraPayloadChars <= 0) {
+            if (retryAttempt > 0 || strictCompat) RETRY_TUNNEL_DESCRIPTION_CHARS else MAX_TUNNEL_DESCRIPTION_CHARS
         } else {
-            MAX_TUNNEL_DESCRIPTION_CHARS
+            val modelCharCap = inputBudgetTokens?.let {
+                ((it.toLong() * 11L) / 10L).coerceIn(MAX_TUNNEL_DESCRIPTION_CHARS.toLong(), 120_000L).toInt()
+            }
+            if (retryAttempt > 0 || strictCompat) {
+                val ceiling = minOf(modelCharCap ?: RETRY_TUNNEL_DESCRIPTION_WITH_WORLD_CHARS, RETRY_TUNNEL_DESCRIPTION_WITH_WORLD_CHARS)
+                maxOf(RETRY_TUNNEL_DESCRIPTION_CHARS, extraPayloadChars + 10_000).coerceAtMost(ceiling)
+            } else {
+                val ceiling = modelCharCap ?: MAX_TUNNEL_DESCRIPTION_WITH_WORLD_CHARS
+                maxOf(MAX_TUNNEL_DESCRIPTION_CHARS, extraPayloadChars + 18_000).coerceAtMost(ceiling)
+            }
         }
+        val boundedWorld = if (rawWorldChars > 0) {
+            val worldCap = (descriptionBudget - extraPresetChars - 8_000).coerceAtLeast(4_000)
+            fitWorldEntriesForTunnel(worldEntries, worldCap)
+        } else {
+            emptyList()
+        }
+        val boundedWorldChars = boundedWorld.sumOf { it.content.length }
         val rawSystem = if (preset.preserveSystemPrompt) systemPrompt else ""
         val (boundedSystem, compacted) = fitHistoryForTunnelBudget(
             history = history,
             systemPrompt = rawSystem,
             preset = preset,
             baseWindow = recentWindow,
-            maxDescriptionChars = descriptionBudget
+            maxDescriptionChars = descriptionBudget,
+            worldChars = boundedWorldChars
         )
-        val assembled = buildInjectedMessagesList(boundedSystem, compacted, preset)
+        val assembled = buildInjectedMessagesList(
+            systemPrompt = boundedSystem,
+            history = compacted,
+            preset = preset,
+            worldEntries = boundedWorld,
+            userName = userName
+        )
         val orderedLines = assembled.map { it.text.trim() }.filter { line ->
             line.isNotEmpty() &&
                 line != "【reply】" &&

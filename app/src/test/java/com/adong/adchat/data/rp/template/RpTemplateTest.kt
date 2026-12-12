@@ -3,8 +3,8 @@ package com.adong.adchat.data.rp.template
 import com.adong.adchat.data.rp.InMemoryRpVariableStore
 import com.adong.adchat.data.rp.RpPromptMessage
 import com.adong.adchat.data.rp.RpVarScope
-import com.adong.adchat.data.story.StoryWorldBook
-import com.adong.adchat.data.story.StoryWorldBookEntry
+import com.adong.adchat.data.character.WorldBook
+import com.adong.adchat.data.character.WorldBookEntry
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -13,7 +13,7 @@ import org.junit.Test
 
 class RpTemplateTest {
     private val store = InMemoryRpVariableStore()
-    private fun ctx(book: StoryWorldBook = StoryWorldBook(), stage: RpTplStage = RpTplStage.Generate) = RpTplContext(
+    private fun ctx(book: WorldBook = WorldBook(), stage: RpTplStage = RpTplStage.Generate) = RpTplContext(
         stage = stage, variables = store, messages = listOf(RpPromptMessage(1, "user", "你好")), worldBook = book,
         userName = "我", charName = "花音", chatId = "c", messageFloor = 1L to 0
     )
@@ -62,10 +62,10 @@ class RpTemplateTest {
 
     @Test
     fun generateEntriesInjectAndIfDecoratorGates() {
-        val book = StoryWorldBook(entries = listOf(
-            StoryWorldBookEntry(keys = emptyList(), comment = "[GENERATE:BEFORE]", content = "开头"),
-            StoryWorldBookEntry(keys = emptyList(), comment = "[GENERATE:AFTER]", content = "@@if getvar('阶段') === 2\n结尾"),
-            StoryWorldBookEntry(keys = listOf("王都"), comment = "普通条目", content = "王都在北方")
+        val book = WorldBook(entries = listOf(
+            WorldBookEntry(keys = emptyList(), comment = "[GENERATE:BEFORE]", content = "开头"),
+            WorldBookEntry(keys = emptyList(), comment = "[GENERATE:AFTER]", content = "@@if getvar('阶段') === 2\n结尾"),
+            WorldBookEntry(keys = listOf("王都"), comment = "普通条目", content = "王都在北方")
         ))
         val (system, messages) = RpPromptTemplate.generate("系统", listOf(com.adong.adchat.data.ChatMessage(role = "user", content = "你好")), ctx(book))
         assertEquals("开头\n系统", system)
@@ -75,7 +75,7 @@ class RpTemplateTest {
 
     @Test
     fun initialVariablesFromYaml() {
-        val book = StoryWorldBook(entries = listOf(StoryWorldBookEntry(keys = emptyList(), comment = "[InitialVariables]", content = "哈基米:\n  好感度: 0")))
+        val book = WorldBook(entries = listOf(WorldBookEntry(keys = emptyList(), comment = "[InitialVariables]", content = "哈基米:\n  好感度: 0")))
         val vars = RpPromptTemplate.initialVariables(book) { it }
         assertTrue(vars!!.getJSONObject("哈基米").has("好感度"))
     }

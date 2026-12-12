@@ -34,7 +34,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
 
-/** The same library/selection surface is used by ordinary chat, story workspaces and Settings. */
+/** The same library/selection surface is used by ordinary chat and Settings. */
 @Composable
 fun SkillPickerEntry(conversationScope: String?, enabled: Boolean = true, modifier: Modifier = Modifier) {
     var open by remember { mutableStateOf(false) }

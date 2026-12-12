@@ -187,6 +187,71 @@ class MediaDownloadViewModelTest {
         assertTrue(vm.state.value.notice.orEmpty().contains("相册"))
     }
 
+    @Test fun newLinkInvalidatesResolvedMediaWithoutSubmittingAnotherDownload() {
+        val token = start("1234567890123456789")
+        vm.onResolved(result, token)
+        vm.updateInput("https://www.douyin.com/video/2234567890123456789")
+        assertEquals(MediaWorkspacePhase.Idle, vm.state.value.phase)
+        assertNull(vm.state.value.resolvedMedia)
+        assertNull(vm.state.value.resolveRequest)
+        vm.onResolved(result, token)
+        assertNull(vm.state.value.resolvedMedia)
+    }
+
+    @Test fun successiveSharesQueueInOrderAndCanBeOpenedAfterCancellation() {
+        vm.setStateForTesting { copy(phase = MediaWorkspacePhase.Downloading, resolvedMedia = result) }
+        val first = "https://www.douyin.com/video/2234567890123456789"
+        val second = "https://www.douyin.com/video/3234567890123456789"
+        vm.acceptSharedText(first)
+        vm.acceptSharedText("分享文字 $second")
+        vm.acceptSharedText(first)
+        assertEquals(listOf(first, second), vm.state.value.queuedLinks)
+        vm.removeQueuedLink(first)
+        assertEquals(listOf(second), vm.state.value.queuedLinks)
+        vm.setStateForTesting { copy(phase = MediaWorkspacePhase.Ready) }
+        vm.acceptSharedText(second)
+        assertEquals(MediaWorkspacePhase.Resolving, vm.state.value.phase)
+        assertTrue(vm.state.value.queuedLinks.isEmpty())
+        assertEquals(second, vm.state.value.input)
+    }
+
+    @Test fun retryAfterFailedResolutionStartsFreshAndIgnoresOldCallbacks() {
+        val oldToken = start("1234567890123456789")
+        vm.onResolveFailed("旧页面失效", oldToken)
+        assertFalse(vm.state.value.canRetryDownload)
+        vm.retry()
+        val retryToken = requireNotNull(vm.state.value.resolveRequest).token
+        assertNotEquals(oldToken, retryToken)
+        vm.onResolved(result, oldToken)
+        assertNull(vm.state.value.resolvedMedia)
+        vm.onResolved(result, retryToken)
+        assertEquals(result, vm.state.value.resolvedMedia)
+    }
+
+    @Test fun mediaHistoryKeepsOlderEntriesAndBatchRemovalOnlyTouchesSelectedLibraryFiles() {
+        val app = RuntimeEnvironment.getApplication()
+        val store = MediaDownloadStore(app)
+        val dir = File(app.filesDir, "media_downloads").apply { mkdirs() }
+        val outside = File(app.cacheDir, "keep.bin").apply { writeText("original") }
+        val indexed = org.json.JSONArray()
+        for (index in 1..101) {
+            val file = if (index == 3) outside else File(dir, "$index.mp4").apply { writeText("data") }
+            indexed.put(org.json.JSONObject().put("id", "$index").put("filePath", file.absolutePath)
+                .put("createdAt", index.toLong()))
+        }
+        File(app.filesDir, "media_download_history.json").writeText(indexed.toString())
+        store.add(MediaDownloadRecord("102", "v", "latest", sourceUrl = "https://example.com/video.mp4",
+            filePath = File(dir, "102.mp4").absolutePath, fileSize = 20L))
+        assertEquals(102, store.load().size)
+        val retained = store.removeAll(setOf("1", "2", "3"), true)
+        assertEquals(100, retained.size)
+        assertTrue(retained.any { it.id == "3" })
+        assertFalse(File(dir, "1.mp4").exists())
+        assertFalse(File(dir, "2.mp4").exists())
+        assertTrue(outside.exists())
+        assertTrue(File(dir, "4.mp4").exists())
+    }
+
     private fun drainAsync() {
         Thread.sleep(60)
         Shadows.shadowOf(Looper.getMainLooper()).idle()

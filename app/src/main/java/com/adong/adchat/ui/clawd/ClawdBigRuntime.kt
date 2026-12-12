@@ -202,6 +202,29 @@ class ClawdBigRuntime(
 
     fun setForeground(active: Boolean) = activityGate.setActive(active)
 
+    /** Preserve direct manipulation, but remove any autonomous movement on a reduced-motion switch. */
+    internal fun finishMotion() {
+        if (walkActive) endWalk()
+        val landing = ballisticSteps != null || dragging || flyingActive || pile.bigSeatDirty
+        ballisticSteps = null
+        flyingActive = false
+        squashTimer?.cancel()
+        landReactionJob?.cancel()
+        rot0 = 0.0
+        sqx = 1.0
+        sqy = 1.0
+        if (!held && landing) {
+            dragging = false
+            pile.consumeBigSeatDirty()
+            refreshBoundsIfStale()
+            x = x.coerceIn(bnd.minxHome, bnd.maxxHome)
+            homeX = x
+            lowerBig()
+        }
+        if (!held) setClawdC(null)
+        onChanged?.invoke()
+    }
+
     internal val isHeld: Boolean get() = held
     internal val currentWriteRate: Double get() = writeRate
 
@@ -1023,7 +1046,7 @@ class ClawdBigRuntime(
         vx0 = vx0 * .45 + ((cx.toDouble() - lx) / dt * 16 * .55)
         vy0 = vy0 * .45 + ((cy.toDouble() - ly) / dt * 16 * .55)
         lx = cx.toDouble(); ly = cy.toDouble(); lt = t
-        rot0 = (0.7 * -vx0 / feel).coerceIn(-14.0, 14.0)
+        rot0 = if (isReducedMotion()) 0.0 else (0.7 * -vx0 / feel).coerceIn(-14.0, 14.0)
         syncPileBigState()
         onChanged?.invoke()
     }
@@ -1034,6 +1057,11 @@ class ClawdBigRuntime(
         tookPointer = true
         petTimer?.cancel()
         dragVariantJob?.cancel(); dragVariantJob = null
+        if (isReducedMotion()) {
+            petting = false
+            finishMotion()
+            return
+        }
         if (petting && !moved) {
             petting = false; rot0 = 0.0; syncPileBigState(); onChanged?.invoke()
             return
@@ -1056,6 +1084,10 @@ class ClawdBigRuntime(
         if (!held || id != pointerId) return
         petTimer?.cancel(); petting = false; held = false; tookPointer = true
         dragVariantJob?.cancel(); dragVariantJob = null
+        if (isReducedMotion()) {
+            finishMotion()
+            return
+        }
         dragging = false; rot0 = 0.0
         if (moved || fy < floor - .5) {
             ballistic(drop = true)

@@ -1,8 +1,10 @@
 package com.adong.adchat.ui.clawd
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.job
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.sign
@@ -88,6 +90,23 @@ class ClawdPileState(
 
     fun setForeground(active: Boolean) = activityGate.setActive(active)
 
+    internal fun finishMotion() {
+        // A setting change can interrupt a throw. Settle each one exactly once before
+        // suspending the frame loop so a previously held actor never stays in midair.
+        for ((name, flight) in flights.toMap()) {
+            flights.remove(name)
+            flightCallbacks.remove(name)?.invoke(name, clampX(flight.x.toInt()), null)
+        }
+        for (k in actors.values) {
+            if (k.mode == Mode.HELD) continue
+            endWalk(k)
+            clear(k)
+            k.hopAt = 0
+            k.squashAt = 0
+            sleep(k, first = true)
+        }
+    }
+
     private val px: Int get() = data.px
     private val bodyW: Int get() = data.bodyW
     private val liftH: Int get() = data.lift
@@ -103,22 +122,24 @@ class ClawdPileState(
     /** 原版 later/clear（78–79 行）：每只独立管理自己的定时器，动的时候一键清 */
     private fun later(k: Inner, ms: Long, block: () -> Unit): Job {
         k.jobs.removeAll { !it.isActive }
-        lateinit var job: Job
-        job = scope.launch {
+        // A zero-delay walk can finish synchronously on the main dispatcher.
+        val job = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 activityGate.delayWhileActive(ms)
                 block()
             } finally {
-                k.jobs.remove(job)
+                k.jobs.remove(coroutineContext.job)
             }
         }
         k.jobs.add(job)
+        job.start()
         return job
     }
 
     private fun clear(k: Inner) {
-        for (j in k.jobs) j.cancel()
+        val pending = k.jobs.toList()
         k.jobs.clear()
+        pending.forEach { it.cancel() }
         k.walk = null
     }
 
@@ -718,6 +739,7 @@ class ClawdPileState(
         endWalk(k)
         clear(k)
         flights.remove(name)
+        flightCallbacks.remove(name)
         k.mode = Mode.HELD
         lowerFrom(carriers(k).map { it }, name)
         k.on = mutableListOf()
@@ -737,6 +759,18 @@ class ClawdPileState(
         val k = actors.getValue(name)
         resizeOffsets = null
         atHome = false
+        if (isReducedMotion() && onHead == null) {
+            k.x = clampX(cx)
+            k.on.clear()
+            k.squashAt = 0L
+            k.mode = Mode.SIT
+            k.pose = PilePose.CROUCH
+            k.eyes = PileEyes.OPEN
+            settle(k) { save() }
+            changed()
+            later(k, 1500) { doze(k) }
+            return
+        }
         k.squashAt = clock()
         if (onHead == "big" && bigSatName != name && !dependsOn("big", name)) {
             // 放在大爪头上（原版 drop 的 onBigHead 分支）
@@ -812,6 +846,10 @@ class ClawdPileState(
         onLand: (String, Int, String?) -> Unit,
     ) {
         actors.getValue(name)   // 校验存在
+        if (isReducedMotion()) {
+            onLand(name, clampX(x.toInt()), null)
+            return
+        }
         flights[name] = Flight(x, y, vx, vy)
         flightCallbacks[name] = onLand
         changed()

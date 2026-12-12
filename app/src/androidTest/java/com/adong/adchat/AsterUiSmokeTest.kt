@@ -13,6 +13,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.ui.MainViewModel
+import com.adong.adchat.ui.clawd.ClawdMode
+import com.adong.adchat.ui.clawd.ClawdModeStore
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -24,12 +26,176 @@ import java.io.File
 class AsterUiSmokeTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
-    @Test fun primaryPagesAndKeyboardRemainUsable() {
-        lateinit var vm: MainViewModel
+    private fun readyForChat(): MainViewModel {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        rule.waitUntil(15_000) { vm.conversationsLoaded }
         rule.runOnIdle {
-            vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
             vm.skipUserNamePrompt()
+            val local = com.adong.adchat.data.ApiProfile(id = "ui-fixture", name = "本地测试",
+                baseUrl = "http://127.0.0.1", chatModel = "gemini-test")
+            vm.saveProfile(local)
+            vm.selectDefaultChatProfile(local.id)
+        }
+        return vm
+    }
+
+    @Test fun slowHomeDragSettlesByPositionWhenReleasedAfterAPause() {
+        val vm = readyForChat()
+        val modes = ClawdModeStore(rule.activity)
+        previousMode = modes.load()
+        modes.save(ClawdMode.Quiet)
+        rule.runOnIdle {
             vm.newConversation()
+            vm.updateChatInput("")
+            vm.dismissNotice()
+        }
+        val home = rule.onNodeWithTag("chat-welcome")
+        val close = rule.onNodeWithContentDescription("关闭侧栏")
+        fun drag(fraction: Float) = home.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * .18f, height * .73f))
+            repeat(20) { moveBy(androidx.compose.ui.geometry.Offset(width * fraction / 20, 0f), 55L) }
+            advanceEventTime(180)
+            up()
+        }
+        drag(.30f)
+        close.assertIsNotDisplayed()
+        drag(.66f)
+        close.assertIsDisplayed().performClick()
+        home.assertIsDisplayed()
+    }
+
+    @Test fun drawerReversesPartWayAndOpensOnAFullSwipe() {
+        val vm = readyForChat()
+        val modes = ClawdModeStore(rule.activity)
+        previousMode = modes.load()
+        modes.save(ClawdMode.Quiet)
+        rule.runOnIdle {
+            vm.newConversation()
+            vm.messages.add(ChatMessage(role = "assistant", content = "沿河走到桥头，再往西走。"))
+        }
+        val list = rule.onNodeWithTag("chat-messages")
+        val close = rule.onNodeWithContentDescription("关闭侧栏")
+        list.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(width * .17f, height * .53f))
+            repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(width * .04f, 0f), 22L) }
+            repeat(8) { moveBy(androidx.compose.ui.geometry.Offset(-width * .04f, 0f), 22L) }
+            up()
+        }
+        close.assertIsNotDisplayed()
+        list.performTouchInput { swipeRight(startX = width * .17f, endX = width * .91f, durationMillis = 420) }
+        close.assertIsDisplayed().performClick()
+        close.assertIsNotDisplayed()
+        list.assertIsDisplayed()
+    }
+
+    @Test fun taskCenterReportsLiveProgressAndOpensTheRightWorkspace() {
+        val vm = readyForChat()
+        val media = rule.runOnIdle {
+            vm.newConversation()
+            ViewModelProvider(rule.activity)[com.adong.adchat.ui.media.MediaDownloadViewModel::class.java]
+        }
+        try {
+            rule.runOnIdle {
+                media.setStateForTesting {
+                    copy(phase = com.adong.adchat.ui.media.MediaWorkspacePhase.Downloading,
+                        downloadProgress = com.adong.adchat.media.MediaDownloadProgress(24, 100),
+                        queuedLinks = listOf("https://example.invalid/next.mp4"))
+                }
+            }
+            rule.onNodeWithContentDescription("任务动态，进行中 1 项").performClick()
+            rule.onNodeWithText("已下载 24%", substring = true).assertIsDisplayed()
+            rule.runOnIdle {
+                media.setStateForTesting {
+                    copy(downloadProgress = com.adong.adchat.media.MediaDownloadProgress(65, 100))
+                }
+            }
+            rule.onNodeWithText("已下载 65%", substring = true).assertIsDisplayed()
+            screenshot("18-activity")
+            rule.onNodeWithText("媒体下载").performClick()
+            rule.onNodeWithText("分享链接").assertIsDisplayed()
+            rule.onNodeWithText("待解析 · 1").assertIsDisplayed()
+        } finally {
+            rule.runOnIdle { media.setStateForTesting { com.adong.adchat.ui.media.MediaDownloadUiState() } }
+        }
+    }
+
+    @Test fun projectToWorkAndBackPreservesDraft() {
+        val vm = readyForChat()
+        var createdNote: String? = null
+        val project = com.adong.adchat.data.WorkspaceProject(name = "江南旅行手记",
+            instructions = "用简短、生动的中文记录沿途见闻，保留地名与日期。",
+            materials = listOf(
+                com.adong.adchat.data.WorkspaceMaterial(name = "苏州散步路线", text = "从平江路出发，沿河步行到拙政园。"),
+                com.adong.adchat.data.WorkspaceMaterial(name = "摄影笔记", text = "傍晚拍水巷和桥影。", enabled = false)
+            ))
+        rule.runOnIdle {
+            vm.newConversation()
+            vm.updateChatInput("")
+            vm.activeWorkspace.save(project)
+        }
+        try {
+            rule.onNodeWithText("查看项目").performClick()
+            rule.waitUntil(10_000) { rule.onAllNodesWithText(project.name).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText(project.name).performClick()
+            rule.onNodeWithText("在项目中新建对话").assertIsDisplayed()
+            screenshot("14-project")
+            rule.onNodeWithText("在项目中新建对话").performClick()
+            rule.waitUntil(10_000) { vm.activeProject?.id == project.id }
+            rule.runOnIdle { vm.updateChatInput("帮我整理今天的散步笔记。") }
+            rule.onNodeWithText("本轮资料 · 1").performClick()
+            rule.onNodeWithText("苏州散步路线").assertIsDisplayed()
+            screenshot("15-context")
+            rule.onNodeWithText("从作品库引用").performScrollTo().performClick()
+            rule.waitUntil(10_000) {
+                rule.onAllNodesWithContentDescription("新建文稿").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithContentDescription("新建文稿").performClick()
+            rule.onNodeWithTag("work-title").performTextReplacement("水巷日记")
+            rule.onNodeWithTag("work-body").performTextReplacement("## 清晨的平江路\n\n第一艘摇橹船经过时，河岸边的店铺才刚刚开门。")
+            rule.onNodeWithText("保存版本").performClick()
+            rule.waitUntil(10_000) { rule.onAllNodesWithText("引用到对话").fetchSemanticsNodes().isNotEmpty() }
+            createdNote = rule.runOnIdle {
+                ViewModelProvider(rule.activity)[com.adong.adchat.ui.workspace.WorkspaceViewModel::class.java]
+                    .detail?.entry?.id
+            }
+            screenshot("16-work")
+            rule.onNodeWithText("引用到对话").performClick()
+            rule.onNodeWithTag("chat-input").assertTextContains("帮我整理今天的散步笔记。")
+            rule.onNodeWithText("本轮资料 · 2").assertIsDisplayed()
+            rule.runOnIdle {
+                assertEquals(project.id, vm.activeProject?.id)
+                assertEquals(1, vm.turn.selected.size)
+                assertTrue(vm.turn.selected.single().content.contains("摇橹船"))
+                assertFalse(vm.isChatLoading)
+            }
+            screenshot("17-project-chat")
+        } finally {
+            rule.runOnIdle {
+                if (vm.activeProject?.id == project.id) vm.activeConversationId?.let { vm.deleteConversation(it) }
+                vm.activeWorkspace.delete(project.id)
+            }
+            createdNote?.takeIf { it.startsWith("note:") }?.let { id ->
+                com.adong.adchat.data.WorkArchive(rule.activity).use { it.delete(id) }
+            }
+        }
+    }
+
+    private var previousMode: ClawdMode? = null
+
+    @org.junit.After fun restoreMascotPreference() {
+        previousMode?.let { ClawdModeStore(rule.activity).save(it) }
+    }
+
+    @Test fun primaryPagesAndKeyboardRemainUsable() {
+        // This path waits for UI idleness across several screens. The normal-mode
+        // composer mascots run continuously and are exercised with a fixed clock separately.
+        val modes = ClawdModeStore(rule.activity)
+        previousMode = modes.load()
+        modes.save(ClawdMode.Quiet)
+        val vm = readyForChat()
+        rule.runOnIdle {
+            vm.newConversation()
+            vm.updateChatInput("")
             vm.selectChatModel(vm.chatProfile.id, "gpt-5.6")
         }
         rule.onNodeWithText("一起想想").assertIsDisplayed()
@@ -47,8 +213,16 @@ class AsterUiSmokeTest {
         screenshot("02-chat-keyboard")
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         rule.waitUntil(10_000) { !imeVisible() }
-        rule.onNodeWithTag("chat-input").assertIsNotFocused()
+        // Android reports the IME target before the animated insets reach Compose.
+        // Wait for the actual focus and layout changes, without dismissing either from the test.
+        rule.waitUntil(5_000) {
+            rule.onNodeWithTag("chat-input").fetchSemanticsNode().config
+                .getOrNull(SemanticsProperties.Focused) == false &&
+                rule.onNodeWithTag("chat-composer").fetchSemanticsNode().boundsInRoot.height <= compactHeight + 8
+        }
         rule.waitForIdle()
+        assertFalse("Keyboard must stay hidden", imeVisible())
+        rule.onNodeWithTag("chat-input").assertIsNotFocused()
         assertTrue("Composer must collapse when the keyboard closes",
             rule.onNodeWithTag("chat-composer").fetchSemanticsNode().boundsInRoot.height <= compactHeight + 8)
         rule.runOnIdle {
@@ -94,9 +268,8 @@ class AsterUiSmokeTest {
         val code = "val route = " + "walkEast().".repeat(35)
         val table = "| 路标 | 方向 | 建筑 | 距离 | 河岸 | 路面 |\n|---|---|---|---|---|---|\n" +
             "| 旧城钟楼 | 沿街向东 | 石桥入口 | 一千二百米 | 南岸步道 | 花岗岩路面 |"
+        val vm = readyForChat()
         rule.runOnIdle {
-            val vm = ViewModelProvider(rule.activity)[MainViewModel::class.java]
-            vm.skipUserNamePrompt()
             vm.newConversation()
             vm.messages += ChatMessage(role = "assistant", content = "```kotlin\n$code\n```\n\n$table")
         }

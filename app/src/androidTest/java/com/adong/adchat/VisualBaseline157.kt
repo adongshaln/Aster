@@ -51,9 +51,7 @@ import com.adong.adchat.ui.screens.ChatScreen
 import com.adong.adchat.ui.screens.DrawScreen
 import com.adong.adchat.ui.screens.MediaDownloadScreen
 import com.adong.adchat.ui.screens.SettingsScreen
-import com.adong.adchat.ui.screens.StoryScreen
 import com.adong.adchat.ui.media.MediaDownloadViewModel
-import com.adong.adchat.ui.story.StoryViewModel
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
@@ -99,7 +97,6 @@ internal fun BaselineAppDrawer(
     vm: MainViewModel,
     currentPage: AppPage,
     onNewChat: () -> Unit,
-    onNewStory: () -> Unit,
     onConversation: (String) -> Unit,
     onNavigate: (AppPage) -> Unit,
     onClose: () -> Unit
@@ -240,11 +237,10 @@ internal fun BaselineAppDrawer(
             subtitle = "选择接下来要开始的工作方式",
             actions = listOf(
                 AdActionOption("chat", "普通对话", "像现在一样开始一段新的 AI 对话", Icons.Rounded.Forum),
-                AdActionOption("story", "故事创作", "讨论设定与正式正文分开保存", Icons.Rounded.AutoStories)
             ),
             onAction = { action ->
                 showNewActions = false
-                if (action.id == "story") onNewStory() else onNewChat()
+                onNewChat()
             },
             onDismiss = { showNewActions = false },
             headerIcon = Icons.Rounded.Add

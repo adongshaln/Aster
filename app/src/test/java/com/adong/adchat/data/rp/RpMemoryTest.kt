@@ -14,6 +14,35 @@ class RpMemoryTest {
     private fun commit(plan: RpMemoryPlan, summary: String = "摘要") = RpMemoryState(summary, plan.coveredUntilId, plan.fingerprint)
 
     @Test
+    fun invalidSummariesCannotBeCommitted() {
+        listOf("", """{"summary":12}""", """{"summary":"摘要","other":1}""", """{"summary":"摘要"} extra""").forEach {
+            assertTrue(runCatching { RpSummaries.parse(it) }.isFailure)
+        }
+    }
+
+    @Test
+    fun resumesValidSummaryNodesAndRebuildsBadCheckpoints() = kotlinx.coroutines.runBlocking {
+        val cache = mutableMapOf<String, String>()
+        var calls = 0
+        suspend fun run() = RpSummaryPipeline.run(
+            parts = listOf("甲", "乙"),
+            load = { node, hash -> cache["$node:$hash"] },
+            save = { node, hash, raw -> cache["$node:$hash"] = raw },
+            generate = {
+                calls++
+                """{"summary":"整理完成"}"""
+            }
+        )
+        assertEquals("整理完成", RpSummaries.parse(run()))
+        assertEquals(3, calls)
+        assertEquals("整理完成", RpSummaries.parse(run()))
+        assertEquals(3, calls)
+        cache[cache.keys.first { it.startsWith("0:0:") }] = "invalid"
+        assertEquals("整理完成", RpSummaries.parse(run()))
+        assertEquals(4, calls)
+    }
+
+    @Test
     fun planReturnsNullWhenNothingBeyondRecentWindow() {
         assertNull(RpMemory.plan(turns(5), null))
     }

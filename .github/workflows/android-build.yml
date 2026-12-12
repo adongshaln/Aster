@@ -3,47 +3,114 @@ name: Android build
 on:
   push:
     branches: ["**"]
-    tags:
-      - "v*"
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: android-build-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      stable: ${{ steps.stage.outputs.stable }}
 
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
-      - name: Set up Java 17
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - uses: android-actions/setup-android@v3
         with:
           packages: platform-tools
 
       - name: Install Android 36 tools
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Set up Gradle cache
-        uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v4
         with:
-          cache-read-only: false
+          cache-read-only: ${{ github.ref_type == 'tag' }}
 
-      - name: Configure release signing when secrets are available
-        id: signing
+      - name: Test and build without signing credentials
+        run: |
+          test ! -e keystore.properties
+          ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleRelease
+
+      - name: Print unit-test failures
+        if: failure()
+        run: |
+          find app/build/test-results/testDebugUnitTest -name '*.xml' -type f -print -exec sed -n '/<failure/,/<\/failure>/p' {} \; || true
+
+      - name: Align unsigned APK and validate stable release tag
+        id: stage
+        shell: bash
+        run: |
+          set -euo pipefail
+          sdk="$ANDROID_HOME/build-tools/36.0.0"
+          source=app/build/outputs/apk/release/app-release-unsigned.apk
+          mkdir -p unsigned
+          "$sdk/zipalign" -P 16 -f 4 "$source" unsigned/app-release-unsigned.apk
+          stable=false
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_TYPE" == tag &&
+                "$GITHUB_REF_NAME" =~ ^v(0|[1-9][0-9]{0,8})(\.(0|[1-9][0-9]{0,8})){2}$ ]]; then
+            "$sdk/aapt2" dump badging unsigned/app-release-unsigned.apk > "$RUNNER_TEMP/apk-info"
+            version="$(sed -nE "s/^package: name='com\.adong\.adchat' versionCode='[0-9]+' versionName='([0-9]+\.[0-9]+\.[0-9]+)'.*/\1/p" "$RUNNER_TEMP/apk-info")"
+            [[ "v$version" == "$GITHUB_REF_NAME" ]] || { echo "::error::APK package or version does not match the tag"; exit 1; }
+            test -s "release-notes/$version.txt"
+            stable=true
+          fi
+          echo "stable=$stable" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the unsigned build for testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: aster-release-unsigned
+          path: unsigned/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && needs.build.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Fresh runner with a read-only token: no Gradle scripts receive signing secrets.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            tools
+            release-notes
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
+
+      - name: Install signing tools
+        run: sdkmanager "build-tools;36.0.0"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: aster-release-unsigned
+          path: unsigned
+
+      - name: Sign APK and verified update manifest with the same release key
         shell: bash
         env:
           ASTER_KEYSTORE_BASE64: ${{ secrets.ASTER_KEYSTORE_BASE64 }}
@@ -52,110 +119,115 @@ jobs:
           ASTER_KEY_PASSWORD: ${{ secrets.ASTER_KEY_PASSWORD }}
         run: |
           set -euo pipefail
+          umask 077
+          : "${ASTER_KEYSTORE_BASE64:?Signing store is missing}"
+          : "${ASTER_STORE_PASSWORD:?Store password is missing}"
+          : "${ASTER_KEY_ALIAS:?Key alias is missing}"
+          : "${ASTER_KEY_PASSWORD:?Key password is missing}"
+          work="$(mktemp -d "$RUNNER_TEMP/aster-sign.XXXXXXXX")"
+          trap 'rm -f "$work/release.jks" "$work/keystore.properties" "$work/signed.apk"; rmdir "$work"' EXIT
+          cd "$work"
+          printf '%s' "$ASTER_KEYSTORE_BASE64" | base64 --decode > release.jks
+          unset ASTER_KEYSTORE_BASE64
+          # java.util.Properties.load(InputStream) interprets escapes and Latin-1 bytes.
+          # Encode UTF-16 code units so whitespace, backslashes and Unicode all round-trip.
+          python3 - <<'PY'
+          import os
+          def prop(key):
+              raw = os.environ[key].encode("utf-16-be")
+              return "".join("\\u" + raw[i:i+2].hex() for i in range(0, len(raw), 2))
+          with open("keystore.properties", "x", encoding="ascii") as out:
+              print("storeFile=release.jks", file=out)
+              for name, key in [("storePassword", "ASTER_STORE_PASSWORD"), ("keyAlias", "ASTER_KEY_ALIAS"),
+                                ("keyPassword", "ASTER_KEY_PASSWORD")]:
+                  print(name + "=" + prop(key), file=out)
+          PY
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign \
+            --ks release.jks --ks-key-alias "$ASTER_KEY_ALIAS" \
+            --ks-pass env:ASTER_STORE_PASSWORD --key-pass env:ASTER_KEY_PASSWORD \
+            --v4-signing-enabled false --out signed.apk "$GITHUB_WORKSPACE/unsigned/app-release-unsigned.apk"
+          unset ASTER_STORE_PASSWORD ASTER_KEY_ALIAS ASTER_KEY_PASSWORD
+          java "$GITHUB_WORKSPACE/tools/SignUpdate.java" signed.apk "$GITHUB_REF_NAME" \
+            "$GITHUB_WORKSPACE/release-notes/${GITHUB_REF_NAME#v}.txt" "$GITHUB_WORKSPACE/ci-output"
 
-          if [[ -n "${ASTER_KEYSTORE_BASE64}" \
-             && -n "${ASTER_STORE_PASSWORD}" \
-             && -n "${ASTER_KEY_ALIAS}" \
-             && -n "${ASTER_KEY_PASSWORD}" ]]; then
-            mkdir -p keystore
-            printf '%s' "${ASTER_KEYSTORE_BASE64}" | base64 --decode > keystore/aster-release.jks
-            chmod 600 keystore/aster-release.jks
-
-            {
-              printf 'storeFile=keystore/aster-release.jks\n'
-              printf 'storePassword=%s\n' "${ASTER_STORE_PASSWORD}"
-              printf 'keyAlias=%s\n' "${ASTER_KEY_ALIAS}"
-              printf 'keyPassword=%s\n' "${ASTER_KEY_PASSWORD}"
-            } > keystore.properties
-            chmod 600 keystore.properties
-
-            echo "available=true" >> "${GITHUB_OUTPUT}"
-            echo "Release signing enabled."
-          else
-            echo "available=false" >> "${GITHUB_OUTPUT}"
-            echo "::notice::Aster signing secrets are not fully configured. An unsigned APK will be produced."
-          fi
-
-      - name: Test and assemble release
-        run: ./gradlew --no-daemon --stacktrace testDebugUnitTest assembleRelease
-
-      - name: Print unit-test failures
-        if: failure()
-        shell: bash
-        run: |
-          find app/build/test-results/testDebugUnitTest -name '*.xml' -type f -print -exec sed -n '/<failure/,/<\/failure>/p' {} \; || true
-
-      - name: Read app version
-        id: version
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' app/build.gradle.kts | head -n 1)"
-          if [[ -z "${VERSION_NAME}" ]]; then
-            echo "Unable to determine versionName from app/build.gradle.kts" >&2
-            exit 1
-          fi
-          echo "name=${VERSION_NAME}" >> "${GITHUB_OUTPUT}"
-          echo "Building Aster v${VERSION_NAME}"
-
-      - name: Stage signed APK
-        if: steps.signing.outputs.available == 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p ci-output
-          SOURCE="app/build/outputs/apk/release/app-release.apk"
-          TARGET="ci-output/Aster-v${{ steps.version.outputs.name }}.apk"
-          test -f "${SOURCE}"
-          cp "${SOURCE}" "${TARGET}"
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs "${TARGET}"
-
-      - name: Stage unsigned APK
-        if: steps.signing.outputs.available != 'true'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p ci-output
-          SOURCE="app/build/outputs/apk/release/app-release-unsigned.apk"
-          TARGET="ci-output/Aster-v${{ steps.version.outputs.name }}-unsigned.apk"
-          test -f "${SOURCE}"
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -f -p 4 "${SOURCE}" "${TARGET}"
-
-      - name: Upload signed APK
-        if: steps.signing.outputs.available == 'true'
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: aster-release-signed
-          path: ci-output/Aster-v${{ steps.version.outputs.name }}.apk
+          path: |
+            ci-output/Aster-v*.apk
+            ci-output/aster-update.json
           if-no-files-found: error
           retention-days: 14
 
-      - name: Upload unsigned APK
-        if: steps.signing.outputs.available != 'true'
-        uses: actions/upload-artifact@v4
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: aster-stable-releases
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
         with:
-          name: aster-release-unsigned
-          path: ci-output/Aster-v${{ steps.version.outputs.name }}-unsigned.apk
-          if-no-files-found: error
-          retention-days: 7
+          name: aster-release-signed
+          path: ci-output
 
-      - name: Publish GitHub Release for version tag
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available == 'true'
+      - name: Publish only after both draft assets match the signed build
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          APK="ci-output/Aster-v${{ steps.version.outputs.name }}.apk"
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
-            gh release upload "${GITHUB_REF_NAME}" "${APK}" --clobber
-          else
-            gh release create "${GITHUB_REF_NAME}" "${APK}" \
-              --title "Aster ${GITHUB_REF_NAME}" \
-              --generate-notes
-          fi
-
-      - name: Explain skipped tagged release
-        if: startsWith(github.ref, 'refs/tags/v') && steps.signing.outputs.available != 'true'
-        run: |
-          echo "::warning::A signed GitHub Release was not created because Aster signing secrets are missing."
+          tag="$GITHUB_REF_NAME"
+          apk="Aster-$tag.apk"
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | [.tag_name, .draft, .prerelease] | @tsv' > releases.tsv
+          python3 - <<'PY'
+          import base64, hashlib, json, os, pathlib, re
+          tag = os.environ["GITHUB_REF_NAME"]
+          def version(value):
+              if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", value):
+                  raise SystemExit("Invalid stable version")
+              return tuple(map(int, value[1:].split(".")))
+          current = version(tag)
+          for line in pathlib.Path("releases.tsv").read_text().splitlines():
+              previous, draft, prerelease = line.split("\t")
+              if tag == previous:
+                  raise SystemExit("An existing release or draft uses this tag. No assets were replaced.")
+              if draft == prerelease == "false" and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", previous):
+                  if current <= version(previous):
+                      raise SystemExit("Refusing to replace a newer stable release")
+          root = pathlib.Path("ci-output")
+          envelope = json.loads((root / "aster-update.json").read_bytes())
+          payload = json.loads(base64.b64decode(envelope["payload"], validate=True))
+          apk = root / f"Aster-{tag}.apk"
+          digest = hashlib.sha256()
+          with apk.open("rb") as stream:
+              for chunk in iter(lambda: stream.read(65536), b""):
+                  digest.update(chunk)
+          if ("v" + payload["versionName"] != tag or apk.stat().st_size != payload["apkBytes"]
+                  or digest.hexdigest() != payload["apkSha256"]):
+              raise SystemExit("Signed metadata and APK mismatch")
+          pathlib.Path("release.txt").write_text(payload["notes"], encoding="utf-8")
+          PY
+          gh release create "$tag" --verify-tag --draft --title "Aster $tag" \
+            --notes-file release.txt "ci-output/$apk" ci-output/aster-update.json
+          # The release-by-tag endpoint may exclude unpublished drafts. Use the draft
+          # ID for both asset verification and publication, including annotated tags.
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" |
+            jq -se --arg tag "$tag" --arg apk "$apk" '
+              [.[][] | select(.tag_name == $tag)] |
+              if length == 1 and .[0].draft and (.[0].prerelease | not) and
+                 ([.[0].assets[].name] | sort) == ([$apk, "aster-update.json"] | sort)
+              then .[0] else error("Incomplete or ambiguous release draft") end' > draft.json
+          for name in "$apk" aster-update.json; do
+            id="$(jq -er --arg name "$name" '.assets[] | select(.name == $name and .state == "uploaded") | .id' draft.json)"
+            gh api -H 'Accept: application/octet-stream' "repos/$GH_REPO/releases/assets/$id" > verified.bin
+            cmp "ci-output/$name" verified.bin
+          done
+          release_id="$(jq -er '.id' draft.json)"
+          gh api --method PATCH "repos/$GH_REPO/releases/$release_id" \
+            -F draft=false -f make_latest=true --jq '.html_url'

@@ -47,7 +47,8 @@ fun AsterOptionsSheet(
             }
         },
         sheetState = sheetState,
-        containerColor = Canvas,
+        // The sheet's own surface follows the slide offset. An outer background stays at the top.
+        containerColor = LocalAsterGlass.current?.fallbackTint ?: Canvas,
         shape = AsterShape.sheet,
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {

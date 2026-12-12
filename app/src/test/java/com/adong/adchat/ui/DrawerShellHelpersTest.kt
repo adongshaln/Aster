@@ -17,6 +17,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DrawerShellHelpersTest {
+    @Test fun drawerSkipsPresentationMarksAndHighlightsTheVisiblePhrase() {
+        val raw = "## 雨后的街道\n\n<n>沈青</n>沿着河岸走。\n\n> 在桥头停下。"
+        val message = ChatMessage(role = "assistant", content = raw)
+        val chat = Conversation(title = "散步", messages = listOf(message))
+        val match = requireNotNull(findDrawerMessageMatch(chat, "沈青沿着"))
+        assertEquals("雨后的街道 沈青沿着河岸走。 在桥头停下。", match.snippet)
+        assertEquals("沈青沿着", match.snippet.substring(match.matchStart, match.matchEndExclusive))
+        assertEquals(raw, message.content)
+        assertEquals("人物 | 方向 沈青 | 向东", com.adong.adchat.drawerReadingText("| 人物 | 方向 |\n| --- | --- |\n| <n>沈青</n> | 向东 |"))
+    }
+
 
     @Test
     fun findDrawerMessageMatchReturnsNullForBlankQueryOrNoMatch() {
@@ -45,7 +56,7 @@ class DrawerShellHelpersTest {
                 ChatMessage(
                     id = 13L,
                     role = "assistant",
-                    content = "这是一段非常长的前置说明文字用于测试居中截取效果，接下来我们在 StoryDatabase 里开启 WAL 模式并设置 synchronous 为 NORMAL，以确保并发读写不阻塞。"
+                    content = "这是一段非常长的前置说明文字用于测试居中截取效果，接下来我们在 LocalDatabase 里开启 WAL 模式并设置 synchronous 为 NORMAL，以确保并发读写不阻塞。"
                 ),
                 ChatMessage(id = 14L, role = "user", content = "继续生成 WAL", isContinuation = true)
             )

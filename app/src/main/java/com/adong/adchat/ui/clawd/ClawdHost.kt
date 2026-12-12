@@ -15,6 +15,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalConfiguration
@@ -26,10 +27,12 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.adong.adchat.ui.ForegroundEffect
 import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.LocalThemeDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -96,13 +99,17 @@ fun ClawdHost(
         )
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle, pile, runtime) {
+    DisposableEffect(lifecycle, pile, runtime, motionEnabled) {
         fun updateVisibility() {
-            val active = lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            val active = motionEnabled && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
             pile.setForeground(active)
             runtime.setForeground(active)
         }
         updateVisibility()
+        if (!motionEnabled) {
+            pile.finishMotion()
+            runtime.finishMotion()
+        }
         val observer = LifecycleEventObserver { _, _ -> updateVisibility() }
         lifecycle.addObserver(observer)
         onDispose {
@@ -163,47 +170,31 @@ fun ClawdHost(
         runtime.onViewportChanged()
     }
 
-    // 输入联动
-    LaunchedEffect(inputText) { runtime.onInputText(inputText) }
-    LaunchedEffect(inputFocused) { runtime.onInputFocus(inputFocused) }
+    if (motionEnabled) {
+        LaunchedEffect(inputText) { runtime.onInputText(inputText) }
+        LaunchedEffect(inputFocused) { runtime.onInputFocus(inputFocused) }
+        LaunchedEffect(scrollTick) { if (scrollTick > 0) runtime.onScroll() }
 
-    // 兼容模式（直接传 lastText）：立即同步 lastAssistantText 并驱动写入速率节奏
-    LaunchedEffect(generating, lastText, generationOutcome, lastTextProvider == null) {
-        if (latestTextProvider != null) return@LaunchedEffect
-        runtime.lastAssistantText = lastText
-        runtime.setGeneration(
-            active = generating,
-            hasText = lastText.isNotBlank(),
-            outcome = if (!generating) normalizeGenerationOutcome(generationOutcome) else null,
-        )
-    }
-
-    // 节流采样模式（Wave 3 传入 lastTextProvider）：每 ~180ms 采样助手输出，避免按 token 重组 ClawdHost
-    LaunchedEffect(generating, lastTextProvider != null) {
-        val provider = latestTextProvider ?: return@LaunchedEffect
-        val initial = provider()
-        runtime.lastAssistantText = initial
-        if (!generating) {
+        // Only sample a changing reply on a visible screen. No polling during a network stall.
+        ForegroundEffect(runtime, generating, lastText, lastTextProvider != null, generationOutcome) {
+            val initial = latestTextProvider?.invoke() ?: lastText
+            runtime.lastAssistantText = initial
             runtime.setGeneration(
-                active = false,
+                active = generating,
                 hasText = initial.isNotBlank(),
-                outcome = normalizeGenerationOutcome(latestOutcome),
+                outcome = if (generating) null else normalizeGenerationOutcome(latestOutcome),
             )
-            return@LaunchedEffect
-        }
-        runtime.setGeneration(active = true, hasText = initial.isNotBlank(), outcome = null)
-        while (true) {
-            delay(WRITE_RATE_SAMPLE_INTERVAL_MS)
-            val sampled = latestTextProvider?.invoke() ?: break
-            runtime.lastAssistantText = sampled
-            if (sampled.isNotBlank()) {
-                runtime.setGeneration(active = true, hasText = true, outcome = null)
+            if (!generating || latestTextProvider == null) return@ForegroundEffect
+            snapshotFlow { latestTextProvider?.invoke().orEmpty() }.conflate().collect { sampled ->
+                if (sampled.isNotBlank()) {
+                    runtime.lastAssistantText = sampled
+                    runtime.setGeneration(active = true, hasText = true, outcome = null)
+                }
+                delay(WRITE_RATE_SAMPLE_INTERVAL_MS)
             }
         }
     }
     LaunchedEffect(night) { runtime.night = night }
-    // 聊天区滚动只驱动大爪扒边，小爪不响应（原版 __clawdScroll → clawdScrollTilt）
-    LaunchedEffect(scrollTick) { if (scrollTick > 0) runtime.onScroll() }
 
     DisposableEffect(pile, runtime) {
         onDispose {

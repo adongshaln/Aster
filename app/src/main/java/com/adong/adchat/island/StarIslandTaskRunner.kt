@@ -93,7 +93,6 @@ class StarIslandTaskRunner(context: Context) {
             if (selected.id in store.profilesWithUndecryptableKeys()) {
                 throw ConfigurationRequired("默认对话接口的密钥无法读取，请在 Aster 设置中重新填写")
             }
-            NetworkTrust.allowInsecureCertificates = config.allowInsecureCertificates
             val profile = starIslandRequestProfile(selected, action)
 
             val input = if (action == StarIslandAction.ReadWeb) {
