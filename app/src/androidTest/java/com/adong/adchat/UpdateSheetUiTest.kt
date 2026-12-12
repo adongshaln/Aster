@@ -70,6 +70,42 @@ class UpdateSheetUiTest {
 
     private fun press(tag: String) = rule.onNodeWithTag("update-$tag").performScrollTo().performClick()
 
+    @Test fun notesRevealHasIntermediateFramesAndCanReverse() {
+        rule.runOnUiThread {
+            rule.activity.setContent {
+                AsterTheme(themeMode = THEME_MODE_ASTER, themeFamily = THEME_FAMILY_PAPER) {
+                    CompositionLocalProvider(LocalAsterMotionEnabled provides true) {
+                        androidx.compose.foundation.layout.Column {
+                            com.adong.adchat.ui.screens.Notes("本版新特性", "新增角色库\n编写开场\n保存草稿\n试读", "notes", false)
+                        }
+                    }
+                }
+            }
+        }
+        rule.waitForIdle()
+        val header = rule.onNodeWithTag("notes")
+        val body = rule.onNodeWithTag("notes-reveal", useUnmergedTree = true)
+        fun height() = body.fetchSemanticsNode().boundsInRoot.height
+        rule.mainClock.autoAdvance = false
+        try {
+            header.performClick()
+            rule.mainClock.advanceTimeBy(80)
+            val part = height()
+            rule.mainClock.advanceTimeBy(900)
+            val full = height()
+            assertTrue("Expected a real reveal, got $part / $full", part > 0f && part < full)
+            header.performClick()
+            rule.mainClock.advanceTimeBy(80)
+            val closing = height()
+            assertTrue("Expected a real collapse", closing > 0f && closing < full)
+            header.performClick()
+            rule.mainClock.advanceTimeBy(900)
+            assertEquals(full, height(), 1f)
+        } finally {
+            rule.mainClock.autoAdvance = true
+        }
+    }
+
     @Test fun settingsAndSearchOpenTheSameUpdateSheet() {
         display(UpdateState(phase = UpdatePhase.Available, release = release, badge = true), settings = true)
         rule.onNodeWithTag("settings-list").performScrollToNode(hasTestTag("settings-update"))

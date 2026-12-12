@@ -20,8 +20,8 @@ object RpOpenings {
     }
 
     /**
-     * Applies a config change to the chat. While pristine, message 0 is rebuilt from the new greetings
-     * (keeping the selected index when it still exists); otherwise the history is left alone.
+     * While pristine, rebuild message 0 using the editor's explicit selection. Retain its identity
+     * and timestamp. Older chats keep their historical greeting and their generated replies.
      */
     fun reconcile(session: RpSession, config: RpConfig): RpSession {
         if (!session.pristine) return session.copy(config = config)
@@ -31,10 +31,7 @@ object RpOpenings {
         val messages = when {
             greeting == null -> emptyList()
             first == null -> listOf(greeting)
-            else -> {
-                val keep = first.currentIndex.takeIf { config.greetings.size == first.swipeCount && it < greeting.swipeCount }
-                listOf(greeting.copy(id = first.id, sentAt = first.sentAt, swipeId = keep ?: greeting.swipeId))
-            }
+            else -> listOf(greeting.copy(id = first.id, sentAt = first.sentAt))
         }
         return session.copy(config = config, messages = messages)
     }
@@ -53,14 +50,15 @@ object RpOpenings {
         return withIndex(session, next)
     }
 
-    fun withIndex(session: RpSession, index: Int): RpSession? {
+    fun withIndex(session: RpSession, index: Int, now: Long = System.currentTimeMillis()): RpSession? {
         if (!canCycle(session)) return null
         val first = session.messages.first()
         if (index !in 0 until first.swipeCount) return null
         return session.copy(
             messages = listOf(first.copy(swipeId = index)),
-            config = session.config.copy(openingIndex = index),
-            updatedAt = System.currentTimeMillis()
+            config = session.config.withGreetings(session.config.greetings.takeIf { it.size == first.swipeCount }
+                ?: first.safeSwipes.map { it.content }, index),
+            updatedAt = now
         )
     }
 }

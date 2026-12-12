@@ -21,19 +21,26 @@ object CharacterCardFile {
     private val PNG = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
     internal const val MAX_BYTES = 32 * 1024 * 1024
 
-    fun parse(bytes: ByteArray): ImportedCharacterCard {
+    fun parse(bytes: ByteArray): ImportedCharacterCard = parse(bytes, editing = false)
+
+    /** An incomplete imported draft may be named in the editor before it is saved or used. */
+    fun parseForEditing(bytes: ByteArray): ImportedCharacterCard = parse(bytes, editing = true)
+
+    private fun parse(bytes: ByteArray, editing: Boolean): ImportedCharacterCard {
         require(bytes.isNotEmpty()) { "文件是空的" }
         require(bytes.size <= MAX_BYTES) { "角色卡文件太大" }
-        val marker = bytes.firstOrNull { it.toInt().toChar() !in " \n\r\t" }
+        val start = if (bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() &&
+            bytes[2] == 0xbf.toByte()) 3 else 0
+        val marker = (start until bytes.size).firstOrNull { bytes[it].toInt().toChar() !in " \n\r\t" }
         return when {
-            marker == '{'.code.toByte() -> parseJson(bytes.decodeToString())
-            bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(PNG) -> parsePng(bytes)
-            bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() -> parseCharx(bytes)
+            marker != null && bytes[marker] == '{'.code.toByte() -> parseJson(bytes.decodeToString(marker), editing)
+            bytes.size >= 8 && bytes.copyOfRange(0, 8).contentEquals(PNG) -> parsePng(bytes, editing)
+            bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() -> parseCharx(bytes, editing)
             else -> error("请选择 JSON、PNG 或 charx 角色卡")
         }
     }
 
-    private fun parsePng(bytes: ByteArray): ImportedCharacterCard {
+    private fun parsePng(bytes: ByteArray, editing: Boolean): ImportedCharacterCard {
         var offset = 8
         var v3: String? = null
         var v2: String? = null
@@ -53,15 +60,15 @@ object CharacterCardFile {
             offset += 12 + length.toInt()
         }
         val payload = v3 ?: v2 ?: error("这张图片里没有角色卡")
-        return parseJson(decodeCardPayload(payload))
+        return parseJson(decodeCardPayload(payload), editing)
     }
 
-    private fun parseCharx(bytes: ByteArray): ImportedCharacterCard {
+    private fun parseCharx(bytes: ByteArray, editing: Boolean): ImportedCharacterCard {
         ZipInputStream(bytes.inputStream()).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && entry.name.substringAfterLast('/').equals("card.json", true)) {
-                    return parseJson(DocumentImport.boundedBytes(zip, MAX_BYTES, "角色卡解压后不能超过 32 MB").decodeToString())
+                    return parseJson(DocumentImport.boundedBytes(zip, MAX_BYTES, "角色卡解压后不能超过 32 MB").decodeToString(), editing)
                 }
                 entry = zip.nextEntry
             }
@@ -69,12 +76,12 @@ object CharacterCardFile {
         error("这个压缩包里没有 card.json")
     }
 
-    internal fun parseJson(raw: String): ImportedCharacterCard {
+    internal fun parseJson(raw: String, editing: Boolean = false): ImportedCharacterCard {
         val root = JSONObject(extractJsonObject(raw))
         val data = root.optJSONObject("data") ?: root
-        val nickname = data.optString("nickname").trim()
-        val name = data.optString("name").trim().ifBlank { nickname }
-        require(name.isNotBlank()) { "角色卡没有名字" }
+        val nickname = (data.opt("nickname") as? String).orEmpty().trim()
+        val name = (data.opt("name") as? String).orEmpty().trim().ifBlank { nickname }
+        require(editing || name.isNotBlank()) { "角色卡没有名字" }
         val macroName = nickname.ifBlank { name }
         val extensions = data.optJSONObject("extensions")
         val description = prose(data.optString("description"), macroName)
@@ -90,7 +97,9 @@ object CharacterCardFile {
         val greetings = (listOf(firstMes) + alternates).filter { it.isNotBlank() }
         val opening = greetings.firstOrNull().orEmpty()
         val importedBook = data.optJSONObject("character_book")?.let { parseWorldBook(it, macroName) } ?: WorldBook()
-        require(description.isNotBlank() || personality.isNotBlank() || scenario.isNotBlank() || opening.isNotBlank() || importedBook.entries.isNotEmpty()) {
+        require(listOf("description", "personality", "scenario", "first_mes").any {
+            !(data.opt(it) as? String).isNullOrBlank()
+        } || alternates.isNotEmpty() || importedBook.entries.isNotEmpty()) {
             "角色卡里没有可用的正文"
         }
         val cleaned = CharacterCard(
@@ -122,7 +131,8 @@ object CharacterCardFile {
                 )
             },
             talkativeness = extensions?.optDouble("talkativeness", Double.NaN)?.takeIf { it.isFinite() },
-            extensionsRaw = extensions?.toString() ?: "{}"
+            extensionsRaw = extensions?.toString() ?: "{}",
+            extraFieldsRaw = data.extrasExcept(CARD_FIELDS)
         )
         val rawBook = data.optJSONObject("character_book")?.let { parseWorldBook(it, macroName, raw = true) } ?: WorldBook()
         val rawCard = cleaned.copy(
@@ -188,7 +198,8 @@ object CharacterCardFile {
             name = book.optString("name"),
             tokenBudget = tokenBudget,
             bookScanDepth = if (book.has("scan_depth") && !book.isNull("scan_depth")) book.optInt("scan_depth", 2).coerceIn(0, 1000) else null,
-            recursiveScanning = if (book.has("recursive_scanning") && !book.isNull("recursive_scanning")) book.optBoolean("recursive_scanning") else null
+            recursiveScanning = if (book.has("recursive_scanning") && !book.isNull("recursive_scanning")) book.optBoolean("recursive_scanning") else null,
+            extraFieldsRaw = book.extrasExcept(BOOK_FIELDS)
         )
     }
 
@@ -253,8 +264,30 @@ object CharacterCardFile {
             triggers = ext.optJSONArray("triggers")?.stringList().orEmpty(),
             selective = item.optBoolean("selective", false),
             selectiveLogic = stLogic,
-            automationId = ext.optString("automation_id")
+            automationId = ext.optString("automation_id"),
+            extraFieldsRaw = item.extrasExcept(ENTRY_FIELDS)
         )
+    }
+
+    // Preserve unedited wire fields independently of the typed fields. Internal names and session
+    // state are never trusted from a card file or copied out through an export.
+    private val CARD_FIELDS = setOf(
+        "name", "nickname", "description", "personality", "scenario", "mes_example", "system_prompt",
+        "post_history_instructions", "first_mes", "alternate_greetings", "group_only_greetings",
+        "creator", "creator_notes", "tags", "character_version", "source", "creation_date", "modification_date",
+        "character_book", "extensions", "spec", "spec_version", "card_id", "preset_id", "user_persona",
+        "messages", "metadata", "chat", "profile_id", "variables", "persona_id", "card_regex_allowed", "card_scripts_allowed"
+    )
+    private val BOOK_FIELDS = setOf("name", "entries", "recursive_scanning", "token_budget", "scan_depth")
+    private val ENTRY_FIELDS = setOf(
+        "id", "name", "key", "keys", "secondary_keys", "content", "comment", "enabled", "constant",
+        "insertion_order", "position", "selective", "selective_logic", "priority", "case_sensitive", "extensions"
+    )
+
+    private fun JSONObject.extrasExcept(known: Set<String>): String {
+        val extras = JSONObject()
+        keys().forEach { key -> if (key !in known) extras.put(key, get(key)) }
+        return extras.toString()
     }
 
     private fun JSONObject.intOrNull(key: String): Int? =

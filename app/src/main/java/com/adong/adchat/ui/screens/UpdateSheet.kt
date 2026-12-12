@@ -2,6 +2,8 @@ package com.adong.adchat.ui.screens
 
 import android.text.format.DateFormat
 import android.text.format.Formatter
+import androidx.compose.animation.*
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -21,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -250,8 +253,14 @@ private fun UpdateControls(updater: UpdateActions, state: UpdateState, installat
 
 /** Release notes are plain text. Only the dedicated GitHub action opens an external page. */
 @Composable
-private fun Notes(title: String, body: String, tag: String, initiallyOpen: Boolean) {
+internal fun Notes(title: String, body: String, tag: String, initiallyOpen: Boolean) {
     var open by rememberSaveable(tag, title) { mutableStateOf(initiallyOpen) }
+    val motion = LocalAsterMotionEnabled.current
+    val turn by animateFloatAsState(
+        if (open) 180f else 0f,
+        animationSpec = AsterSpring.motion(motion) { AsterSpring.spatial() },
+        label = "release-notes-chevron"
+    )
     HorizontalDivider(color = Hairline)
     Column {
         Row(
@@ -262,12 +271,21 @@ private fun Notes(title: String, body: String, tag: String, initiallyOpen: Boole
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(title, style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f), color = Ink)
-            Icon(if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                null, Modifier.size(20.dp), tint = MutedInk)
+            Icon(Icons.Rounded.ExpandMore,
+                null, Modifier.size(20.dp).graphicsLayer { rotationZ = turn }, tint = MutedInk)
         }
-        if (open) SelectionContainer {
-            Text(body.trim(), color = Ink, style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.padding(bottom = 6.dp).testTag("$tag-content"))
+        androidx.compose.animation.AnimatedVisibility(
+            visible = open,
+            modifier = Modifier.testTag("$tag-reveal"),
+            enter = if (motion) expandVertically(AsterSpring.spatial(), expandFrom = Alignment.Top) +
+                fadeIn(AsterSpring.editorial()) else EnterTransition.None,
+            exit = if (motion) shrinkVertically(AsterSpring.snappy(), shrinkTowards = Alignment.Top) +
+                fadeOut(AsterSpring.editorial()) else ExitTransition.None
+        ) {
+            SelectionContainer {
+                Text(body.trim(), color = Ink, style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(bottom = 6.dp).testTag("$tag-content"))
+            }
         }
     }
 }

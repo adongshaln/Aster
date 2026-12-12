@@ -6,6 +6,7 @@ import com.adong.adchat.data.TavernCharacterContext
 import com.adong.adchat.data.TokenUsage
 import com.adong.adchat.data.character.ImportedCharacterCard
 import com.adong.adchat.data.character.CharacterCard
+import com.adong.adchat.data.character.expandCardMacros
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -20,8 +21,8 @@ enum class RpSource { CharacterCard, Text }
  * character/world fields live in one [CharacterCard] (stored raw, macros unexpanded) so prompt
  * assembly, world book, memory and generation share a single path.
  *
- * [opening]/[openings]/[openingIndex] and [userPersona] are import sources and legacy fields only:
- * greetings live as swipes of message 0 and the user identity lives in [RpPersona].
+ * [openings] stores all raw editor slots and [opening] mirrors the slot at [openingIndex].
+ * Once a chat has started its actual first message is independent of further card edits.
  */
 @Immutable
 data class RpConfig(
@@ -31,21 +32,44 @@ data class RpConfig(
     val userPersona: String = "",
     val presetId: String? = null,
     val openings: List<String> = emptyList(),
-    val openingIndex: Int = 0
+    val openingIndex: Int = 0,
+    /** Local library identity. Never imported from a third-party file or included in an export. */
+    val cardId: String? = null
 ) {
-    /**
-     * Greetings in swipe order. The selected [opening] wins over its slot in [openings] when the user
-     * edited it in the config panel; a plain-text setup yields its single opening.
-     */
-    val greetings: List<String>
+    private val slots: List<String>
         get() {
-            val edited = opening.takeIf { it.isNotBlank() }
-            if (openings.isEmpty()) return listOfNotNull(edited)
-            if (edited == null || edited in openings) return openings.filter { it.isNotBlank() }
-            return openings.toMutableList().apply {
-                this[openingIndex.coerceIn(0, lastIndex)] = edited
-            }.filter { it.isNotBlank() }
+            if (openings.isEmpty()) return if (opening.isNotEmpty()) listOf(opening) else card.greetings
+            val index = openingIndex.coerceIn(0, openings.lastIndex)
+            return if (opening == openings[index]) openings else openings.toMutableList().apply { this[index] = opening }
         }
+
+    val greetings: List<String> get() = slots.filter { it.isNotBlank() }
+
+    /** Keep empty slots during editing so a partially written alternate can survive process death. */
+    fun withGreetings(values: List<String>, selectedIndex: Int = 0): RpConfig {
+        val snapshot = values.toList()
+        val index = if (snapshot.isEmpty()) 0 else selectedIndex.coerceIn(0, snapshot.lastIndex)
+        return copy(
+            card = card.copy(firstMes = snapshot.firstOrNull().orEmpty(), alternateGreetings = snapshot.drop(1)),
+            openings = snapshot,
+            opening = snapshot.getOrNull(index).orEmpty(),
+            openingIndex = index
+        )
+    }
+
+    /** Remove empty slots only when committing. Keep selection by position, even for duplicate texts. */
+    fun normalizedGreetings(): RpConfig {
+        val all = slots
+        val selected = all.take(openingIndex.coerceIn(0, all.size)).count { it.isNotBlank() }
+        return withGreetings(all.filter { it.isNotBlank() }, selected)
+    }
+
+    fun cardValidationError(): String? = when {
+        card.name.isBlank() -> "请填写角色名称"
+        card.description.isBlank() && card.personality.isBlank() && card.scenario.isBlank() &&
+            greetings.isEmpty() && card.worldBook.entries.isEmpty() -> "请写下角色描述、性格、场景或开场白"
+        else -> null
+    }
 
     fun toCharacterContext(worldBefore: String = "", worldAfter: String = "", userName: String = ""): TavernCharacterContext =
         TavernCharacterContext(
@@ -68,6 +92,8 @@ data class RpConfig(
         .put("preset_id", presetId ?: JSONObject.NULL)
         .put("openings", JSONArray(openings))
         .put("opening_index", openingIndex)
+        .put("raw_greetings", true)
+        .putOpt("card_id", cardId)
 
     companion object {
         fun fromImported(
@@ -75,10 +101,12 @@ data class RpConfig(
             userPersona: String = "",
             presetId: String? = null
         ): RpConfig {
-            val greetings = imported.greetings.ifEmpty { listOf(imported.opening).filter { it.isNotBlank() } }
+            val greetings = imported.rawCard.greetings.ifEmpty {
+                imported.greetings.ifEmpty { listOf(imported.opening).filter { it.isNotBlank() } }
+            }
             return RpConfig(
                 source = RpSource.CharacterCard,
-                card = imported.card,
+                card = imported.rawCard,
                 opening = greetings.firstOrNull().orEmpty().ifBlank { imported.opening },
                 openings = greetings,
                 openingIndex = 0,
@@ -87,22 +115,39 @@ data class RpConfig(
             )
         }
 
-        fun fromJson(obj: JSONObject): RpConfig = RpConfig(
-            source = runCatching { RpSource.valueOf(obj.optString("source")) }.getOrDefault(RpSource.Text),
-            card = CharacterCard.decode(obj.optJSONObject("card") ?: JSONObject()),
-            opening = obj.optString("opening"),
-            userPersona = obj.optString("user_persona"),
-            presetId = obj.optString("preset_id").takeIf { it.isNotBlank() && !obj.isNull("preset_id") },
-            openings = obj.optJSONArray("openings")?.let { array ->
-                (0 until array.length()).mapNotNull { array.optString(it).takeIf(String::isNotEmpty) }
-            }.orEmpty(),
-            openingIndex = obj.optInt("opening_index", 0)
-        )
+        fun fromJson(obj: JSONObject): RpConfig {
+            val config = RpConfig(
+                source = runCatching { RpSource.valueOf(obj.optString("source")) }.getOrDefault(RpSource.Text),
+                card = CharacterCard.decode(obj.optJSONObject("card") ?: JSONObject()),
+                opening = obj.optString("opening"),
+                userPersona = obj.optString("user_persona"),
+                presetId = obj.optString("preset_id").takeIf { it.isNotBlank() && !obj.isNull("preset_id") },
+                openings = obj.optJSONArray("openings")?.let { array ->
+                    (0 until array.length()).mapNotNull { array.opt(it) as? String }
+                }.orEmpty(),
+                openingIndex = obj.optInt("opening_index", 0),
+                cardId = (obj.opt("card_id") as? String)?.takeIf(RpCardKey::validId)
+            )
+            if (obj.optBoolean("raw_greetings") || config.openings.isEmpty()) return config
+            // 5.2 changed only the index on a swipe, and stored already expanded imported greetings.
+            // Restore macros solely for untouched matching slots. Never rewrite conversation history.
+            val raw = config.card.greetings
+            val index = config.openingIndex.coerceIn(0, config.openings.lastIndex)
+            val edited = config.opening.takeIf { it.isNotBlank() && it !in config.openings }
+            val recovered = config.openings.mapIndexed { i, text ->
+                if (i == index && edited != null) edited
+                else raw.getOrNull(i)?.takeIf { expandCardMacros(it, config.card.macroName) == text } ?: text
+            }
+            return config.withGreetings(recovered, index)
+        }
     }
 }
 
 /** Stable identity of a character card, used for persona connections and the Character variable scope. */
 object RpCardKey {
+    private val localId = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+    internal fun validId(id: String) = localId.matches(id)
+
     fun of(card: CharacterCard): String {
         val name = card.name.trim()
         if (name.isEmpty()) return ""
@@ -301,7 +346,7 @@ data class RpSession(
     /** SillyTavern PRISTINE: only the greeting and nothing generated/edited since. */
     val pristine: Boolean get() = !tainted && messages.size <= 1
 
-    val cardKey: String get() = RpCardKey.of(config.card)
+    val cardKey: String get() = config.cardId?.let { "card:$it" } ?: RpCardKey.of(config.card)
 
     /** Branch parent id (`chat_metadata.main_chat`). */
     val mainChat: String? get() = metadata.optString(META_MAIN_CHAT).takeIf { it.isNotBlank() }

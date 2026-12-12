@@ -12,6 +12,13 @@ import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.ApiProfile
 import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.ChatMessage
+import com.adong.adchat.data.ChatPreflightException
+import com.adong.adchat.data.ContextTokenEstimate
+import com.adong.adchat.data.ModelContextPolicy
+import com.adong.adchat.data.character.WorldBookEntry
+import com.adong.adchat.data.rp.RpLorebook
+import com.adong.adchat.data.rp.prompt.RpBudgetExceeded
+import com.adong.adchat.data.rp.prompt.RpPromptStats
 import com.adong.adchat.data.ChatUsageRecord
 import com.adong.adchat.data.ChatUsageStore
 import com.adong.adchat.data.TokenUsage
@@ -79,6 +86,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Nothing runs at app startup; call [ensureLoaded] when entering the RP surface.
  */
 class RpViewModel(application: Application) : AndroidViewModel(application) {
+    private val cardDeskLazy = lazy { RpCardDesk(getApplication(), viewModelScope) }
+    internal val cardDesk by cardDeskLazy
     private val storeLazy = lazy { RpStore(application) }
     private val store: RpStore by storeLazy
     private val memoryStore by lazy { RpMemoryStore(application) }
@@ -87,6 +96,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     internal val legacyRetained get() = store.legacyRetained
     fun retrySave() = store.retrySave()
     fun flushPendingSaves() {
+        if (cardDeskLazy.isInitialized()) cardDesk.flush()
         if (storeLazy.isInitialized()) viewModelScope.launch { store.flushAsync() }
     }
 
@@ -151,6 +161,8 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
     /** Activated world-info entry names of the last request (debug view). */
     var lastWorldEntries by mutableStateOf<List<String>>(emptyList())
+        private set
+    internal var lastContext by mutableStateOf<RpContextSummary?>(null)
         private set
 
     private var generationJob: Job? = null
@@ -248,6 +260,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         memoryBusy = nextId != null && memoryJobs[nextId]?.isActive == true
         memoryStatus = ""
         lastWorldEntries = emptyList()
+        lastContext = null
     }
 
     fun consumeSetupRequest() { setupRequest = 0 }
@@ -255,7 +268,6 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun requestNewSession() {
         if (generating) return
         ensureLoaded()
-        startNewSession()
         setupRequest++
     }
 
@@ -317,19 +329,27 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         sessionsMirror.remove(id)
         drafts.remove(id)
         store.delete(id)
+        cardDesk.forgetSession(id)
         if (activeSessionId == id) switchActiveSession(sessions.firstOrNull()?.id)
+    }
+
+    internal suspend fun flushCardSession(): Boolean {
+        store.flushAsync()
+        return !store.saveFailed.value
     }
 
     fun updateActiveConfig(draft: RpConfig) {
         val session = activeSession ?: return
         // The setup sheet edits the card only; the preset is chosen in its own picker and may have
         // changed while the sheet was open, so the live value always wins.
-        val config = draft.copy(presetId = session.config.presetId)
+        val config = draft.copy(presetId = session.config.presetId, userPersona = session.config.userPersona)
         val reconciled = RpOpenings.reconcile(session, config)
-        val cardChanged = session.cardKey != reconciled.cardKey
+        val cardChanged = session.cardKey != reconciled.cardKey ||
+            session.config.card.extensionsRaw != config.card.extensionsRaw
         updateSession(
             reconciled.copy(
-                title = config.card.name.ifBlank { session.title },
+                title = if (session.title.isBlank() || session.title == "新剧情" || session.title == session.config.card.name)
+                    config.card.name.ifBlank { session.title } else session.title,
                 // A different card must be re-approved before its scripts/regex run.
                 cardRegexAllowed = if (cardChanged) null else reconciled.cardRegexAllowed,
                 cardScriptsAllowed = if (cardChanged) null else reconciled.cardScriptsAllowed,
@@ -376,6 +396,19 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             if (bindToChat) setChatLorebook(saved.id, true)
         }
         return saved.name
+    }
+
+    internal suspend fun createLorebook(sessionId: String, name: String, first: WorldBookEntry) {
+        val saved = withContext(Dispatchers.IO) { lorebookStore.createBook(name, first) }
+        refreshLorebooksAsync()
+        if (sessionId == activeSessionId) setChatLorebook(saved.id, true)
+    }
+
+    internal suspend fun editLorebookEntry(book: RpLorebook, index: Int?, value: WorldBookEntry?) {
+        withContext(Dispatchers.IO) {
+            lorebookStore.editEntry(book.id, index, index?.let { book.book.entries[it] }, value)
+        }
+        refreshLorebooksAsync()
     }
 
     fun setGlobalLorebook(id: String, enabled: Boolean) {
@@ -623,7 +656,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Parses a Tavern character card (JSON/PNG/charx) into a config with the raw card, keeping the preset. */
     fun parseCard(bytes: ByteArray): RpConfig {
-        val imported = CharacterCardFile.parse(bytes)
+        val imported = CharacterCardFile.parseForEditing(bytes)
         val currentPresetId = activeSessionIdSnapshot?.let { sessionSnapshotById(it)?.config?.presetId }
         return RpConfig.fromImported(imported.copy(card = imported.rawCard), presetId = currentPresetId)
     }
@@ -711,7 +744,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         val withUser = withRoute(RpChatOps.append(base, "user", stored, name = userName()), route).copy(tainted = true)
         updateSession(withUser)
         helpers[withUser.id]?.emitEvent("message_sent", withUser.messages.lastIndex)
-        launchGeneration(withUser, RpGenerationType.Normal)
+        launchGeneration(withUser, RpGenerationType.Normal, RpPendingInput(session, text))
         return true
     }
 
@@ -726,20 +759,30 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** ST swipe: left cycles, right past the end generates a new alternative. */
+    /** Horizontal drags and the chooser are navigation only. They must never start a request. */
+    fun chooseSwipe(id: Long, index: Int) {
+        if (generating) return
+        val current = activeSession ?: return
+        if (!RpChatOps.swipeable(current, id)) return
+        val selected = RpChatOps.selectSwipe(current, id, index) ?: return
+        applySwipe(current, selected)
+    }
+
+    private fun applySwipe(previous: RpSession, selected: RpSession) {
+        val greeting = selected.messages.size == 1
+        updateSession(if (greeting) selected.copy(tainted = previous.tainted) else selected)
+        helpers[previous.id]?.let {
+            it.emitEvent("message_swiped", selected.messages.lastIndex)
+            if (greeting) it.emitEvent("character_first_message_selected", selected.messages.first().currentIndex)
+        }
+        if (greeting) seedInitialVariables(activeSession ?: return)
+    }
+
     fun swipe(direction: Int) {
         if (generating) return
         val session = activeSession ?: return
         when (val result = RpChatOps.swipe(session, direction)) {
-            is RpSwipeResult.Moved -> {
-                val greeting = result.session.messages.size == 1
-                updateSession(if (greeting) result.session.copy(tainted = session.tainted) else result.session)
-                val id = result.session.messages.lastIndex
-                helpers[session.id]?.let {
-                    it.emitEvent("message_swiped", id)
-                    if (greeting) it.emitEvent("character_first_message_selected", result.session.messages.first().currentIndex)
-                }
-                if (greeting) seedInitialVariables(activeSession ?: return)
-            }
+            is RpSwipeResult.Moved -> applySwipe(session, result.session)
             RpSwipeResult.NeedsGeneration -> {
                 val route = route(session) ?: return
                 launchGeneration(withRoute(session, route), RpGenerationType.Swipe)
@@ -1071,7 +1114,10 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     private fun withRoute(session: RpSession, route: Route) =
         session.copy(profileId = route.profile.id, model = route.model, updatedAt = System.currentTimeMillis())
 
-    private suspend fun buildPrompt(session: RpSession, type: RpGenerationType, route: Route, quietPrompt: String = ""): com.adong.adchat.data.rp.RpPromptResult {
+    private suspend fun buildPrompt(
+        session: RpSession, type: RpGenerationType, route: Route, quietPrompt: String = "",
+        extraTokens: Int = 0, onContext: ((RpPromptStats) -> Unit)? = null
+    ): com.adong.adchat.data.rp.RpPromptResult {
         val regexOn = tavernRegexEnabled
         val tplOn = templatesEnabled
         return withContext(Dispatchers.Default) {
@@ -1103,7 +1149,10 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             val displayScripts = if (!regexOn) emptyList() else RpRegex.scripts(preset, session.config.card, session.cardRegexAllowed == true)
             val result = RpPromptEngine.build(
                 request,
-                RpPromptOptions(chatId = session.id, regexScripts = displayScripts, messageVariables = { latestFloorVariables(session) })
+                RpPromptOptions(
+                    chatId = session.id, regexScripts = displayScripts, messageVariables = { latestFloorVariables(session) },
+                    requestOverhead = ModelContextPolicy.REQUEST_OVERHEAD + extraTokens, onContext = onContext
+                )
             )
             if (!tplOn) return@withContext result
             if (!com.adong.adchat.data.rp.template.RpPromptTemplate.active(activeBook, result.messages, result.systemPrompt)) return@withContext result
@@ -1213,7 +1262,9 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         return result.text
     }
 
-    private fun launchGeneration(base: RpSession, type: RpGenerationType) {
+    private fun launchGeneration(
+        base: RpSession, type: RpGenerationType, pending: RpPendingInput? = null
+    ) {
         val route = route(base) ?: return
         error = null
         streamingContent = ""
@@ -1231,13 +1282,6 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             val separator = withContext(Dispatchers.IO) { presetFor(base.config)?.continuePostfix ?: "" }
             var checkpointBase = base
             try {
-                val prepared = buildPrompt(base, type, route)
-                lastWorldEntries = prepared.activatedWorldEntries
-                sessionById(base.id)?.let { current ->
-                    val updated = current.copy(timedWorldInfo = prepared.timedState)
-                    updateSession(updated)
-                    checkpointBase = updated
-                }
                 val injection = withContext(Dispatchers.IO) {
                     val stylePack = if (injectionStore.isNarrativeStylePackEnabled()) {
                         injectionStore.loadNarrativeStylePack()
@@ -1253,7 +1297,27 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                         stylePack = stylePack
                     )
                 }
+                val extraTokens = withContext(Dispatchers.Default) { rpStyleTokens(injection) }
+                var stats: RpPromptStats? = null
+                val prepared = buildPrompt(base, type, route, extraTokens = extraTokens, onContext = { stats = it })
                 val wire = sendable(route, prepared, type)
+                val estimatedTokens = withContext(Dispatchers.Default) {
+                    ModelContextPolicy.REQUEST_OVERHEAD.toLong() + extraTokens + ContextTokenEstimate.text(wire.systemPrompt) +
+                        wire.messages.sumOf { ContextTokenEstimate.message(it).toLong() }
+                }
+                val budget = route.profile.contextLimits(route.model)?.inputTokens
+                if (budget != null && estimatedTokens > budget) {
+                    throw RpBudgetExceeded("本轮输入和展开的设定已超出上下文，尚未发送。请缩短输入或精简设定。")
+                }
+                lastContext = stats?.let {
+                    RpContextSummary(it, route.model, estimatedTokens, budget, injection?.enabledCount ?: 0)
+                }
+                lastWorldEntries = prepared.activatedWorldEntries
+                sessionById(base.id)?.let { current ->
+                    val updated = current.copy(timedWorldInfo = prepared.timedState)
+                    updateSession(updated)
+                    checkpointBase = updated
+                }
                 var lastUiPushMs = Long.MIN_VALUE
                 var lastHelperPushMs = Long.MIN_VALUE
                 var lastCheckpointMs = Long.MIN_VALUE
@@ -1356,6 +1420,22 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 helper?.emitEvent("generation_stopped")
             } catch (failure: Exception) {
+                if (failure is RpBudgetExceeded || failure is ChatPreflightException) {
+                    val current = sessionById(base.id)
+                    val restored = if (current != null && pending != null && current.id == activeSessionId)
+                        pending.restore(current, base, draft) else null
+                    if (restored != null) {
+                        draft = restored.second
+                        updateSession(restored.first)
+                        draftFocusRequest++
+                    } else if (current != null) {
+                        updateSession(current.copy(timedWorldInfo = base.timedWorldInfo))
+                    }
+                    lastContext = null
+                    lastWorldEntries = emptyList()
+                    error = failure.message ?: "本轮超出上下文，尚未发送。请缩短输入或精简设定。"
+                    return@launch
+                }
                 val message = failure.message ?: "生成失败"
                 error = message
                 val partial = contentBuffer.toString()
@@ -1554,6 +1634,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (cardDeskLazy.isInitialized()) cardDesk.flush()
         if (lorebookListenerRegistered) {
             lorebookStore.removeChangeListener(lorebookChangeListener)
             lorebookListenerRegistered = false

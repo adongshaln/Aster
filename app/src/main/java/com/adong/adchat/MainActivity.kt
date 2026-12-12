@@ -308,7 +308,7 @@ private fun AsterApp(
         UpdateHost(updates) {
             val media = mediaVm.state.value
             vm.isChatLoading || vm.isChatAttachmentLoading || vm.isImageLoading || vm.activeImageCount > 0 ||
-                vm.isTemporaryChat || rpVm.generating || workspace.busy ||
+                vm.isTemporaryChat || rpVm.generating || rpVm.cardDesk.visible || workspace.busy ||
                 workspace.draft != null || workspace.editingProject != null ||
                 media.savingToGallery || media.phase in setOf(
                     com.adong.adchat.ui.media.MediaWorkspacePhase.Downloading,

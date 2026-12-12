@@ -27,11 +27,14 @@ data class RpLorebook(
     val source: RpLorebookSource = RpLorebookSource.Imported,
     /** Card key ([RpCardKey]) for card-sourced books, so re-imports update instead of duplicating. */
     val cardKey: String = "",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    /** Reopening a card must not overwrite edits to its shared book. */
+    val edited: Boolean = false
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("id", id).put("name", name).put("book", JSONObject(book.toJson()))
         .put("source", source.name).put("card_key", cardKey).put("updated_at", updatedAt)
+        .put("edited", edited)
 
     companion object {
         fun fromJson(obj: JSONObject): RpLorebook = RpLorebook(
@@ -40,7 +43,8 @@ data class RpLorebook(
             book = WorldBook.fromJson(obj.optJSONObject("book") ?: JSONObject()),
             source = runCatching { RpLorebookSource.valueOf(obj.optString("source")) }.getOrDefault(RpLorebookSource.Imported),
             cardKey = obj.optString("card_key"),
-            updatedAt = obj.optLong("updated_at")
+            updatedAt = obj.optLong("updated_at"),
+            edited = obj.optBoolean("edited")
         )
     }
 }
@@ -110,7 +114,35 @@ class RpLorebookStore internal constructor(private val dir: File) {
             } else entry
         }
         if (!changed) return current
-        return save(current.copy(book = current.book.copy(entries = updatedEntries)))
+        return save(current.copy(book = current.book.copy(entries = updatedEntries), edited = true))
+    }
+
+    /** A stale editor must never overwrite another edit or delete the next row after a removal. */
+    @Synchronized
+    fun editEntry(bookId: String, index: Int?, original: WorldBookEntry?, replacement: WorldBookEntry?): RpLorebook {
+        val current = get(bookId) ?: error("这本世界书已移除，请关闭后重新选择")
+        val entries = current.book.entries.toMutableList()
+        if (index == null) {
+            require(original == null && replacement != null)
+            val ids = entries.mapIndexedTo(hashSetOf()) { i, entry -> entry.uid.takeIf { it >= 0 } ?: i }
+            val next = ids.maxOrNull()?.let { if (it < Int.MAX_VALUE) it + 1 else null }
+                ?: generateSequence(0) { it + 1 }.first { it !in ids }
+            entries.add(replacement.copy(uid = next))
+        } else {
+            check(original != null && entries.getOrNull(index) == original) {
+                "词条已被修改，请关闭后重新打开再编辑"
+            }
+            if (replacement == null) entries.removeAt(index)
+            else entries[index] = replacement.copy(uid = original.uid)
+        }
+        return save(current.copy(book = current.book.copy(entries = entries), edited = true))
+    }
+
+    fun createBook(name: String, firstEntry: WorldBookEntry): RpLorebook {
+        val title = name.trim()
+        require(title.isNotBlank()) { "请填写世界书名称" }
+        val book = WorldBook(name = title, entries = listOf(firstEntry.copy(uid = 0)))
+        return save(RpLorebook(name = title, book = book, source = RpLorebookSource.Created))
     }
 
     @Synchronized
@@ -135,9 +167,11 @@ class RpLorebookStore internal constructor(private val dir: File) {
     }
 
     /** Saves (or refreshes) the card's embedded book in the library; returns its id, or null if empty. */
+    @Synchronized
     fun saveCardBook(cardKey: String, cardName: String, book: WorldBook): String? {
         if (book.entries.isEmpty() || cardKey.isBlank()) return null
         val existing = list().firstOrNull { it.source == RpLorebookSource.Card && it.cardKey == cardKey }
+        if (existing != null && (existing.edited || existing.book == book)) return existing.id
         val name = book.name.ifBlank { "$cardName 的世界书" }
         return save((existing ?: RpLorebook(name = name, book = book, source = RpLorebookSource.Card, cardKey = cardKey))
             .copy(name = existing?.name ?: name, book = book)).id
@@ -253,11 +287,7 @@ class RpLorebookStore internal constructor(private val dir: File) {
         return chat + persona + rest
     }
 
-    private fun write(file: File, text: String) {
-        val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
-    }
+    private fun write(file: File, text: String) = RpStore.atomicWrite(file, text)
 
     companion object {
         private val instances = ConcurrentHashMap<String, RpLorebookStore>()

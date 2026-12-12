@@ -77,6 +77,7 @@ fun WorldBookLibrarySheet(
     onRename: (bookId: String, name: String) -> Unit,
     onDelete: (bookId: String) -> Unit,
     onNotice: (String) -> Unit,
+    onEditEntry: ((book: RpLorebook, index: Int?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -276,6 +277,7 @@ fun WorldBookLibrarySheet(
                 book = inspectingBook,
                 onToggleEntry = { index, enabled -> onToggleEntry(inspectingBook.id, index, enabled) },
                 onSetAllEntries = { enabled -> onSetAllEntries(inspectingBook.id, enabled) },
+                onEditEntry = onEditEntry,
                 onDismiss = { inspectingBookId = null }
             )
         } else {
@@ -344,6 +346,7 @@ fun WorldBookEntriesSheet(
     book: RpLorebook,
     onToggleEntry: (index: Int, enabled: Boolean) -> Unit,
     onSetAllEntries: (enabled: Boolean) -> Unit,
+    onEditEntry: ((book: RpLorebook, index: Int?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -362,7 +365,7 @@ fun WorldBookEntriesSheet(
 
     var searchQuery by remember(book.id) { mutableStateOf("") }
     var filter by remember(book.id) { mutableStateOf(WorldBookEntryFilter.All) }
-    var expandedIndex by remember(book.id) { mutableStateOf<Int?>(null) }
+    var expandedIndex by remember(book.id, book.book.entries.size) { mutableStateOf<Int?>(null) }
     var confirmEnableAll by remember(book.id) { mutableStateOf(false) }
 
     val stats = remember(book) { ChatWorldBookEngine.statsOf(book) }
@@ -428,6 +431,13 @@ fun WorldBookEntriesSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (onEditEntry != null) {
+                    AsterPillButton(
+                        text = "新建词条",
+                        icon = Icons.Rounded.Add, compact = true,
+                        onClick = { onEditEntry(book, null) }
+                    )
+                }
                 AsterPillButton(
                     text = "全部 (${stats.totalEntries})",
                     compact = true,
@@ -508,6 +518,7 @@ fun WorldBookEntriesSheet(
                             item = item,
                             expanded = isExpanded,
                             motionEnabled = motionEnabled,
+                            onEdit = if (onEditEntry == null) null else ({ onEditEntry(book, item.index) }),
                             onToggleExpand = { expandedIndex = if (isExpanded) null else item.index },
                             onToggleEnabled = { onToggleEntry(item.index, it) }
                         )
@@ -538,6 +549,7 @@ private fun WorldBookEntryRow(
     item: IndexedWorldBookEntry,
     expanded: Boolean,
     motionEnabled: Boolean,
+    onEdit: (() -> Unit)?,
     onToggleExpand: () -> Unit,
     onToggleEnabled: (Boolean) -> Unit
 ) {
@@ -617,6 +629,9 @@ private fun WorldBookEntryRow(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     HorizontalDivider(color = Hairline)
+                    if (onEdit != null) {
+                        AsterPillButton("编辑词条", onClick = onEdit, icon = Icons.Rounded.Edit, compact = true)
+                    }
                     if (entry.keys.isNotEmpty()) {
                         Text(
                             "触发关键词：${entry.keys.joinToString("、")}",

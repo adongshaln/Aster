@@ -8,6 +8,8 @@
         <exclude domain="sharedpref" path="aster_workspace_v1.xml" />
         <exclude domain="database" path="aster_works.db" />
         <exclude domain="file" path="request-usage-v1.jsonl" />
+        <exclude domain="file" path="rp/cards" />
+        <exclude domain="file" path="rp/card-drafts" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="sharedpref" path="adchat_api_config.xml" />
@@ -18,5 +20,7 @@
         <exclude domain="sharedpref" path="aster_workspace_v1.xml" />
         <exclude domain="database" path="aster_works.db" />
         <exclude domain="file" path="request-usage-v1.jsonl" />
+        <exclude domain="file" path="rp/cards" />
+        <exclude domain="file" path="rp/card-drafts" />
     </device-transfer>
 </data-extraction-rules>

@@ -110,4 +110,52 @@ class RpOpeningsTest {
         assertEquals(listOf("开场一", "开场二", "开场三"), restored.openings)
         assertEquals("开场三", restored.opening)
     }
+
+    @Test fun selectingGreetingThroughEachRouteKeepsEditorAndMessageInSync() {
+        val a = (RpChatOps.swipe(fresh(), 1) as RpSwipeResult.Moved).session
+        assertEquals("开场二", a.config.opening)
+        assertEquals("开场二", a.messages.single().content)
+        val b = requireNotNull(RpChatOps.selectSwipe(a, a.messages.single().id, 2))
+        assertEquals("开场三", b.config.opening)
+        assertEquals(2, b.config.openingIndex)
+        assertTrue(b.pristine)
+        val c = RpOpenings.reconcile(b, b.config.withGreetings(listOf("甲", "乙", "丙"), 1))
+        assertEquals("乙", c.messages.single().content)
+        assertEquals(1, c.messages.single().currentIndex)
+        assertEquals(a.messages.single().id, c.messages.single().id)
+        val d = requireNotNull(RpOpenings.rotated(c, 1))
+        assertEquals("丙", d.config.opening)
+        assertEquals(d.config.openings, d.config.card.greetings)
+    }
+
+    @Test fun clearingAndReorderingOpeningsPreservesSelectedDuplicateByIndex() {
+        val draft = config.withGreetings(listOf("第一条", "", "同一句", "同一句"), 3)
+        val normalized = draft.normalizedGreetings()
+        assertEquals(2, normalized.openingIndex)
+        assertEquals(listOf("同一句", "同一句"), normalized.card.alternateGreetings)
+        val removed = normalized.copy(opening = "").normalizedGreetings()
+        assertEquals(listOf("第一条", "同一句"), removed.greetings)
+        assertEquals(1, removed.openingIndex)
+        val empty = removed.withGreetings(emptyList()).normalizedGreetings()
+        assertTrue(empty.card.greetings.isEmpty())
+        assertNull(RpOpenings.greetingMessage(empty))
+        assertTrue(RpOpenings.reconcile(fresh(), empty).messages.isEmpty())
+    }
+
+    @Test fun legacyExpandedGreetingsRecoverOnlyUneditedMacrosAndKeepHistory() {
+        val oldCard = card.copy(firstMes = "{{char}}：{{user}}", alternateGreetings = listOf("你好，{{user}}"))
+        val config = RpConfig(
+            source = RpSource.CharacterCard, card = oldCard,
+            opening = "朝凪：用户", openings = listOf("朝凪：用户", "你好，用户"), openingIndex = 1
+        )
+        val oldJson = config.toJson().apply { remove("raw_greetings") }
+        val recovered = RpConfig.fromJson(oldJson)
+        assertEquals("你好，{{user}}", recovered.opening)
+        assertEquals(oldCard.greetings, recovered.greetings)
+        val manuallyChanged = RpConfig.fromJson(oldJson.put("opening", "用户自写"))
+        assertEquals(listOf("{{char}}：{{user}}", "用户自写"), manuallyChanged.greetings)
+        assertEquals(RpCardKey.of(card), RpSession(config = recovered).cardKey)
+        val live = RpChatOps.append(fresh(), "user", "这是旧故事")
+        assertEquals(live.messages, RpOpenings.reconcile(live, recovered).messages)
+    }
 }

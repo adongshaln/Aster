@@ -65,7 +65,8 @@ data class WorldBookEntry(
     val selective: Boolean = true,
     /** SillyTavern numbering; kept in step with [logic]. */
     val selectiveLogic: Int = logic.st,
-    val automationId: String = ""
+    val automationId: String = "",
+    val extraFieldsRaw: String = "{}"
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("keys", JSONArray(keys))
@@ -112,6 +113,7 @@ data class WorldBookEntry(
         .put("selective", selective)
         .put("selective_logic", selectiveLogic)
         .put("automation_id", automationId)
+        .putOpt("extra_fields_raw", extraFieldsRaw.takeUnless { it == "{}" })
 
     companion object {
         fun fromJson(item: JSONObject): WorldBookEntry {
@@ -163,7 +165,8 @@ data class WorldBookEntry(
                 triggers = item.optJSONArray("triggers")?.stringList().orEmpty(),
                 selective = item.optBoolean("selective", true),
                 selectiveLogic = stLogic ?: logic.st,
-                automationId = item.optString("automation_id")
+                automationId = item.optString("automation_id"),
+                extraFieldsRaw = item.optString("extra_fields_raw", "{}")
             )
         }
     }
@@ -182,7 +185,8 @@ data class WorldBook(
     val name: String = "",
     val tokenBudget: Int? = null,
     val bookScanDepth: Int? = null,
-    val recursiveScanning: Boolean? = null
+    val recursiveScanning: Boolean? = null,
+    val extraFieldsRaw: String = "{}"
 ) {
     fun toJson(): String = JSONObject()
         .put("entries", JSONArray(entries.map { it.toJson() }))
@@ -193,6 +197,7 @@ data class WorldBook(
         .putOpt("token_budget", tokenBudget)
         .putOpt("book_scan_depth", bookScanDepth)
         .putOpt("recursive_scanning", recursiveScanning)
+        .putOpt("extra_fields_raw", extraFieldsRaw.takeUnless { it == "{}" })
         .toString()
 
     companion object {
@@ -211,7 +216,8 @@ data class WorldBook(
             name = json.optString("name"),
             tokenBudget = json.optIntOrNull("token_budget"),
             bookScanDepth = json.optIntOrNull("book_scan_depth"),
-            recursiveScanning = json.optBooleanOrNull("recursive_scanning")
+            recursiveScanning = json.optBooleanOrNull("recursive_scanning"),
+            extraFieldsRaw = json.optString("extra_fields_raw", "{}")
         )
     }
 }
@@ -265,7 +271,9 @@ data class CharacterCard(
     val groupOnlyGreetings: List<String> = emptyList(),
     val depthPrompt: DepthPrompt? = null,
     val talkativeness: Double? = null,
-    val extensionsRaw: String = "{}"
+    val extensionsRaw: String = "{}",
+    /** Extra interchange fields (for example multilingual notes) carried across local edits. */
+    val extraFieldsRaw: String = "{}"
 ) {
     /** Raw greetings in swipe order: first_mes then each alternate greeting. Blank entries dropped. */
     val greetings: List<String>
@@ -313,6 +321,7 @@ data class CharacterCard(
         } ?: JSONObject.NULL)
         .put("talkativeness", talkativeness ?: JSONObject.NULL)
         .put("extensions_raw", extensionsRaw)
+        .putOpt("extra_fields_raw", extraFieldsRaw.takeUnless { it == "{}" })
         .toString()
 
     companion object {
@@ -323,34 +332,38 @@ data class CharacterCard(
             raw.takeIf { it.isNotBlank() }?.let { runCatching { read(it).also { card -> require(card.name.isNotBlank()) } }.getOrNull() }
 
         /** Decodes a stored card object without requiring a name (used by RP config round-trip). */
-        fun decode(obj: JSONObject): CharacterCard = read(obj.toString())
+        fun decode(obj: JSONObject): CharacterCard = read(obj, preserveSpacing = true)
 
         private val FRONTEND_HTML = Regex("<(?:div|span|style|script|details|section|article|html|body|table|img|iframe)\\b", RegexOption.IGNORE_CASE)
 
-        private fun read(raw: String): CharacterCard {
-            val json = JSONObject(extractJsonObject(raw))
+        private fun read(raw: String): CharacterCard = read(JSONObject(extractJsonObject(raw)))
+
+        private fun read(json: JSONObject, preserveSpacing: Boolean = false): CharacterCard {
+            fun field(key: String) = json.optString(key).let { if (preserveSpacing) it else it.trim() }
             return CharacterCard(
-                name = json.optString("name").trim(),
-                description = json.optString("description").trim(),
-                personality = json.optString("personality").trim(),
-                scenario = json.optString("scenario").trim(),
-                mesExample = json.optString("mes_example").trim(),
-                systemPrompt = json.optString("system_prompt").trim(),
-                postHistory = json.optString("post_history").trim(),
+                name = field("name"),
+                description = field("description"),
+                personality = field("personality"),
+                scenario = field("scenario"),
+                mesExample = field("mes_example"),
+                systemPrompt = field("system_prompt"),
+                postHistory = field("post_history"),
                 imported = json.optBoolean("imported", false),
                 worldBook = json.optJSONObject("world_book")?.let { obj ->
                     runCatching { WorldBook.fromJson(obj) }.getOrNull()
                 } ?: WorldBook(),
-                nickname = json.optString("nickname").trim(),
+                nickname = field("nickname"),
                 creatorNotes = json.optString("creator_notes"),
                 tags = json.optJSONArray("tags").stringList(),
-                creator = json.optString("creator").trim(),
-                characterVersion = json.optString("character_version").trim(),
+                creator = field("creator"),
+                characterVersion = field("character_version"),
                 source = json.optJSONArray("source").stringList(),
                 creationDate = json.optLongOrNull("creation_date"),
                 modificationDate = json.optLongOrNull("modification_date"),
                 firstMes = json.optString("first_mes"),
-                alternateGreetings = json.optJSONArray("alternate_greetings").stringList(),
+                alternateGreetings = json.optJSONArray("alternate_greetings")?.let { array ->
+                    (0 until array.length()).mapNotNull { array.opt(it) as? String }
+                }.orEmpty(),
                 groupOnlyGreetings = json.optJSONArray("group_only_greetings").stringList(),
                 depthPrompt = json.optJSONObject("depth_prompt")?.let {
                     DepthPrompt(
@@ -360,7 +373,8 @@ data class CharacterCard(
                     )
                 },
                 talkativeness = json.optDoubleOrNull("talkativeness"),
-                extensionsRaw = json.optString("extensions_raw").ifBlank { "{}" }
+                extensionsRaw = json.optString("extensions_raw").ifBlank { "{}" },
+                extraFieldsRaw = json.optString("extra_fields_raw", "{}")
             )
         }
 

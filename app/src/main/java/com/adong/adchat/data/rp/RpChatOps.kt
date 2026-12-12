@@ -38,9 +38,9 @@ object RpChatOps {
             else -> return RpSwipeResult.NeedsGeneration
         }
         if (index == last.currentIndex) return RpSwipeResult.None
+        RpOpenings.withIndex(session, index, now)?.let { return RpSwipeResult.Moved(it) }
         val updated = session.copy(
             messages = session.messages.dropLast(1) + last.copy(swipeId = index),
-            config = if (greeting) session.config.copy(openingIndex = index) else session.config,
             updatedAt = now
         )
         return RpSwipeResult.Moved(updated)
@@ -51,6 +51,7 @@ object RpChatOps {
         val index = session.indexOf(messageId).takeIf { it >= 0 } ?: return null
         val message = session.messages[index]
         if (swipeId !in 0 until message.swipeCount || swipeId == message.currentIndex) return null
+        RpOpenings.withIndex(session, swipeId, now)?.let { return it }
         return replaceAt(session, index, message.copy(swipeId = swipeId), now)
     }
 

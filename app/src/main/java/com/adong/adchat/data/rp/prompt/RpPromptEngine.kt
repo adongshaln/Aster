@@ -30,8 +30,28 @@ data class RpPromptOptions(
     val messageVariables: (() -> JSONObject?)? = null,
     /** World-info budget in tokens; null = 25% of the input budget (ST default). */
     val worldBudgetTokens: Int? = null,
+    /** Space reserved by the API layer for envelopes and extra instructions. */
+    val requestOverhead: Int = 0,
+    val onContext: ((RpPromptStats) -> Unit)? = null,
     val now: () -> Date = { Date() }
 )
+
+/** Generated in the same pass as the prompt. A second scan would reroll random entries and macros. */
+data class RpPromptStats(
+    val character: String,
+    val persona: String,
+    val preset: String?,
+    val keptMessages: Int,
+    val omittedMessages: Int,
+    val summarizedMessages: Int,
+    val includedSummary: Boolean,
+    val includedNote: Boolean,
+    val exampleBlocks: Int,
+    val activatedEntries: List<String>,
+    val skippedEntries: Int
+)
+
+class RpBudgetExceeded(message: String) : IllegalStateException(message)
 
 /**
  * SillyTavern Chat Completion prompt assembly (preparePromptsForChatCompletion + populateChatCompletion).
@@ -56,9 +76,14 @@ object RpPromptEngine {
 
     private data class Slot(val identifier: String, val role: String, val content: String)
 
-    private data class Entry(val role: String, val content: String, val injected: Boolean = false, val tag: String = "")
+    private data class Entry(
+        val role: String, val content: String, val injected: Boolean = false, val tag: String = "",
+        val fromNote: Boolean = false
+    )
 
-    private data class Injection(val depth: Int, val order: Int, val role: String, val content: String)
+    private data class Injection(
+        val depth: Int, val order: Int, val role: String, val content: String, val fromNote: Boolean = false
+    )
 
     private data class Extension(val key: String, val depth: Int, val role: String, val value: String)
 
@@ -219,7 +244,8 @@ object RpPromptEngine {
         val mainPrompt = collection.firstOrNull { it.identifier == "main" }
         if (mainPrompt?.injectionPosition == 1) {
             relativeToMain.forEach { (slot, _) ->
-                absolute += Injection(mainPrompt.injectionDepth ?: 4, mainPrompt.injectionOrder, mainPrompt.role, slot.content)
+                absolute += Injection(mainPrompt.injectionDepth ?: 4, mainPrompt.injectionOrder, mainPrompt.role, slot.content,
+                    fromNote = slot.identifier == "authorsNote")
             }
             relativeToMain.clear()
         }
@@ -250,7 +276,7 @@ object RpPromptEngine {
             val depth = chat.size - i - (if (isContinue) 2 else 1)
             var text = RpRegex.prompt(msg.content, msg.role, depth, scripts, ctx).replace("\r", "")
             if (namesBehavior == 2 && msg.role != "system") text = "${displayName(msg, userName, charName)}: $text"
-            Entry(msg.role, text)
+            Entry(msg.role, text, tag = "history")
         }.asReversed().toMutableList()
 
         val control = mutableListOf<Entry>()
@@ -302,18 +328,18 @@ object RpPromptEngine {
         // ---- budget ----
         val hasHistory = "chatHistory" in slots
         val hasExamples = "dialogueExamples" in slots
-        fun cost(e: Entry) = ContextTokenEstimate.text(e.content) + MESSAGE_OVERHEAD
+        fun cost(e: Entry) = ContextTokenEstimate.text(e.content).toLong() + MESSAGE_OVERHEAD
         val budget = request.inputBudgetTokens
         var keptHistory = history
         var keptBlocks = if (hasExamples) exampleBlocks else emptyList()
         var omitted = 0
         if (budget != null) {
-            var remaining = budget - 3L
+            var remaining = budget - 3L - options.requestOverhead.coerceAtLeast(0)
             slots.filterIsInstance<Slot>().forEach { if (it.content.isNotEmpty()) remaining -= cost(Entry(it.role, it.content)) }
             (control + continueNudge).forEach { remaining -= cost(it) }
             memoryEntry?.let { remaining -= cost(it) }
             if (hasHistory && newChat.content.isNotEmpty()) remaining -= cost(newChat)
-            check(remaining >= 0) { "必需的提示词已超过模型上下文预算，尚未发送。请提高该模型的上下文长度或精简预设与角色资料。" }
+            if (remaining < 0) throw RpBudgetExceeded("角色资料与必需提示词已超出上下文，尚未发送。请精简设定或提高模型上下文长度。")
             if (hasHistory) {
                 val kept = ArrayDeque<Entry>()
                 for (entry in history.asReversed()) {
@@ -321,7 +347,11 @@ object RpPromptEngine {
                     if (c > remaining) break
                     remaining -= c; kept.addFirst(entry)
                 }
-                omitted = history.count { !it.injected } - kept.count { !it.injected }
+                if (chat.lastOrNull()?.role == "user" && type != RpGenerationType.Continue &&
+                    kept.none { it.tag == "history" }) {
+                    throw RpBudgetExceeded("本轮输入和设定合计超出上下文，尚未发送。请缩短输入或精简设定。")
+                }
+                omitted = history.count { it.tag == "history" } - kept.count { it.tag == "history" }
                 keptHistory = kept.toMutableList()
             }
             keptBlocks = buildList {
@@ -348,6 +378,21 @@ object RpPromptEngine {
         flat += continueNudge
         flat += control
         var final = flat.filter { it.content.isNotEmpty() }
+        options.onContext?.invoke(
+            RpPromptStats(
+                character = charName,
+                persona = userName,
+                preset = preset?.name,
+                keptMessages = final.count { it.tag == "history" || it.tag == "continuePrefill" },
+                omittedMessages = if (hasHistory) omitted else history.count { it.tag == "history" },
+                summarizedMessages = messages.size - chat.size,
+                includedSummary = memoryEntry != null,
+                includedNote = note.text.isNotBlank() && final.any { it.fromNote || it.tag == "authorsNote" },
+                exampleBlocks = keptBlocks.size,
+                activatedEntries = world.activated,
+                skippedEntries = world.omittedByBudget
+            )
+        )
         if (preset?.squashSystemMessages == true) final = squash(final)
 
         val leading = final.takeWhile { it.role == "system" }
@@ -385,7 +430,13 @@ object RpPromptEngine {
                             .joinToString("\n") { it.value.trim() }.let { if (it.isEmpty()) it else macros(it) }
                     } else ""
                     val joint = listOf(text, ext).filter(String::isNotEmpty).joinToString("\n") { it.trim() }
-                    if (joint.isNotEmpty()) roleMessages += Entry(role, joint, injected = true)
+                    if (joint.isNotEmpty()) {
+                        val fromNote = atDepth.any { it.order == order && it.role == role && it.fromNote } ||
+                            (ext.isNotEmpty() && extensions.any {
+                                it.depth == depth && it.role == role && it.key == "2_floating_prompt"
+                            })
+                        roleMessages += Entry(role, joint, injected = true, fromNote = fromNote)
+                    }
                 }
             }
             list.addAll((depth + total).coerceAtMost(list.size), roleMessages)

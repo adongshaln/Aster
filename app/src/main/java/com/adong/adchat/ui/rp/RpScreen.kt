@@ -83,12 +83,8 @@ import com.adong.adchat.data.contextLimits
 import com.adong.adchat.data.usesAnthropicMessages
 import com.adong.adchat.data.usesResponses
 import com.adong.adchat.data.rp.RpCardExtensions
-import com.adong.adchat.data.rp.RpConfig
 import com.adong.adchat.data.rp.RpPresentation
 import com.adong.adchat.data.rp.RpSession
-import com.adong.adchat.data.rp.RpSource
-import com.adong.adchat.data.character.CharacterCard
-import com.adong.adchat.data.character.CharacterCardFile
 import com.adong.adchat.ui.chat.questionNavigationTargets
 import com.adong.adchat.ui.components.AdConfirmDialog
 import com.adong.adchat.ui.components.AsterCheckCircle
@@ -171,14 +167,13 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 
-private val OPENING_HTML = Regex("<(?:div|span|style|html|body|details|section|article|table|img|iframe)\\b", RegexOption.IGNORE_CASE)
 
 /** Session-scoped cache key so branched sessions sharing message ids never collide in [HtmlHeightCache]. */
 internal fun rpMessageHeightKey(sessionId: String, messageId: Long, swipeIndex: Int): String =
     "$sessionId:$messageId:$swipeIndex"
 
 /**
- * Unified RP surface: one session = a config panel (card import or plain-text setup) plus a chat.
+ * Each story owns its own card snapshot and transcript.
  * Reuses the main chat composer and structured renderer; nothing here runs at app startup.
  */
 @Composable
@@ -207,7 +202,6 @@ fun RpScreen(
     val session = vm.activeSession
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var configOpen by remember { mutableStateOf(false) }
     var modelPickerOpen by remember { mutableStateOf(false) }
     var presetPickerOpen by remember { mutableStateOf(false) }
     var personaOpen by remember { mutableStateOf(false) }
@@ -219,14 +213,13 @@ fun RpScreen(
     var reasoningExpanded by remember { mutableStateOf(false) }
     var editResendCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var renameTarget by remember { mutableStateOf<RpSession?>(null) }
-    var draftConfig by remember { mutableStateOf<RpConfig?>(null) }
     var deleteCandidate by remember { mutableStateOf<RpSession?>(null) }
     var editTarget by remember { mutableStateOf<RpMessage?>(null) }
     var menuTarget by remember { mutableStateOf<RpMessage?>(null) }
     var deleteMessageCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var rewriteCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var deleteSwipeConfirm by remember { mutableStateOf(false) }
-    var consentDismissed by remember(session?.id, session?.cardKey) { mutableStateOf(false) }
+    var consentDismissed by remember(session?.id, session?.cardKey, session?.config?.card?.extensionsRaw) { mutableStateOf(false) }
     val rpSnackbarState = remember { SnackbarHostState() }
     fun showRpNotice(message: String) {
         scope.launch {
@@ -238,21 +231,6 @@ fun RpScreen(
     val helper = session?.let { s -> remember(s.id) { vm.helperFor(s) } }
     val composerFocusRequester = remember { androidx.compose.ui.focus.FocusRequester() }
 
-    val cardPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) scope.launch {
-            runCatching {
-                val bytes = withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use {
-                        DocumentImport.boundedBytes(it, CharacterCardFile.MAX_BYTES, "角色卡不能超过 32 MB")
-                    }
-                } ?: error("无法读取所选文件")
-                draftConfig = vm.parseCardAsync(bytes)
-            }.onFailure {
-                showRpNotice("角色卡导入失败：${it.message ?: "未知错误"}")
-            }
-        }
-    }
-
     val presetFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) scope.launch {
             runCatching {
@@ -263,7 +241,6 @@ fun RpScreen(
                     }
                 } ?: error("无法读取所选文件")
                 val preset = vm.importPreset(bytes, name)
-                draftConfig = draftConfig?.copy(presetId = preset.id)
                 showRpNotice("已导入并选用预设「${preset.name}」")
             }.onFailure {
                 showRpNotice("预设导入失败：${it.message ?: "不是有效的酒馆预设"}")
@@ -272,8 +249,8 @@ fun RpScreen(
     }
 
     fun openConfig() {
-        draftConfig = vm.activeSession?.config
-        configOpen = true
+        if (vm.generating) showRpNotice("请先等待当前回复完成")
+        else vm.activeSession?.let(vm.cardDesk::openSession)
     }
 
     fun newSession() {
@@ -282,7 +259,7 @@ fun RpScreen(
 
     LaunchedEffect(vm.setupRequest) {
         if (vm.setupRequest > 0) {
-            openConfig()
+            vm.cardDesk.openLibrary()
             vm.consumeSetupRequest()
         }
     }
@@ -602,10 +579,18 @@ fun RpScreen(
         }
     }
 
+    RpCardDeskHost(vm)
+    LaunchedEffect(vm.cardDesk.notice, vm.cardDesk.visible) {
+        if (!vm.cardDesk.visible) vm.cardDesk.notice?.let { message ->
+            showRpNotice(message)
+            vm.cardDesk.clearNotice()
+        }
+    }
+
     val needsConsent = session?.let { s ->
         remember(s.id, s.config.card, s.cardRegexAllowed, s.cardScriptsAllowed) { vm.needsCardConsent(s) }
     } ?: false
-    if (session != null && !consentDismissed && needsConsent) {
+    if (!vm.cardDesk.visible && session != null && !consentDismissed && needsConsent) {
         val regexCount = RpCardExtensions.scripts(session.config.card).size
         val scriptCount = RpCardExtensions.helperScripts(session.config.card, null).count { it.content.isNotBlank() }
         AdConfirmDialog(
@@ -631,6 +616,7 @@ fun RpScreen(
             subtitle = session.title.ifBlank { "当前剧情" },
             actions = listOf(
                 AdActionOption("sessions", "剧情存档", "在侧栏切换、置顶、收藏或归档剧情", Icons.Rounded.Forum),
+                AdActionOption("library", "角色库", "创作、导入角色卡，或开始一段新剧情", Icons.Rounded.AutoStories),
                 AdActionOption("config", "角色与设定", session.config.card.macroName.ifBlank { "角色卡、开场白与高级设定" }, Icons.Rounded.Tune),
                 AdActionOption("persona", "你的身份", userName, Icons.Rounded.Person),
                 AdActionOption("memory", "剧情记忆", when {
@@ -646,6 +632,7 @@ fun RpScreen(
                 when (action.id) {
                     "sessions" -> onOpenDrawer()
                     "config" -> openConfig()
+                    "library" -> newSession()
                     "persona" -> personaOpen = true
                     "memory" -> memoryOpen = true
                     "model" -> modelPickerOpen = true
@@ -731,23 +718,6 @@ fun RpScreen(
         RpWorldBookSheet(vm = vm, session = session, onNotice = ::showRpNotice, onDismiss = { worldOpen = false })
     }
 
-    if (configOpen && session != null && draftConfig != null) {
-        RpConfigSheet(
-            config = draftConfig!!,
-            session = session,
-            vm = vm,
-            regexEnabled = vm.tavernRegexEnabled,
-            helper = helper,
-            onConfigChange = { draftConfig = it },
-            onImportCard = { cardPicker.launch(arrayOf("application/json", "image/png", "application/zip", "application/octet-stream")) },
-            onApply = {
-                draftConfig?.let { vm.updateActiveConfig(it) }
-                configOpen = false
-            },
-            onDismiss = { configOpen = false }
-        )
-    }
-
     if (personaOpen && session != null) {
         RpPersonaSheet(vm = vm, session = session, onDismiss = { personaOpen = false })
     }
@@ -775,7 +745,6 @@ fun RpScreen(
             selectedId = session.config.presetId,
             onSelect = { id ->
                 vm.setPreset(id)
-                draftConfig = draftConfig?.copy(presetId = id)
                 presetPickerOpen = false
             },
             onImport = { presetFilePicker.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) },
@@ -1025,8 +994,9 @@ private fun RpConversation(
                 highlighted = message.id == highlightedMessageId,
                 isLast = isLast,
                 generating = vm.generating,
-                swipeable = isLast && !message.isUser && !message.isError && (message.swipeCount > 1 || index > 0),
+                swipeable = isLast && com.adong.adchat.data.rp.RpChatOps.swipeable(session, message.id) && (message.swipeCount > 1 || index > 0),
                 onSwipe = vm::swipe,
+                onChoose = { vm.chooseSwipe(message.id, it) },
                 onPanelAction = onPanelAction,
                 onLongPress = { onLongPress(message) },
                 onEditResend = { onEditResend(message) },
@@ -1092,13 +1062,14 @@ private fun RpHelperEngine(helper: RpTavernHelper, scripts: List<RpHelperScript>
 }
 
 @Composable
-private fun RpSwiper(index: Int, count: Int, canGenerate: Boolean, onSwipe: (Int) -> Unit) {
+private fun RpSwiper(message: RpMessage, macros: RpMacroContext, canGenerate: Boolean, onSwipe: (Int) -> Unit, onChoose: (Int) -> Unit) {
+    val count = message.swipeCount
+    val index = message.currentIndex
     Row(verticalAlignment = Alignment.CenterVertically) {
         if (count > 1) ConversationMessageAction(Icons.Rounded.ChevronLeft, "上一个回复", { onSwipe(-1) })
-        if (count > 1) Text("${index + 1}/$count", color = MutedInk, style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.semantics { contentDescription = "第 ${index + 1} 个回复，共 $count 个" })
+        if (count > 1) RpCandidateCount(message, !canGenerate, onChoose, macros)
         if (canGenerate || count > 1) ConversationMessageAction(
-            Icons.Rounded.ChevronRight,
+            if (canGenerate && index == count - 1) Icons.Rounded.Add else Icons.Rounded.ChevronRight,
             if (canGenerate && index == count - 1) "生成新回复" else "下一个回复",
             { onSwipe(1) }
         )
@@ -1119,6 +1090,7 @@ private fun RpMessageItem(
     generating: Boolean,
     swipeable: Boolean,
     onSwipe: (Int) -> Unit,
+    onChoose: (Int) -> Unit,
     onPanelAction: (String) -> Unit,
     onLongPress: () -> Unit,
     onEditResend: () -> Unit,
@@ -1227,7 +1199,7 @@ private fun RpMessageItem(
                         reasoning = message.current.reasoning, streaming = false, bodyStarted = true
                     )
                     val swipeIdx = message.currentIndex
-                    key(swipeIdx) {
+                    RpCandidateBody(swipeIdx, message.swipeCount, swipeable && !generating, onChoose) {
                         val swipeContent = message.swipes.getOrNull(swipeIdx)?.content ?: message.content
                         val presentation = remember(swipeContent, regexScripts, macros, depth, revision, templates, worldKey) {
                             buildPresentation(swipeContent, "assistant")
@@ -1254,7 +1226,7 @@ private fun RpMessageItem(
                         verticalArrangement = Arrangement.Center
                     ) {
                         ConversationCopyAction(message.content)
-                        if (swipeable && !generating) RpSwiper(message.currentIndex, message.swipeCount, canGenerate = index > 0, onSwipe = onSwipe)
+                        if (swipeable && !generating) RpSwiper(message, macros, canGenerate = index > 0, onSwipe = onSwipe, onChoose = onChoose)
                         if (isLast && index > 0 && !generating) {
                             if (message.current.interrupted) ConversationMessageAction(Icons.Rounded.PlayArrow, "继续生成", onContinue)
                             ConversationMessageAction(Icons.Rounded.Refresh, "重新生成", onRegenerate, accent = !message.current.interrupted)
@@ -1527,134 +1499,6 @@ private fun RpPersonaSheet(vm: RpViewModel, session: RpSession, onDismiss: () ->
 }
 
 @Composable
-private fun RpConfigSheet(
-    config: RpConfig,
-    session: RpSession,
-    vm: RpViewModel,
-    regexEnabled: Boolean,
-    helper: RpTavernHelper?,
-    onConfigChange: (RpConfig) -> Unit,
-    onImportCard: () -> Unit,
-    onApply: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val card = config.card
-    AsterOptionsSheet(
-        title = "角色与设定",
-        subtitle = "导入角色卡，或自己写下角色与开场。",
-        onDismiss = onDismiss,
-        headerIcon = Icons.Rounded.Tune
-    ) {
-        AsterSegmentedControl(
-            labels = listOf("角色卡", "纯文本"),
-            selectedIndex = if (config.source == RpSource.CharacterCard) 0 else 1,
-            onSelect = { onConfigChange(config.copy(source = if (it == 0) RpSource.CharacterCard else RpSource.Text)) }
-        )
-        if (config.source == RpSource.CharacterCard) {
-            AsterPillButton(
-                text = if (card.imported) "重新导入角色卡" else "导入角色卡",
-                icon = Icons.Rounded.FileUpload,
-                onClick = onImportCard,
-                modifier = Modifier.fillMaxWidth()
-            )
-            Text(
-                "支持 JSON、PNG 和 CHARX，导入后可编辑。",
-                color = MutedInk,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-
-        RpField("角色或剧情名称", card.name, { onConfigChange(config.copy(card = card.copy(name = it))) }, "例如：艾莉娅 / 迷雾之城", singleLine = true)
-        RpField("背景与世界观", card.description, { onConfigChange(config.copy(card = card.copy(description = it))) }, "背景设定、世界规则、人物外貌与关系…", minLines = 3)
-        RpField("性格", card.personality, { onConfigChange(config.copy(card = card.copy(personality = it))) }, "语气、性格、行为倾向…", minLines = 2)
-        RpField("场景", card.scenario, { onConfigChange(config.copy(card = card.copy(scenario = it))) }, "当前情境与开场环境…", minLines = 2)
-        RpField("开场白", config.opening, { onConfigChange(config.copy(opening = it)) }, "第一段由角色发出的开场（可选）", minLines = 2, maxHeight = 180.dp)
-        if (config.opening.isNotBlank() && OPENING_HTML.containsMatchIn(config.opening)) {
-            Surface(
-                color = Surface,
-                shape = AsterShape.card,
-                border = BorderStroke(0.8.dp, Hairline),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("开场白预览", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-                    val preview = remember(config.opening, config.card.name, regexEnabled, session.cardRegexAllowed) {
-                        val previewSession = session.copy(config = config)
-                        RpPresentation.build(config.opening, "assistant", 0, vm.regexScripts(previewSession), vm.macroContext(previewSession))
-                    }
-                    val allowed = vm.scriptsAllowed(session)
-                    ProseContent(preview, streaming = false, helper = helper.takeIf { allowed }, messageId = 0, allowScripts = allowed, remoteMedia = true)
-                }
-            }
-        }
-        RpCardAdvanced(config, onConfigChange)
-
-        if (config.source == RpSource.CharacterCard && card.imported) {
-            RpCardMetadata(card, session, vm)
-        }
-
-        AsterPrimaryButton(
-            text = "应用设定",
-            onClick = onApply,
-            modifier = Modifier.fillMaxWidth()
-        )
-    }
-}
-
-@Composable
-private fun RpCardMetadata(card: CharacterCard, session: RpSession, vm: RpViewModel) {
-    val helpers = RpCardExtensions.helperScripts(card, null).count { it.content.isNotBlank() }
-    val regex = RpCardExtensions.scripts(card).size
-    val byline = listOf(card.creator, card.characterVersion).filter { it.isNotBlank() }.joinToString(" · ")
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("角色卡信息", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-        if (card.creatorNotes.isNotBlank()) {
-            Text("作者备注", color = Ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Medium)
-            Text(card.creatorNotes, color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (card.tags.isNotEmpty()) {
-            Text("标签：${card.tags.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (byline.isNotBlank()) {
-            Text(byline, color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-        if (helpers > 0 || regex > 0) {
-            val allowed = session.cardScriptsAllowed == true || session.cardRegexAllowed == true
-            ComposerToolToggle(
-                icon = Icons.Rounded.Code,
-                title = "允许角色卡前端脚本与正则",
-                subtitle = "包含 $regex 条正则、$helpers 个前端脚本；在离线沙箱运行",
-                checked = allowed,
-                onCheckedChange = { vm.setCardPermissions(regex = it, scripts = it) }
-            )
-        }
-        if (card.worldBook.entries.isNotEmpty()) {
-            Text("世界书 ${card.worldBook.entries.count { it.enabled }}/${card.worldBook.entries.size} 条启用", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
-    }
-}
-
-@Composable
-private fun RpCardAdvanced(config: RpConfig, onConfigChange: (RpConfig) -> Unit) {
-    var open by remember { mutableStateOf(false) }
-    val motionEnabled = LocalAsterMotionEnabled.current
-    val card = config.card
-    AsterPillButton(if (open) "收起高级设定" else "高级设定：示例对话、系统提示", icon = if (open) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-        compact = true, onClick = { open = !open }, modifier = Modifier.fillMaxWidth())
-    AnimatedVisibility(
-        visible = open,
-        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-        exit = if (motionEnabled) fadeOut(tween(110)) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            RpField("示例对话", card.mesExample, { onConfigChange(config.copy(card = card.copy(mesExample = it))) }, "<START>\n{{user}}: …\n{{char}}: …", minLines = 3, maxHeight = 220.dp)
-            RpField("角色系统提示", card.systemPrompt, { onConfigChange(config.copy(card = card.copy(systemPrompt = it))) }, "覆盖预设主提示；用 {{original}} 保留原文", minLines = 2, maxHeight = 180.dp)
-            RpField("历史后指令", card.postHistory, { onConfigChange(config.copy(card = card.copy(postHistory = it))) }, "放在聊天记录之后的指令（Post-History Instructions）", minLines = 2, maxHeight = 180.dp)
-        }
-    }
-}
-
-@Composable
 private fun RpField(
     label: String,
     value: String,
@@ -1743,10 +1587,11 @@ private fun RpPresetOption(title: String, subtitle: String, selected: Boolean, o
 @Composable
 private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (String) -> Unit, onDismiss: () -> Unit) {
     val cardKey = session.cardKey
-    val cardBookId = vm.lorebooks.firstOrNull { it.source == com.adong.adchat.data.rp.RpLorebookSource.Card && it.cardKey == cardKey }?.id
+    val cardBook = vm.lorebooks.firstOrNull { it.source == com.adong.adchat.data.rp.RpLorebookSource.Card && it.cardKey == cardKey }
+    var editing by remember(session.id) { mutableStateOf<RpWorldEdit?>(null) }
     com.adong.adchat.ui.components.WorldBookLibrarySheet(
         title = "世界书",
-        subtitle = "与对话共享书库 · 全局书对所有剧情生效；聊天书只对本段剧情生效",
+        subtitle = "书库与对话共享。新建的世界书默认只绑定本段剧情。",
         books = vm.lorebooks,
         boundIds = session.chatLorebookIds.toSet(),
         globalIds = vm.globalLorebookIds,
@@ -1754,18 +1599,21 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (Str
         boundActiveLabel = "已绑定本剧情",
         globalLabel = "全局启用",
         globalActiveLabel = "全局启用中",
-        cardBookId = cardBookId,
-        headerExtra = if (session.config.card.worldBook.entries.isNotEmpty()) {
-            {
+        cardBookId = cardBook?.id,
+        headerExtra = {
+            if (cardBook != null || session.config.card.worldBook.entries.isNotEmpty()) {
                 ComposerToolToggle(
                     Icons.Rounded.AutoStories,
                     "角色卡自带世界书",
-                    "${session.config.card.worldBook.entries.size} 条 · 已保存到世界书库，可在其他剧情复用",
+                    "${(cardBook?.book ?: session.config.card.worldBook).entries.size} 条 · 优先使用书库中的编辑版本",
                     session.cardBookEnabled,
                     vm::setCardBookEnabled
                 )
             }
-        } else null,
+            AsterPillButton("新建世界书", icon = Icons.Rounded.Add, modifier = Modifier.fillMaxWidth(),
+                onClick = { editing = RpWorldEdit() })
+        },
+        onEditEntry = { book, index -> editing = RpWorldEdit(book, index) },
         onImport = { bytes, fileName -> vm.importLorebook(bytes, fileName, bindToChat = true) },
         onToggleBound = vm::setChatLorebook,
         onToggleGlobal = vm::setGlobalLorebook,
@@ -1776,6 +1624,12 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (Str
         onNotice = onNotice,
         onDismiss = onDismiss
     )
+    editing?.let { edit ->
+        RpWorldEntryEditor(edit, onDismiss = { editing = null }) { name, replacement ->
+            if (edit.book == null) vm.createLorebook(session.id, name, requireNotNull(replacement))
+            else vm.editLorebookEntry(edit.book, edit.index, replacement)
+        }
+    }
 }
 
 /** Empty state in the chat page's language: mark, one line, one primary pill. */
@@ -1783,7 +1637,7 @@ private fun RpWorldBookSheet(vm: RpViewModel, session: RpSession, onNotice: (Str
 private fun RpEmpty(
     modifier: Modifier = Modifier,
     title: String = "开始一段剧情",
-    subtitle: String = "导入酒馆角色卡，或用文字描述世界观与人物。",
+    subtitle: String = "在角色库里创作或导入角色卡，选择喜欢的开场。",
     onNew: (() -> Unit)?,
     onConfigure: (() -> Unit)? = null
 ) {
@@ -1842,6 +1696,7 @@ private fun RpToolsSheet(
             ConversationSheetAction(Icons.Rounded.FastForward, "继续写", canContinue && !vm.generating, { onDismiss(); vm.continueLast() }, Modifier.weight(1f), "接着上一条写")
             ConversationSheetAction(Icons.Rounded.EditNote, "代写", !vm.generating, { onDismiss(); vm.impersonate() }, Modifier.weight(1f), "替你写一句")
         }
+        RpContextPanel(vm.lastContext)
         AsterSectionLabel("角色与世界设定")
         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = perRow,
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1893,9 +1748,6 @@ private fun RpToolsSheet(
             onClick = onConfigureInjection,
             modifier = Modifier.fillMaxWidth()
         )
-        if (vm.lastWorldEntries.isNotEmpty()) {
-            Text("上次请求触发的世界书条目：${vm.lastWorldEntries.joinToString("、")}", color = MutedInk, style = MaterialTheme.typography.bodySmall)
-        }
     }
 }
 
