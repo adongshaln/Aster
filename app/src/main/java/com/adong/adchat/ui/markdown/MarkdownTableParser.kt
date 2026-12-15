@@ -49,8 +49,11 @@ internal fun parseMarkdownTableAt(lines: List<String>, headerIndex: Int): Markdo
         val line = lines[cursor]
         if (line.isBlank() || NEXT_BLOCK.containsMatchIn(line)) break
         val cells = splitMarkdownTableRow(line) ?: break
-        if (cells.isEmpty() || cells.all { it.isBlank() } || cells.all(::isDelimiterCell)) break
-        bodyRows += normalizeRow(cells, columnCount)
+        if (cells.isEmpty() || cells.all(::isDelimiterCell)) break
+        // An explicit pipe-delimited empty row is a form field. It must not turn into a
+        // paragraph, terminate the table, or expose delimiters in the final cell.
+        bodyRows += if (cells.all(String::isBlank)) List(columnCount) { "" }
+            else normalizeRow(cells, columnCount)
         cursor++
     }
 

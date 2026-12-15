@@ -66,6 +66,27 @@ class MarkdownTableParserTest {
     }
 
     @Test
+    fun preservesBlankTemplateRowsAndAllFollowingRecordsAndExportsTheirPosition() {
+        val source = listOf("| 事项 | 负责人 | 截止日期 |", "| --- | --- | --- |",
+            "|  |  |  |", "| 复核 | 小苏 | 周五 |", "||||", "", "其他内容")
+        val match = parseMarkdownTableAt(source, 0)!!
+        assertEquals(5, match.nextLineIndex)
+        assertEquals(listOf(listOf("", "", ""), listOf("复核", "小苏", "周五"),
+            listOf("", "", "")), match.table.rows)
+        assertEquals("事项\t负责人\t截止日期\n\t\t\n复核\t小苏\t周五\n\t\t", markdownTableToTsv(match.table))
+    }
+
+    @Test
+    fun explicitEmptyCellsAllowOneColumnButAStandalonePipeStillTerminates() {
+        val rows = listOf("| 名称 |", "| --- |", "||", "|", "正文")
+        val match = parseMarkdownTableAt(rows, 0)!!
+        assertEquals(3, match.nextLineIndex)
+        assertEquals(listOf(listOf("")), match.table.rows)
+        val uneven = parseMarkdownTableAt(listOf("A|B", "---|---", "|||||", "C|D", "# Next"), 0)!!
+        assertEquals(listOf(listOf("", ""), listOf("C", "D")), uneven.table.rows)
+    }
+
+    @Test
     fun rejectsOrdinaryTextAndDetectsRealTable() {
         assertFalse(parseMarkdownTableAt(listOf("这是 A | B 的普通说明。", "下一行仍是正文。"), 0) != null)
         assertTrue(parseMarkdownTableAt(listOf("A | B", "--- | ---", "1 | 2"), 0) != null)

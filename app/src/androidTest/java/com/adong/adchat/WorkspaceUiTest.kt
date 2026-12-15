@@ -98,6 +98,8 @@ class WorkspaceUiTest {
         }
         rule.onNodeWithContentDescription("预览文稿").performClick()
         rule.onNodeWithText("负责人", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("1 行 · 3 列").performScrollTo().assertIsDisplayed()
+        rule.onNodeWithText("|  |  |  |", substring = true).assertDoesNotExist()
         rule.onNodeWithContentDescription("返回").performClick()
         rule.onNodeWithText("放弃修改").performClick()
         rule.waitUntil(8_000) { workspace.draft == null && !workspace.busy }

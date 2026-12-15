@@ -27,11 +27,11 @@ internal enum class WorkspaceStart(
     Design(false, "产品迭代", "从用户反馈到改动方案和验收条件", Icons.Rounded.Architecture,
         "先明确使用场景和用户遇到的具体障碍，区分事实、推测和建议。结合已有反馈梳理影响范围，给出可实施的改动、验收步骤和回退办法。缺少数据时说明应当如何验证。"),
     Minutes(true, "会议纪要", "记录决定和责任分工", Icons.Rounded.EventNote,
-        "## 时间与参与人\n\n\n## 已达成的决定\n\n1. \n\n## 后续行动\n\n| 事项 | 负责人 | 截止日期 |\n| --- | --- | --- |\n|  |  |  |\n\n## 待确认\n\n- "),
+        "## 时间与参与人\n\n\n## 已达成的决定\n\n1. 待补充\n\n## 后续行动\n\n| 事项 | 负责人 | 截止日期 |\n| --- | --- | --- |\n|  |  |  |\n\n## 待确认\n\n- 下次跟进时间"),
     Article(true, "文章大纲", "梳理主张、论据与结尾", Icons.Rounded.EditNote,
-        "## 写给谁\n\n\n## 想说明什么\n\n\n## 开头\n\n\n## 主要内容\n\n1. 观点与例子\n2. 另一种看法\n3. 我的判断\n\n## 结尾\n\n\n## 参考资料\n\n- "),
+        "## 写给谁\n\n\n## 想说明什么\n\n\n## 开头\n\n\n## 主要内容\n\n1. 观点与例子\n2. 另一种看法\n3. 我的判断\n\n## 结尾\n\n\n## 参考资料\n\n- 资料名称与出处"),
     Scene(true, "场景手记", "从人物写到故事转折", Icons.Rounded.TheaterComedy,
-        "## 时间与地点\n\n\n## 在场人物\n\n\n## 这一场的目标\n\n\n## 发生了什么\n\n\n## 关键对白\n\n> \n\n## 下一场的线索\n\n- ")
+        "## 时间与地点\n\n\n## 在场人物\n\n\n## 这一场的目标\n\n\n## 发生了什么\n\n\n## 关键对白\n\n\n## 下一场的线索\n\n")
 }
 
 internal fun WorkspaceViewModel.startFrom(start: WorkspaceStart) {
