@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -90,6 +91,7 @@ import com.adong.adchat.update.UpdateHost
 import com.adong.adchat.ui.workspace.WorkspaceScreen
 import com.adong.adchat.ui.workspace.WorkspaceViewModel
 import com.adong.adchat.island.StarIslandContentParser
+import com.adong.adchat.media.MediaInputParser
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.clickable
 import android.net.Uri
@@ -411,27 +413,47 @@ private fun AsterApp(
 
     val shareText = incomingMediaText.orEmpty()
     val shared = remember(shareText) { runCatching { StarIslandContentParser.parse(shareText) }.getOrNull() }
-    if (incomingStream == null && shared?.mediaLink != null) {
-        LaunchedEffect(shareText) {
-            mediaVm.ensureLoaded()
-            mediaLoadedOnce = true
-            mediaVm.acceptSharedText(shareText)
-            navigate(AppPage.Media)
-            onMediaTextConsumed()
+    if ((shareText.isNotEmpty() || incomingStream != null) && vm.conversationsLoaded) {
+        val links = remember(shareText, incomingStream) {
+            if (incomingStream == null) MediaInputParser.inspect(shareText).links else emptyList()
         }
-    } else if ((shareText.isNotEmpty() || incomingStream != null) && vm.conversationsLoaded) {
+        val mediaBusy = mediaVm.state.value.phase in setOf(
+            com.adong.adchat.ui.media.MediaWorkspacePhase.Downloading,
+            com.adong.adchat.ui.media.MediaWorkspacePhase.Resolving,
+            com.adong.adchat.ui.media.MediaWorkspacePhase.Verification
+        )
         val image = incomingStream?.second?.startsWith("image/") == true
         val busy = vm.isChatAttachmentLoading || vm.isTemporaryChat || vm.isChatLoading
         AdActionSheet(
-            title = when { image -> "收到图片"; incomingStream != null -> "收到文档"; shared?.url != null -> "收到网页"; else -> "收到文字" },
-            subtitle = if (busy) "请先结束临时对话或等待当前任务完成" else "只填入草稿，由你确认发送",
+            title = when {
+                image -> "收到图片"
+                incomingStream != null -> "收到文档"
+                links.isNotEmpty() -> "收到 ${links.size} 条媒体链接"
+                shared?.url != null -> "收到网页"
+                else -> "收到文字"
+            },
+            subtitle = when {
+                links.isNotEmpty() -> MediaInputParser.queueLabel(links.first()) + if (links.size > 1) " 等" else ""
+                busy -> "请先结束临时对话或等待当前任务完成"
+                else -> "只填入草稿，由你确认发送"
+            },
             actions = buildList {
+                if (links.size == 1 && !mediaBusy) add(AdActionOption("resolve", "查看下载选项",
+                    "访问链接并解析，不会自动下载", Icons.Rounded.FileDownload))
+                if (links.isNotEmpty()) add(AdActionOption("queue", "加入待处理队列",
+                    "保留当前任务，稍后再解析", Icons.AutoMirrored.Rounded.PlaylistAdd))
                 add(AdActionOption("chat", "在对话中提问", "保留当前草稿，附加到末尾", Icons.Rounded.Forum, enabled = !busy))
                 if (image) add(AdActionOption("draw", "作为创作参考图", "在创作中继续调整", Icons.Rounded.Brush))
                 if (incomingStream == null) add(AdActionOption("summary", "整理成摘要", "填入可编辑的摘要请求", Icons.Rounded.Subject, enabled = !busy))
             },
             onAction = { action ->
-                if (action.id == "draw" && incomingStream != null) {
+                if (action.id == "resolve" || action.id == "queue") {
+                    mediaVm.ensureLoaded()
+                    mediaLoadedOnce = true
+                    if (action.id == "queue") mediaVm.queueLinks(shareText)
+                    else links.firstOrNull()?.let(mediaVm::acceptSharedText)
+                    navigate(AppPage.Media)
+                } else if (action.id == "draw" && incomingStream != null) {
                     vm.addReferenceImage(incomingStream.first)
                     navigate(AppPage.Draw)
                 } else {

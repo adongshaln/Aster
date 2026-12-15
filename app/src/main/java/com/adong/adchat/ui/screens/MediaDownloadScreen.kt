@@ -39,6 +39,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -87,6 +88,8 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
     val listState = rememberLazyListState()
     val resultState = rememberLazyListState()
     var showSearch by rememberSaveable { mutableStateOf(false) }
+    var queueOptions by rememberSaveable { mutableStateOf(false) }
+    if (queueOptions) MediaQueueOptions(vm) { queueOptions = false }
     var query by rememberSaveable { mutableStateOf("") }
     var fileFilter by rememberSaveable { mutableIntStateOf(0) }
     val visibleDownloads = remember(downloads, query, fileFilter) {
@@ -199,16 +202,8 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                 }
                 if (queuedLinks.isNotEmpty()) item(key = "queue") {
                     val busy = phase in setOf(MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification, MediaWorkspacePhase.Downloading)
-                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("待解析 · ${queuedLinks.size}", style = MaterialTheme.typography.titleSmall)
-                        queuedLinks.forEach { link ->
-                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                Text(link, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 1, overflow = TextOverflow.Ellipsis, color = MutedInk)
-                                if (!busy) AsterPillButton("解析", { vm.acceptSharedText(link) }, compact = true)
-                                AsterIconButton(Icons.Rounded.Close, "从队列移除链接", { vm.removeQueuedLink(link) })
-                            }
-                        }
+                    Box(if (motionEnabled) Modifier.animateItem() else Modifier) {
+                        MediaQueue(vm, queuedLinks, busy)
                     }
                 }
             }
@@ -246,10 +241,11 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                             if (selectedIds.isNotEmpty()) confirmBatchDelete = true
                         }
                     )
-                    if (showSearch && !selectionMode) {
-                        Spacer(Modifier.height(10.dp))
-                        LibrarySearch(query, { query = it }, "搜索名称、作者、平台或清晰度",
-                            listOf("全部", "视频", "GIF"), fileFilter, { fileFilter = it })
+                    AsterReveal(showSearch && !selectionMode, label = "download-search") {
+                        Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                            LibrarySearch(query, { query = it }, "搜索名称、作者、平台或清晰度",
+                                listOf("全部", "视频", "GIF"), fileFilter, { fileFilter = it })
+                        }
                     }
                 }
                 if (downloads.isEmpty()) item(key = "history-empty") { EmptyDownloadHistory() }
@@ -290,6 +286,7 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
             }
             Column(Modifier.fillMaxSize()) {
                 AsterPageHeader("下载", onOpenDrawer, Modifier.padding(horizontal = 8.dp)) {
+                    AsterIconButton(Icons.AutoMirrored.Rounded.PlaylistAdd, "队列设置", { queueOptions = true })
                     if (biliSession != null) {
                         AsterIconButton(Icons.Rounded.ManageAccounts, "管理 B 站授权", { biliAuthDialogVisible = true })
                     }
@@ -396,7 +393,8 @@ private fun LinkInputSection(
         onValueChange = vm::updateInput,
         onEmptyClipboard = { vm.showNotice("剪贴板为空") },
         onOpenBiliAuth = onOpenBiliAuth,
-        onResolve = vm::resolve
+        onResolve = vm::resolve,
+        onQueue = { vm.queueLinks(input, clearInput = true) }
     )
 }
 
@@ -485,8 +483,12 @@ private fun LinkInputCard(
     onValueChange: (String) -> Unit,
     onEmptyClipboard: () -> Unit,
     onOpenBiliAuth: () -> Unit,
-    onResolve: () -> Unit
+    onResolve: () -> Unit,
+    onQueue: () -> Unit
 ) {
+    val inspection = remember(value) { MediaInputParser.inspect(value) }
+    val batch = inspection.multiple && inspection.links.isNotEmpty() || inspection.tooMany
+    val proceed = if (batch) onQueue else onResolve
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     Column(Modifier.fillMaxWidth().testTag("download-input")) {
@@ -511,7 +513,7 @@ private fun LinkInputCard(
             singleLine = false,
             minLines = 2,
             maxLines = 4,
-            placeholder = "粘贴链接或完整的分享文字…",
+            placeholder = "粘贴单条或多条链接，也可直接粘贴分享文字…",
             enabled = !busy,
             showClearButton = true,
             clearContentDescription = "清空链接",
@@ -519,24 +521,31 @@ private fun LinkInputCard(
             shape = AsterShape.card,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = {
-                if (value.isNotBlank() && !busy) { focusManager.clearFocus(); onResolve() }
+                if (value.isNotBlank() && !busy) { focusManager.clearFocus(); proceed() }
             })
         )
         Spacer(Modifier.height(12.dp))
-        if (detectedPlatform == MediaPlatform.Bilibili) {
-            Box(Modifier.testTag("media-bili-auth")) {
+        AsterReveal(!batch && detectedPlatform == MediaPlatform.Bilibili, label = "bili-login") {
+            Box(Modifier.testTag("media-bili-auth").padding(bottom = 12.dp)) {
                 BilibiliHdAuthChip(session = biliSession, onClick = onOpenBiliAuth)
             }
-            Spacer(Modifier.height(12.dp))
+        }
+        AsterReveal(batch, label = "download-review") {
+            Text(if (inspection.tooMany) "内容过长，请拆成几批。" else buildString {
+                append("识别到 ${inspection.links.size} 条支持的链接")
+                if (inspection.duplicates > 0) append(" · 已去重 ${inspection.duplicates} 条")
+                if (inspection.unsupported > 0) append(" · 跳过 ${inspection.unsupported} 条")
+                append("。加入队列后可逐条确认。")
+            }, style = MaterialTheme.typography.bodySmall, color = MutedInk, modifier = Modifier.padding(bottom = 12.dp))
         }
         AsterPrimaryButton(
-            text = if (busy) "正在处理" else "解析链接",
-            icon = if (busy) null else Icons.Rounded.ArrowDownward,
+            text = if (busy) "正在处理" else if (batch) "加入待处理队列" else "解析链接",
+            icon = if (busy) null else if (batch) Icons.AutoMirrored.Rounded.PlaylistAdd else Icons.Rounded.ArrowDownward,
             enabled = value.isNotBlank() && !busy,
-            onClick = { focusManager.clearFocus(); onResolve() },
+            onClick = { focusManager.clearFocus(); proceed() },
             modifier = Modifier.fillMaxWidth()
         )
-        if (value.isBlank()) {
+        AsterReveal(value.isBlank(), label = "platform-list") {
             Row(Modifier.fillMaxWidth().padding(top = 14.dp).horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
                 verticalAlignment = Alignment.CenterVertically) {

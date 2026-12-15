@@ -56,6 +56,8 @@ data class MediaDownloadUiState(
     val downloadProgress: MediaDownloadProgress = MediaDownloadProgress(),
     val downloads: List<MediaDownloadRecord> = emptyList(),
     val queuedLinks: List<String> = emptyList(),
+    val rememberQueue: Boolean = false,
+    val resolveNext: Boolean = false,
     val canRetryDownload: Boolean = false,
     val errorMessage: String = "",
     val savingToGallery: Boolean = false,
@@ -84,6 +86,9 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     private var automaticRefreshAttempts = 0
     private var loaded = false
     private var refreshQuality: String? = null
+    private val queuePreferences by lazy {
+        getApplication<Application>().getSharedPreferences("aster_media_queue", 0)
+    }
 
     var state = mutableStateOf(MediaDownloadUiState())
         private set
@@ -99,6 +104,10 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     fun ensureLoaded() {
         if (loaded) return
         loaded = true
+        val remember = queuePreferences.getBoolean("remember", false)
+        val stored = if (remember) queuePreferences.getString("links", "").orEmpty() else ""
+        val restored = MediaInputParser.inspect(stored).links.take(MediaInputParser.MAX_QUEUE)
+        update { copy(rememberQueue = remember, queuedLinks = (queuedLinks + restored).distinct().take(MediaInputParser.MAX_QUEUE)) }
         refreshHistory()
     }
 
@@ -185,10 +194,12 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         if (trimmed.isBlank()) return
         ensureLoaded()
         if (state.value.phase in setOf(MediaWorkspacePhase.Downloading, MediaWorkspacePhase.Resolving, MediaWorkspacePhase.Verification)) {
-            val url = MediaInputParser.normalizeUrl(trimmed) ?: trimmed
+            val url = MediaInputParser.parse(trimmed)?.sourceUrl ?: return showNotice("未识别出支持的媒体链接")
             update {
                 if (url in queuedLinks || url == MediaInputParser.normalizeUrl(input)) {
                     copy(notice = "该链接已在处理中")
+                } else if (queuedLinks.size >= MediaInputParser.MAX_QUEUE || url.length > 4096) {
+                    copy(notice = "待处理链接已满，或链接过长")
                 } else {
                     val action = if (phase == MediaWorkspacePhase.Downloading) "正在下载" else "正在解析"
                     copy(queuedLinks = queuedLinks + url, notice = "$action，另有 ${queuedLinks.size + 1} 个链接待解析")
@@ -199,6 +210,44 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
         removeQueuedLink(MediaInputParser.normalizeUrl(trimmed) ?: trimmed)
         updateInput(trimmed)
         resolve()
+    }
+
+    fun queueLinks(value: String, clearInput: Boolean = false) {
+        ensureLoaded()
+        val batch = MediaInputParser.inspect(value)
+        if (batch.tooMany || batch.links.isEmpty()) {
+            showNotice(if (batch.tooMany) "文字或链接太多，请分批添加" else "没有找到支持的媒体链接")
+            return
+        }
+        val current = state.value
+        val active = if (current.phase != MediaWorkspacePhase.Idle) MediaInputParser.normalizeUrl(current.input) else null
+        val unique = batch.links.filterNot { it == active || it in current.queuedLinks }
+        val additions = unique.take((MediaInputParser.MAX_QUEUE - current.queuedLinks.size).coerceAtLeast(0))
+        val skipped = unique.size - additions.size
+        if (clearInput && skipped == 0 && current.phase == MediaWorkspacePhase.Idle && value == current.input) updateInput("")
+        update {
+            copy(queuedLinks = queuedLinks + additions, notice = when {
+                skipped > 0 -> "队列最多 24 条，已添加 ${additions.size} 条，还有 $skipped 条未添加"
+                additions.isEmpty() -> "链接已在队列中或正在处理"
+                else -> "已添加 ${additions.size} 条待处理链接"
+            })
+        }
+    }
+
+    fun prioritize(url: String) {
+        update { if (url in queuedLinks) copy(queuedLinks = listOf(url) + (queuedLinks - url)) else this }
+    }
+
+    fun rememberQueue(enabled: Boolean) {
+        update { copy(rememberQueue = enabled) }
+    }
+
+    fun resolveNext(enabled: Boolean) {
+        update { copy(resolveNext = enabled) }
+    }
+
+    fun clearQueue() {
+        update { copy(queuedLinks = emptyList(), resolveNext = false) }
     }
 
     fun removeQueuedLink(url: String) {
@@ -453,7 +502,7 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
                     savingToGallery = false, errorMessage = error.message ?: "下载失败，请检查网络") }
             } finally {
                 // Preserve the failed task and queue until the user chooses retry or the next link.
-                if (succeeded) state.value.queuedLinks.firstOrNull()?.let(::acceptSharedText)
+                if (succeeded && state.value.resolveNext) state.value.queuedLinks.firstOrNull()?.let(::acceptSharedText)
             }
         }
     }
@@ -654,7 +703,15 @@ class MediaDownloadViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private inline fun update(block: MediaDownloadUiState.() -> MediaDownloadUiState) {
-        state.value = state.value.block()
+        val before = state.value
+        val after = before.block()
+        state.value = after
+        if (before.rememberQueue != after.rememberQueue || after.rememberQueue && before.queuedLinks != after.queuedLinks) {
+            val editor = queuePreferences.edit().putBoolean("remember", after.rememberQueue)
+            if (after.rememberQueue && after.queuedLinks.isNotEmpty()) editor.putString("links", after.queuedLinks.joinToString("\n"))
+            else editor.remove("links")
+            editor.apply()
+        }
     }
 
     private fun MediaDownloadRecord.isGif(): Boolean =

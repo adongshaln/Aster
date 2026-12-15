@@ -31,6 +31,58 @@ class MediaDownloadViewModelTest {
 
     @After fun clear() = owner.clear()
 
+    @Test fun batchInspectionDoesNotResolveAndRemembersOnlyAfterOptIn() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = app.getSharedPreferences("aster_media_queue", 0)
+        val first = "https://example.org/one.mp4?token=one"
+        val second = "https://example.org/two.mp4"
+        val source = "参考 $first，$second。 $first https://unsupported.example/path"
+        vm.updateInput(source)
+        vm.queueLinks(source, clearInput = true)
+        assertEquals("", vm.state.value.input)
+        assertEquals(MediaWorkspacePhase.Idle, vm.state.value.phase)
+        assertEquals(listOf(first, second), vm.state.value.queuedLinks)
+        assertFalse(prefs.contains("links"))
+        vm.prioritize(second)
+        vm.rememberQueue(true)
+        vm.resolveNext(true)
+        assertTrue(prefs.contains("links"))
+        val restored = MediaDownloadViewModel(app)
+        owner.put("restored", restored)
+        restored.ensureLoaded()
+        assertEquals(listOf(second, first), restored.state.value.queuedLinks)
+        assertFalse(restored.state.value.resolveNext)
+        restored.rememberQueue(false)
+        assertFalse(prefs.contains("links"))
+        assertEquals(2, restored.state.value.queuedLinks.size)
+        restored.clearQueue()
+        assertTrue(restored.state.value.queuedLinks.isEmpty())
+    }
+
+    @Test fun overfullBatchLeavesUnprocessedTextAndKeepsExistingWork() {
+        val source = (1..29).joinToString("\n") { "https://example.org/$it.mp4" }
+        vm.updateInput(source)
+        vm.queueLinks(source, clearInput = true)
+        assertEquals(source, vm.state.value.input)
+        assertEquals(24, vm.state.value.queuedLinks.size)
+        assertTrue(vm.state.value.notice!!.contains("5 条未添加"))
+        vm.setStateForTesting { copy(phase = MediaWorkspacePhase.Downloading) }
+        vm.clearQueue()
+        assertEquals(MediaWorkspacePhase.Downloading, vm.state.value.phase)
+        assertTrue(vm.state.value.queuedLinks.isEmpty())
+    }
+
+    @Test fun batchParserOmitsCredentialsAndHidesQueryTextInQueueLabels() {
+        val parser = com.adong.adchat.media.MediaInputParser
+        val good = "https://example.org/item.mp4?key=not-for-display"
+        val result = parser.inspect("https://sample:password@example.org/no.mp4 $good，$good")
+        assertEquals(listOf(good), result.links)
+        assertEquals(1, result.duplicates)
+        assertEquals(1, result.unsupported)
+        assertFalse(parser.queueLabel(good).contains("not-for-display"))
+        assertTrue(parser.inspect("abc".repeat(45_000)).tooMany)
+    }
+
     @Test fun invalidNewInputInvalidatesThePreviousResolver() {
         val oldToken = start("1234567890123456789")
         vm.updateInput("这不是链接")
