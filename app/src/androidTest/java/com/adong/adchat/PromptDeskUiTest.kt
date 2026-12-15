@@ -2,6 +2,8 @@ package com.adong.adchat
 
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.adong.adchat.data.ApiProfile
@@ -61,6 +63,8 @@ class PromptDeskUiTest {
         rule.onNodeWithText("填入草稿").performClick()
         rule.waitUntil(6_000) {
             vm.chatInput.contains("同事") &&
+                ViewCompat.getRootWindowInsets(rule.activity.window.decorView)
+                    ?.isVisible(WindowInsetsCompat.Type.ime()) == true &&
                 rule.onAllNodes(hasTestTag("chat-input") and isFocused()).fetchSemanticsNodes().isNotEmpty()
         }
         rule.onNodeWithTag("chat-input").assertIsFocused()

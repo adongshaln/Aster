@@ -157,9 +157,13 @@ fun ConversationComposer(
     LaunchedEffect(isFocused) {
         if (!isFocused) return@LaunchedEffect
         var previousBottom = ime.getBottom(density)
+        var keyboardOpened = false
         snapshotFlow { ime.getBottom(density) to imeTarget.getBottom(density) }.collect { (bottom, target) ->
             // A slider taking focus can also hide the IME; only dismiss the active text editor here.
-            if (isFocused && target == 0 && bottom < previousBottom) focus.clearFocus()
+            // A sheet's previous keyboard can already be closing when we gain focus.
+            // Only treat a subsequent collapse of our own input session as dismissal.
+            if (target > 0 && bottom > 0) keyboardOpened = true
+            if (isFocused && keyboardOpened && target == 0 && bottom < previousBottom) focus.clearFocus()
             previousBottom = bottom
         }
     }

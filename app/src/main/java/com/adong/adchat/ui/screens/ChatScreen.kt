@@ -108,10 +108,20 @@ private fun FocusEditorAfterPanel(requester: FocusRequester, onReady: () -> Unit
     val density = LocalDensity.current
     val complete by rememberUpdatedState(onReady)
     LaunchedEffect(requester) {
-        withFrameNanos { }
-        snapshotFlow {
-            window.isWindowFocused && (ime.getBottom(density) == 0 || target.getBottom(density) > 0)
-        }.first { it }
+        snapshotFlow { window.isWindowFocused }.first { it }
+        // Oreo can deliver window focus before the new window insets. Synchronize
+        // with the host's actual display frame, not just the Compose animation clock.
+        kotlinx.coroutines.android.awaitFrame()
+        val legacyIme = android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.R
+        if (ime.getBottom(density) > 0 && (legacyIme || target.getBottom(density) == 0)) {
+            // The legacy inset animator can run the outgoing and incoming animations
+            // together. End the old session first. Some hardware IMEs never report zero.
+            if (legacyIme) keyboard?.hide()
+            kotlinx.coroutines.withTimeoutOrNull(700L) {
+                snapshotFlow { ime.getBottom(density) }.first { it == 0 }
+            }
+            snapshotFlow { window.isWindowFocused }.first { it }
+        }
         if (requester.requestFocus()) {
             // The input connection is installed by the focused field on the next frame.
             withFrameNanos { }
