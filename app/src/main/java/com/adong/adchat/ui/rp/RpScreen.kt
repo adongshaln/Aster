@@ -219,10 +219,13 @@ fun RpScreen(
     var actionsOpen by remember { mutableStateOf(false) }
     val saveExport = com.adong.adchat.ui.screens.rememberFileExport(mainVm, "roleplay")
     var exporting by remember(session?.id) { mutableStateOf(false) }
-    if (exporting && session != null) com.adong.adchat.ui.screens.TranscriptExport(
-        story = true, source = { com.adong.adchat.ui.Transcript.story(session) },
-        close = { exporting = false }, save = saveExport, notify = mainVm::showNotice
-    )
+    if (exporting && session != null) {
+        val reading = vm.readingContext
+        com.adong.adchat.ui.screens.TranscriptExport(
+            story = true, source = { com.adong.adchat.ui.Transcript.story(session, reading) },
+            close = { exporting = false }, save = saveExport, notify = mainVm::showNotice
+        )
+    }
     var reviewOpen by androidx.compose.runtime.saveable.rememberSaveable(session?.id) { mutableStateOf(false) }
     var worldOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }

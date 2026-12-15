@@ -51,6 +51,8 @@ import com.adong.adchat.data.rp.RpPendingReply
 import com.adong.adchat.data.rp.RpPersona
 import com.adong.adchat.data.rp.RpPersonaContext
 import com.adong.adchat.data.rp.RpPersonaStore
+import com.adong.adchat.data.rp.RpPersonaLibrary
+import com.adong.adchat.data.rp.RpReadingContext
 import com.adong.adchat.data.rp.RpPromptRequest
 import com.adong.adchat.data.rp.RpResolvedPersona
 import com.adong.adchat.data.rp.RpSession
@@ -136,8 +138,9 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     /** Built-in Prompt Template (EJS) processing for prompts and rendering. */
     var templatesEnabled by mutableStateOf(true)
         private set
-    var personas by mutableStateOf<List<RpPersona>>(emptyList())
-        private set
+    private var personaLibrary by mutableStateOf(RpPersonaLibrary())
+    val personas: List<RpPersona> get() = personaLibrary.personas
+    internal val readingContext: RpReadingContext get() = RpReadingContext(personaLibrary, fallbackUserName)
 
     var generating by mutableStateOf(false)
         private set
@@ -223,6 +226,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             missing.forEach { session ->
                 restoredDrafts[session.id]?.takeIf(String::isNotEmpty)?.let { drafts[session.id] = it }
             }
+            personaLibrary = withContext(Dispatchers.IO) { personaStore.library() }
             sessions.addAll(missing)
             missing.forEach { sessionsMirror.putIfAbsent(it.id, it) }
             if (activeSessionId == null) {
@@ -231,7 +235,6 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
                 activeSessionIdSnapshot = firstId
             }
             refreshPresets()
-            personas = withContext(Dispatchers.IO) { personaStore.list() }
             lorebookStore.addChangeListener(lorebookChangeListener)
             lorebookListenerRegistered = true
             refreshLorebooksAsync()
@@ -573,14 +576,26 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun setSessionTags(id: String, tags: List<String>) { sessionById(id)?.let { updateSession(it.copy(tags = tags)) } }
 
     /** Drawer rows: RP save files presented in the chat conversation shape. */
-    fun drawerConversations(): List<com.adong.adchat.data.Conversation> = sessions.map { s ->
-        com.adong.adchat.data.Conversation(
-            id = s.id, title = s.title.ifBlank { s.config.card.name.ifBlank { "未命名剧情" } },
-            messages = s.messages.takeLast(1).map { it.toChatMessage() },
-            createdAt = s.createdAt, updatedAt = s.updatedAt, profileId = s.profileId, model = s.model,
-            pinned = s.pinned, archived = s.archived, favorite = s.favorite, tags = s.tags
-        )
+    private val drawerRows by androidx.compose.runtime.derivedStateOf {
+        val context = readingContext
+        sessions.map { s ->
+            com.adong.adchat.data.Conversation(
+                id = s.id, title = s.title.ifBlank { s.config.card.name.ifBlank { "未命名剧情" } },
+                messages = s.messages.takeLast(1).map { message ->
+                    // The drawer shows 180 characters. Do not run the full card presenter
+                    // or include private thought blocks when creating this short row.
+                    val row = message.toChatMessage()
+                    val prefix = row.content.take(1024)
+                    val body = if (message.isUser || message.isError || '<' !in prefix && '＜' !in prefix) prefix
+                        else com.adong.adchat.data.character.ThoughtParser.split(prefix, true).body
+                    row.copy(content = if (message.isError) body else context.names(s).display(body))
+                },
+                createdAt = s.createdAt, updatedAt = s.updatedAt, profileId = s.profileId, model = s.model,
+                pinned = s.pinned, archived = s.archived, favorite = s.favorite, tags = s.tags
+            )
+        }
     }
+    fun drawerConversations(): List<com.adong.adchat.data.Conversation> = drawerRows
 
     fun renameSession(id: String, title: String) {
         val session = sessionById(id) ?: return
@@ -728,26 +743,24 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Composition-safe {{user}} name: recomputed only when the session, persona or library changes. */
     val cachedUserName: String by androidx.compose.runtime.derivedStateOf {
-        personas
-        val session = activeSession
-        session?.let { personaStore.resolve(it, fallbackUserName).persona.name } ?: fallbackUserName.ifBlank { RpPersona.DEFAULT_NAME }
+        activeSession?.let { readingContext.names(it).user } ?: fallbackUserName.ifBlank { RpPersona.DEFAULT_NAME }
     }
 
     fun savePersona(persona: RpPersona, makeDefault: Boolean = false) {
         personaStore.upsert(persona)
         if (makeDefault || personaStore.library().defaultId == null) personaStore.setDefault(persona.id)
-        personas = personaStore.list()
+        personaLibrary = personaStore.library()
     }
 
     fun deletePersona(id: String) {
         personaStore.delete(id)
-        personas = personaStore.list()
+        personaLibrary = personaStore.library()
         sessions.filter { it.personaId == id }.forEach { updateSession(it.copy(personaId = null)) }
     }
 
     fun setDefaultPersona(id: String) {
         personaStore.setDefault(id)
-        personas = personaStore.list()
+        personaLibrary = personaStore.library()
     }
 
     /** Locks a persona to the active chat (null = follow card connection / default). */
@@ -759,7 +772,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     fun connectPersonaToCard(id: String, connected: Boolean) {
         val session = activeSession ?: return
         personaStore.connect(id, session.cardKey, connected)
-        personas = personaStore.list()
+        personaLibrary = personaStore.library()
     }
 
     /* ---------------- chat actions ---------------- */

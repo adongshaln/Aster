@@ -75,7 +75,8 @@ internal suspend fun findLocalItems(
     projects: List<WorkspaceProject>,
     works: List<WorkEntry>,
     stories: List<RpSession>,
-    cards: List<RpCardSummary>
+    cards: List<RpCardSummary>,
+    readingContext: RpReadingContext = RpReadingContext()
 ): List<FindItem> {
     val query = input.trim()
     fun accepts(kind: FindGroup) = group == null || group == kind
@@ -121,7 +122,7 @@ internal suspend fun findLocalItems(
     if (accepts(FindGroup.Story)) for (story in stories.sortedByDescending { it.updatedAt }) {
         currentCoroutineContext().ensureActive()
         if (story.archived && query.isBlank()) continue
-        val match = if (query.isNotEmpty()) findStoryMatch(story, query) else null
+        val match = if (query.isNotEmpty()) findStoryMatch(story, query, readingContext) else null
         val name = story.config.card.macroName
         if (match != null || matches(story.title) || matches(name) || story.tags.any(::matches)) {
             val prefix = if (story.archived) "归档 · " else ""
@@ -162,11 +163,12 @@ internal fun QuickFind(
     val projects = workspace.store.projects
     val saved = workspace.saved
     val stories = rp.sessions.toList()
+    val readingContext = rp.readingContext
     val catalog by produceState(emptyList<WorkEntry>(), chats, images, saved) {
         value = withContext(Dispatchers.Default) { workCatalog(chats, images, saved) }
     }
     val draftIndex = workspace.draftIndex
-    LaunchedEffect(query, filter, catalog, projects, stories, cards, chats, draftIndex) {
+    LaunchedEffect(query, filter, catalog, projects, stories, readingContext, cards, chats, draftIndex) {
         val scope = filter
         val term = query.trim()
         searching = true
@@ -177,7 +179,7 @@ internal fun QuickFind(
             val drafts = if (scope == FindGroup.Work || scope == null && term.isNotBlank())
                 workspace.searchDrafts(draftIndex, term) else emptyList()
             results = withContext(Dispatchers.Default) {
-                val existing = findLocalItems(term, scope, chats, projects, works, stories, cards)
+                val existing = findLocalItems(term, scope, chats, projects, works, stories, cards, readingContext)
                 if (drafts.isEmpty()) return@withContext existing
                 val sources = catalog.associateBy { it.id }
                 existing + drafts.map { header ->

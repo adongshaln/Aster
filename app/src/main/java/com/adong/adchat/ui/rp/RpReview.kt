@@ -21,6 +21,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.character.*
 import com.adong.adchat.data.rp.RpMessage
+import com.adong.adchat.data.rp.RpReadingContext
+import com.adong.adchat.data.rp.RpReadingNames
 import com.adong.adchat.data.rp.RpSession
 import com.adong.adchat.drawerReadingText
 import com.adong.adchat.ui.components.*
@@ -31,31 +33,37 @@ internal data class RpIndexEntry(val messageId: Long, val number: Int, val name:
     val body: String, val bookmarked: Boolean, val user: Boolean, val hidden: Boolean)
 
 /** No card macros, script engines or remote resources run when searching an unopened session. */
-internal fun RpMessage.reviewText(): String {
+internal fun RpMessage.reviewText(names: RpReadingNames): String {
     if (isError) return errorText.ifBlank { content }
-    if ('<' !in content && '＜' !in content) return drawerReadingText(content)
-    val source = if (isUser) content else ThoughtParser.split(content, false).body
+    if ('<' !in content && '＜' !in content) return drawerReadingText(names.display(content))
+    val source = names.display(if (isUser) content else ThoughtParser.split(content, false).body)
     return drawerReadingText(ProsePresentation(blocks = ProsePresenter.nativeBlocks(source)).visibleBody())
 }
 
-internal suspend fun findStoryMatch(session: RpSession, query: String): com.adong.adchat.DrawerMessageMatch? {
+internal suspend fun findStoryMatch(
+    session: RpSession, query: String, context: RpReadingContext = RpReadingContext()
+): com.adong.adchat.DrawerMessageMatch? {
     val needle = query.trim().replace(Regex("\\s+"), " ")
     if (needle.isEmpty()) return null
+    val names = context.names(session)
     for (message in session.messages.asReversed()) {
         currentCoroutineContext().ensureActive()
         val raw = message.content
-        if (' ' !in needle && '<' !in raw && '＜' !in raw && '*' !in raw &&
+        if (' ' !in needle && '<' !in raw && '＜' !in raw && '*' !in raw && "{{" !in raw &&
             !raw.contains(needle, ignoreCase = true) && !message.isError) continue
-        val preview = message.reviewText()
+        val preview = message.reviewText(names)
         com.adong.adchat.matchSnippet(message.id, message.role, preview, needle)?.let { return it }
     }
     return null
 }
 
-internal suspend fun RpSession.reviewEntries(): List<RpIndexEntry> = messages.mapIndexed { i, message ->
-    currentCoroutineContext().ensureActive()
-    val name = message.name.ifBlank { if (message.isUser) "你" else config.card.macroName.ifBlank { "角色" } }
-    RpIndexEntry(message.id, i + 1, name, message.reviewText(), message.bookmarked, message.isUser, message.hidden)
+internal suspend fun RpSession.reviewEntries(context: RpReadingContext = RpReadingContext()): List<RpIndexEntry> {
+    val names = context.names(this)
+    return messages.mapIndexed { i, message ->
+        currentCoroutineContext().ensureActive()
+        val name = message.name.ifBlank { if (message.isUser) "你" else names.character }
+        RpIndexEntry(message.id, i + 1, name, message.reviewText(names), message.bookmarked, message.isUser, message.hidden)
+    }
 }
 
 internal enum class ReviewFilter(val label: String) { All("全部"), Marks("书签"), User("我的发言"), Character("角色回复") }
@@ -89,8 +97,9 @@ internal fun RpReview(vm: RpViewModel, session: RpSession, onClose: () -> Unit) 
     var selected by remember { mutableStateOf(ReviewFilter.All) }
     val list = rememberLazyListState()
     val motion = LocalAsterMotionEnabled.current
-    val entries by produceState<List<RpIndexEntry>?>(null, session.messages) {
-        value = withContext(Dispatchers.Default) { session.reviewEntries() }
+    val context = vm.readingContext
+    val entries by produceState<List<RpIndexEntry>?>(null, session, context) {
+        value = withContext(Dispatchers.Default) { session.reviewEntries(context) }
     }
     val results by produceState(emptyList<RpIndexEntry>(), entries, query, selected) {
         if (query.isNotBlank()) delay(90L)

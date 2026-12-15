@@ -101,6 +101,7 @@ import com.adong.adchat.ui.media.MediaDownloadViewModel
 import com.adong.adchat.ui.rp.RpScreen
 import com.adong.adchat.ui.rp.RpViewModel
 import com.adong.adchat.ui.rp.findStoryMatch
+import com.adong.adchat.data.rp.RpReadingContext
 import com.adong.adchat.ui.screens.ChatScreen
 import com.adong.adchat.ui.screens.DrawScreen
 import com.adong.adchat.ui.screens.MediaDownloadScreen
@@ -1470,8 +1471,9 @@ internal fun AppDrawer(
     // Skip history snapshot reads, sorting, date grouping, and search filtering while closed.
     val snapshot = if (isDrawerOpen) history.items() else emptyList()
     val stories = if (isDrawerOpen && normalizedQuery.isNotBlank()) history.rpSessions?.invoke() else null
+    val readingContext = if (stories != null) history.readingContext?.invoke() else null
     val drawerModel by produceState(
-        DrawerListModel.Empty, snapshot, isDrawerOpen, normalizedQuery, conversationFilter, stories
+        DrawerListModel.Empty, snapshot, isDrawerOpen, normalizedQuery, conversationFilter, stories, readingContext
     ) {
         value = when {
             !isDrawerOpen -> DrawerListModel.Empty
@@ -1480,7 +1482,7 @@ internal fun AppDrawer(
                 kotlinx.coroutines.delay(100L)
                 withContext(Dispatchers.Default) {
                     val matches = stories?.mapNotNull { story ->
-                        findStoryMatch(story, normalizedQuery)?.let { story.id to it }
+                        findStoryMatch(story, normalizedQuery, readingContext ?: RpReadingContext())?.let { story.id to it }
                     }?.toMap()
                     buildDrawerListModel(snapshot, normalizedQuery, conversationFilter, matches)
                 }
@@ -2292,7 +2294,8 @@ internal class DrawerHistory(
     val onSelect: ((String) -> Unit)? = null,
     val onSelectMessage: ((String, Long) -> Unit)? = null,
     val onNew: (() -> Unit)? = null,
-    val rpSessions: (() -> List<com.adong.adchat.data.rp.RpSession>)? = null
+    val rpSessions: (() -> List<com.adong.adchat.data.rp.RpSession>)? = null,
+    val readingContext: (() -> RpReadingContext)? = null
 ) {
     companion object {
         fun chat(
@@ -2332,6 +2335,7 @@ internal class DrawerHistory(
             newLabel = "新建剧情",
             items = { vm.drawerConversations() },
             rpSessions = { vm.sessions.toList() },
+            readingContext = { vm.readingContext },
             onSelectMessage = { story, message ->
                 if (vm.jumpTo(story, message)) onSelected()
                 else onSelectRejected(vm.error ?: "这条消息暂时无法定位")

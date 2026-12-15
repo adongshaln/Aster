@@ -8,6 +8,7 @@ import com.adong.adchat.data.character.ProsePresenter
 import com.adong.adchat.data.character.ThoughtParser
 import com.adong.adchat.data.character.visibleBody
 import com.adong.adchat.data.rp.RpSession
+import com.adong.adchat.data.rp.RpReadingContext
 import com.adong.adchat.ui.markdown.stripNameMarks
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -86,13 +87,16 @@ internal data class Transcript(val title: String, val lines: List<TranscriptLine
             })
 
         /** Export only selected swipes and visible text, without card code or helper state. */
-        fun story(session: RpSession) = Transcript(session.title.ifBlank { session.config.card.name },
-            session.messages.filterNot { it.isError || it.hidden }.mapNotNull { message ->
+        fun story(session: RpSession, context: RpReadingContext = RpReadingContext()): Transcript {
+            val names = context.names(session)
+            val lines = session.messages.filterNot { it.isError || it.hidden }.mapNotNull { message ->
                 val raw = if (message.isUser) message.content else ThoughtParser.split(message.content).body
-                val body = ProsePresentation(blocks = ProsePresenter.nativeBlocks(raw)).visibleBody().trim()
+                val body = ProsePresentation(blocks = ProsePresenter.nativeBlocks(names.display(raw))).visibleBody().trim()
                 if (body.isEmpty()) return@mapNotNull null
                 val author = message.name.ifBlank { if (message.isUser) "我" else session.config.card.macroName.ifBlank { "角色" } }
                 TranscriptLine(message.id, author, message.isUser, body, model = message.current.model)
-            })
+            }
+            return Transcript(session.title.ifBlank { session.config.card.name }, lines)
+        }
     }
 }
