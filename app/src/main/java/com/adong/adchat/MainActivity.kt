@@ -957,7 +957,7 @@ private fun AsterApp(
                                         rpVm,
                                         vm,
                                         onOpenDrawer = openDrawer,
-                                        onOpenSettings = { navigate(AppPage.Settings) }
+                                        onOpenSettings = ::openConnectionSetup
                                     )
                                     AppPage.Draw -> DrawScreen(
                                         vm,

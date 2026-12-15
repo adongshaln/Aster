@@ -100,6 +100,7 @@ import com.adong.adchat.ui.components.AsterSectionLabel
 import com.adong.adchat.ui.components.AsterSegmentedControl
 import com.adong.adchat.ui.components.AsterTextField
 import com.adong.adchat.ui.components.ComposerToolToggle
+import com.adong.adchat.ui.screens.needsChatSetup
 import com.adong.adchat.ui.components.ConversationComposer
 import com.adong.adchat.ui.components.ConversationCopyAction
 import com.adong.adchat.ui.components.ConversationMessageAction
@@ -213,6 +214,13 @@ fun RpScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var modelPickerOpen by remember { mutableStateOf(false) }
+    val needsModel = remember(session?.profileId, session?.model, mainVm.profiles) {
+        session != null && session.storyProfile(mainVm.profiles) == null
+    }
+    fun chooseStoryModel() {
+        if (needsModel && mainVm.profiles.none { !it.needsChatSetup() }) onOpenSettings()
+        else modelPickerOpen = true
+    }
     var presetPickerOpen by remember { mutableStateOf(false) }
     var personaOpen by remember { mutableStateOf(false) }
     var noteOpen by remember { mutableStateOf(false) }
@@ -303,9 +311,10 @@ fun RpScreen(
             Box(header) {
                 com.adong.adchat.ui.components.ConversationHeader(
                     title = session?.title?.ifBlank { session.config.card.name.ifBlank { "剧情" } } ?: "剧情",
-                    model = session?.model?.ifBlank { "选择剧情模型" } ?: "选择剧情模型",
+                    model = if (needsModel) "未连接模型" else session?.model ?: "选择剧情模型",
+                    needsConnection = needsModel,
                     onOpenDrawer = onOpenDrawer,
-                    onModelClick = { if (session != null) modelPickerOpen = true else newSession() }
+                    onModelClick = { if (session != null) chooseStoryModel() else newSession() }
                 ) {
                     if (session != null) AsterIconButton(Icons.Rounded.MoreHoriz, "剧情操作", { actionsOpen = true })
                     AsterIconButton(Icons.Outlined.AddComment, "新建剧情", { newSession() }, enabled = !vm.generating)
@@ -587,7 +596,8 @@ fun RpScreen(
                             reasoningExpanded = reasoningExpanded,
                             onReasoningExpandedChange = { reasoningExpanded = it },
                             onOpenTools = { toolsOpen = true },
-                            onOpenModelPicker = { modelPickerOpen = true },
+                            needsModel = needsModel,
+                            onOpenModelPicker = ::chooseStoryModel,
                             onAutoFollow = { resumeAutoFollow() },
                             onFocusChange = { composerFocused = it }
                         )
@@ -664,7 +674,8 @@ fun RpScreen(
                 }, Icons.Rounded.AutoStories),
                 AdActionOption("export", "导出剧情", "可选片段，不含隐藏内容和其他候选", Icons.Rounded.FileDownload,
                     enabled = session.messages.isNotEmpty() && !vm.generating),
-                AdActionOption("model", "切换剧情模型", session.model.ifBlank { "尚未选择模型" }, Icons.Rounded.Hub),
+                AdActionOption("model", if (needsModel) "连接剧情模型" else "切换剧情模型",
+                    if (needsModel) "为这段剧情选择服务与模型" else session.model, Icons.Rounded.Hub),
                 AdActionOption("tools", "更多剧情工具", "预设、世界书、身份、继续写与生成选项", Icons.Rounded.AutoAwesome)
             ),
             onAction = { action ->
@@ -677,7 +688,7 @@ fun RpScreen(
                     "library" -> newSession()
                     "persona" -> personaOpen = true
                     "memory" -> memoryOpen = true
-                    "model" -> modelPickerOpen = true
+                    "model" -> chooseStoryModel()
                     "tools" -> toolsOpen = true
                 }
             },
@@ -701,12 +712,12 @@ fun RpScreen(
 
     if (toolsOpen && session != null) {
         RpToolsSheet(
-            vm = vm, session = session,
+            vm = vm, session = session, needsModel = needsModel,
             injectionStrategy = mainVm.promptInjectionPreset.matchingProfile()?.title
                 ?: if (mainVm.promptInjectionPreset.pureMode) "自定义隧道" else "自定义直连",
             injectionEntryCount = mainVm.promptInjectionPreset.enabledCount,
             narrativeStylePackEnabled = mainVm.narrativeStylePackEnabled,
-            onModel = { toolsOpen = false; modelPickerOpen = true },
+            onModel = { toolsOpen = false; chooseStoryModel() },
             onPreset = { toolsOpen = false; presetPickerOpen = true },
             onWorld = { toolsOpen = false; worldOpen = true },
             onPersona = { toolsOpen = false; personaOpen = true },
@@ -718,7 +729,9 @@ fun RpScreen(
     }
 
     if (injectionOpen && session != null) {
-        val routeProfile = remember(session.profileId, session.model) { vm.resolveRouteProfile(session) }
+        val routeProfile = remember(session.profileId, session.model, session.reasoningEffort, mainVm.profiles) {
+            session.storyProfile(mainVm.profiles)?.let { vm.sanitizeRpProfile(it, session.reasoningEffort) }
+        }
         val rpApiMode = when {
             routeProfile?.usesAnthropicMessages(session.model) == true -> "anthropic"
             routeProfile?.usesResponses(session.model) == true -> "responses"
@@ -949,11 +962,11 @@ private fun RpComposerBar(
     reasoningExpanded: Boolean,
     onReasoningExpandedChange: (Boolean) -> Unit,
     onOpenTools: () -> Unit,
+    needsModel: Boolean,
     onOpenModelPicker: () -> Unit,
     onAutoFollow: () -> Unit,
     onFocusChange: (Boolean) -> Unit
 ) {
-    val needsModel = session.model.isBlank()
     val generatingSession = vm.generating && vm.generatingSessionId == session.id
     ConversationComposer(
         value = vm.draft,
@@ -976,7 +989,7 @@ private fun RpComposerBar(
         onFocusChange = onFocusChange,
         modifier = Modifier.fillMaxWidth(),
         focusRequester = focusRequester,
-        reasoningAction = if (com.adong.adchat.data.ReasoningPolicy.choices(session.model).isEmpty()) null else {
+        reasoningAction = if (needsModel || com.adong.adchat.data.ReasoningPolicy.choices(session.model).isEmpty()) null else {
             {
                 com.adong.adchat.ui.components.ComposerReasoningControl(
                     model = session.model,
@@ -992,7 +1005,7 @@ private fun RpComposerBar(
         configureRequired = needsModel,
         enterToSend = mainVm.appConfig.enterToSend,
         testTag = "rp",
-        placeholder = if (needsModel) "先选择剧情模型" else "以 $userName 的身份行动或对话…"
+        placeholder = if (needsModel) "先写下想法，连接模型后发送" else "以 $userName 的身份行动或对话…"
     )
 }
 
@@ -1727,6 +1740,7 @@ private fun RpEmpty(
 private fun RpToolsSheet(
     vm: RpViewModel,
     session: RpSession,
+    needsModel: Boolean,
     injectionStrategy: String,
     injectionEntryCount: Int,
     narrativeStylePackEnabled: Boolean = false,
@@ -1757,7 +1771,7 @@ private fun RpToolsSheet(
         AsterSectionLabel("角色与世界设定")
         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = perRow,
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ConversationSheetAction(Icons.Rounded.Hub, "模型", true, onModel, Modifier.weight(1f), session.model.ifBlank { "未选择" })
+            ConversationSheetAction(Icons.Rounded.Hub, "模型", true, onModel, Modifier.weight(1f), if (needsModel) "未连接模型" else session.model)
             ConversationSheetAction(Icons.Rounded.AutoStories, "预设", true, onPreset, Modifier.weight(1f), vm.presetFor(session.config)?.name ?: "未选择")
         }
         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = perRow,

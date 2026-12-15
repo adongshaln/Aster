@@ -10,6 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.adong.adchat.data.ApiProfile
+import com.adong.adchat.data.hasValidBaseUrl
+import com.adong.adchat.data.invalidExtraHeaderLines
+import com.adong.adchat.ui.screens.missingCredential
 import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.ChatPreflightException
@@ -80,6 +83,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+
+/** A restored story or a deleted service must be rebound explicitly. A configured
+ * local server may accept anonymous requests, and a session can override its model. */
+internal fun RpSession.storyProfile(profiles: List<ApiProfile>): ApiProfile? {
+    if (profileId.isBlank() || model.isBlank()) return null
+    val profile = profiles.firstOrNull { it.id == profileId } ?: return null
+    return profile.takeIf { it.acceptsStoryRequests() }
+}
+
+private fun ApiProfile.acceptsStoryRequests(): Boolean =
+    hasValidBaseUrl() && !missingCredential && invalidExtraHeaderLines().isEmpty()
 
 /**
  * RP session lifecycle + generation with SillyTavern semantics: swipes, continue, impersonate,
@@ -289,7 +303,8 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         if (generating) return
         ensureLoaded()
         val (profile, model) = defaultRoute()
-        createSession(config, profile?.id.orEmpty(), model)
+        val ready = profile?.takeIf { model.isNotBlank() && it.acceptsStoryRequests() }
+        createSession(config, ready?.id.orEmpty(), if (ready == null) "" else model)
     }
 
     internal var pendingJump by mutableStateOf<Pair<String, Long>?>(null)
@@ -1148,17 +1163,16 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
             fileCreationEnabled = false
         )
 
-    internal fun resolveRouteProfile(session: RpSession): ApiProfile? = route(session)?.profile
+    internal fun resolveRouteProfile(session: RpSession): ApiProfile? =
+        session.storyProfile(configStore.load().profiles)?.let { sanitizeRpProfile(it, session.reasoningEffort) }
 
     private fun route(session: RpSession): Route? {
-        val config = configStore.load()
-        val profile = config.profiles.firstOrNull { it.id == session.profileId } ?: runCatching { config.chatProfile() }.getOrNull()
-        val model = session.model.ifBlank { profile?.chatModel.orEmpty() }
-        if (profile == null || model.isBlank()) {
-            error = "请先点击顶部或工具栏选择剧情模型"
+        val profile = resolveRouteProfile(session)
+        if (profile == null) {
+            error = "请先在顶部连接或选择这段剧情使用的模型"
             return null
         }
-        return Route(sanitizeRpProfile(profile, session.reasoningEffort), model)
+        return Route(profile, session.model)
     }
 
     private fun withRoute(session: RpSession, route: Route) =

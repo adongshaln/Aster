@@ -12,6 +12,7 @@ import com.adong.adchat.data.AppConfig
 import com.adong.adchat.data.ConfigStore
 import com.adong.adchat.data.character.CharacterCard
 import com.adong.adchat.ui.rp.RpViewModel
+import com.adong.adchat.ui.rp.storyProfile
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -84,6 +85,65 @@ class RpViewModelGuardTest {
         }
         idleMain()
         assertTrue("Condition timed out after ${timeoutMs}ms", predicate())
+    }
+
+    @Test
+    fun unavailableAndRestoredStoriesNeverFallBackToTheCurrentDefaultOrConsumeADraft() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            val current = ApiProfile(id = "other-service", name = "其他服务",
+                baseUrl = server.url("/").toString(), chatModel = "chat")
+            ConfigStore(application).save(AppConfig(profiles = listOf(current),
+                activeChatProfileId = current.id, activeImageProfileId = current.id))
+            val vm = createVm()
+            for ((profile, model) in listOf("deleted" to "chat", "" to "", current.id to "")) {
+                vm.createSession(RpConfig(opening = "你好"), profile, model)
+                vm.draft = "只保留在本机"
+                val before = vm.activeSession!!
+                assertNull(vm.resolveRouteProfile(before))
+                assertFalse(vm.sendMessage(vm.draft))
+                assertFalse(vm.generating)
+                assertEquals("只保留在本机", vm.draft)
+                assertEquals(before.messages, vm.activeSession!!.messages)
+                assertTrue(vm.error.orEmpty().contains("选择"))
+            }
+            assertEquals(0, server.requestCount)
+            vm.setActiveProfileModel(current.id, "local-override")
+            assertEquals(current.id, vm.resolveRouteProfile(vm.activeSession!!)!!.id)
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun storyRequiresAValidExplicitConnectionWithoutRequiringKeysFromAllProviders() {
+        val profile = ApiProfile(id = "connected", name = "服务", baseUrl = "https://api.openai.com",
+            apiKey = "", chatModel = "")
+        val session = RpSession(profileId = profile.id, model = "story-model")
+        fun resolve(item: ApiProfile) = session.storyProfile(listOf(item))
+        assertNull(resolve(profile))
+        assertNull(resolve(profile.copy(baseUrl = "invalid url")))
+        assertNull(resolve(profile.copy(extraHeaders = "invalid header")))
+        assertNotNull(resolve(profile.copy(baseUrl = "http://127.0.0.1:8000")))
+        assertNotNull(resolve(profile.copy(extraHeaders = "X-Test: fixture")))
+        assertNotNull(resolve(profile.copy(apiKey = "fixture")))
+    }
+
+    @Test
+    fun drawerTracksDefaultPersonaEvenWhenTheListOfIdentitiesHasNotChanged() {
+        val vm = createVm()
+        val first = RpPersona(name = "春潮")
+        val second = RpPersona(name = "新月")
+        vm.savePersona(first, makeDefault = true)
+        vm.savePersona(second)
+        vm.createSession(RpConfig(opening = "{{user}}，请签收。"), "offline", "test")
+        fun preview() = vm.drawerConversations().first().messages.single().content
+        assertTrue(preview().contains("春潮"))
+        vm.setDefaultPersona(second.id)
+        assertTrue(preview().contains("新月"))
+        assertEquals("新月", vm.cachedUserName)
+        assertTrue(vm.activeSession!!.messages.single().content.contains("{{user}}"))
     }
 
     @Test

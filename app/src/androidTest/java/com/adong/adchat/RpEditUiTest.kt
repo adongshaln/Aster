@@ -20,6 +20,46 @@ import org.junit.Test
 class RpEditUiTest {
     @get:Rule val rule = createAndroidComposeRule<SharedUiTestActivity>()
 
+    @Test fun unresolvedModelKeepsDraftAndBookmarkSearchUsesTheDisplayedCharacter() {
+        val template = com.adong.adchat.data.rp.RpConfig()
+        val initial = RpMessage(role = "assistant", swipes = listOf(RpSwipe("{{char}}带来一封信。"))).toggleBookmark()
+        val session = RpSession(title = "邮局", messages = listOf(initial),
+            profileId = "unavailable-route-fixture", model = "persisted-model",
+            config = template.copy(card = template.card.copy(name = "林澈", nickname = "巡信员")))
+        lateinit var vm: RpViewModel
+        rule.runOnUiThread {
+            val provider = ViewModelProvider(rule.activity)
+            vm = provider[RpViewModel::class.java]
+            val main = provider[MainViewModel::class.java]
+            vm.sessions.add(session)
+            assertTrue(vm.selectSession(session.id))
+            vm.draft = "信是谁写的？"
+            rule.activity.setContent { AsterTheme { RpScreen(vm, main, {}, {}) } }
+        }
+        try {
+            rule.onNodeWithText("未连接模型").assertIsDisplayed()
+            rule.onNodeWithText("persisted-model").assertDoesNotExist()
+            rule.onNodeWithContentDescription("剧情操作").performClick()
+            rule.onNodeWithText("连接剧情模型").assertExists()
+            rule.onNodeWithText("回看剧情").performScrollTo().performClick()
+            rule.onNodeWithText("书签").performClick()
+            rule.onNodeWithTag("rp-review-search").performTextInput("巡信员")
+            rule.waitUntil(8_000) {
+                rule.onAllNodesWithContentDescription("移除第 1 条书签").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNode(hasText("巡信员带来一封信。") and hasAnyAncestor(hasTestTag("rp-review")))
+                .assertIsDisplayed()
+            rule.onNodeWithText("{{char}}", substring = true).assertDoesNotExist()
+            rule.runOnIdle {
+                assertEquals("信是谁写的？", vm.draft)
+                assertFalse(vm.generating)
+                assertEquals("{{char}}带来一封信。", vm.activeSession!!.messages.single().content)
+            }
+        } finally {
+            rule.runOnIdle { vm.deleteSession(session.id) }
+        }
+    }
+
     @Test fun pencilLeavesLaterRepliesOtherCandidatesAndTheDraftIntact() {
         val user = RpMessage(role = "user", swipes = listOf(RpSwipe("回到港口")))
         val reply = RpMessage(role = "assistant", swipes = listOf(RpSwipe("风暴将至。"), RpSwipe("一封来信。")), swipeId = 1)
