@@ -16,6 +16,47 @@ import org.junit.runner.RunWith
 class QuickFindUiTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
 
+    @Test fun switchingFromATemporaryDraftCanBeCancelledThenConfirmed() {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        rule.waitUntil(15_000) { vm.conversationsLoaded }
+        val chat = Conversation(title = "安全切换 " + System.nanoTime(), messages =
+            listOf(ChatMessage(role = "user", content = "这里是普通对话")))
+        rule.runOnIdle {
+            vm.newConversation()
+            vm.conversations.add(0, chat)
+            vm.updateChatInput("之前的草稿")
+            vm.startTemporaryChat()
+            vm.updateChatInput("请别删")
+        }
+        try {
+            rule.onNodeWithContentDescription("打开侧栏").performClick()
+            rule.onNodeWithText(chat.title).performScrollTo().performClick()
+            rule.onNodeWithText("结束临时对话并切换？").assertIsDisplayed()
+            rule.onNodeWithText("取消").performClick()
+            rule.runOnIdle {
+                assertTrue(vm.isTemporaryChat)
+                assertEquals("请别删", vm.chatInput)
+            }
+            if (rule.onAllNodesWithText(chat.title).fetchSemanticsNodes().isEmpty())
+                rule.onNodeWithContentDescription("打开侧栏").performClick()
+            rule.onNodeWithText(chat.title).performScrollTo().performClick()
+            rule.onNodeWithText("结束并切换").performClick()
+            rule.waitUntil(10_000) { vm.activeConversationId == chat.id }
+            rule.runOnIdle {
+                assertFalse(vm.isTemporaryChat)
+                vm.newConversation()
+                assertEquals("之前的草稿", vm.chatInput)
+            }
+        } finally {
+            rule.runOnUiThread {
+                vm.endTemporaryChat()
+                vm.newConversation()
+                vm.updateChatInput("")
+                vm.deleteConversation(chat.id)
+            }
+        }
+    }
+
     @Test fun globalResultsLinkToEarlyMessageAndProjectFromItsMaterials() {
         val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
         val workspace = rule.runOnIdle { ViewModelProvider(rule.activity)[WorkspaceViewModel::class.java] }

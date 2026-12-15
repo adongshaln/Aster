@@ -281,6 +281,8 @@ internal enum class AppPage(val label: String, val icon: ImageVector) {
     Settings("设置", Icons.Rounded.Tune)
 }
 
+private data class ChatDestination(val id: String? = null, val message: Long? = null)
+
 private class TransitionZIndexHolder {
     var current: Float = 0f
 }
@@ -549,14 +551,44 @@ private fun AsterApp(
         vm.consumeKeyReentryWarning()
     }
 
-    val chatHistory = remember(vm) {
-        DrawerHistory.chat(
-            vm = vm,
-            onOpenMessage = { conversationId, messageId ->
-                vm.openConversationAtMessage(conversationId, messageId)
-                navigate(AppPage.Chat)
-            }
+    // An indirect route (drawer, project, search) should never silently discard a temporary draft.
+    // Retain only the destination in memory, never a copy of the private transcript.
+    var pendingChat by remember(vm.isTemporaryChat) { mutableStateOf<ChatDestination?>(null) }
+    fun goToChat(destination: ChatDestination, confirmed: Boolean = false) {
+        val id = destination.id
+        if (id != null && vm.conversations.none { it.id == id }) return vm.showNotice("这段对话已移除")
+        if (vm.isChatAttachmentLoading || (vm.isTemporaryChat && vm.isChatLoading)) {
+            vm.showNotice("请先停止生成或等待附件读取完成")
+            navigate(AppPage.Chat)
+            return
+        }
+        if (vm.hasTemporaryContent && !confirmed) {
+            pendingChat = destination
+            return
+        }
+        if (vm.isTemporaryChat) vm.endTemporaryChat()
+        if (vm.isTemporaryChat) return
+        when {
+            id == null -> vm.newConversation()
+            destination.message != null -> vm.openConversationAtMessage(id, destination.message)
+            else -> vm.selectConversation(id)
+        }
+        navigate(AppPage.Chat)
+    }
+    pendingChat?.let { destination ->
+        AdConfirmDialog(
+            title = "结束临时对话并切换？",
+            message = "本次临时对话的消息、附件和未发送的文字都会清除。普通对话的草稿会保留。",
+            confirmLabel = "结束并切换", dismissLabel = "取消", icon = Icons.Rounded.DeleteOutline, destructive = true,
+            onDismiss = { pendingChat = null },
+            onConfirm = { pendingChat = null; goToChat(destination, confirmed = true) }
         )
+    }
+    val openMatch by rememberUpdatedState<(String, Long) -> Unit> { id, message ->
+        goToChat(ChatDestination(id, message))
+    }
+    val chatHistory = remember(vm) {
+        DrawerHistory.chat(vm = vm, onOpenMessage = { id, message -> openMatch(id, message) })
     }
     val rpHistory = remember(rpVm) {
         DrawerHistory.rp(
@@ -597,17 +629,8 @@ private fun AsterApp(
             navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
             return
         }
-        if (item.group == FindGroup.Chat && (vm.isTemporaryChat || vm.isChatAttachmentLoading)) {
-            vm.showNotice("请先结束临时对话或等待附件读取完成")
-            return
-        }
         when (item.group) {
-            FindGroup.Chat -> {
-                if (item.message != null) vm.openConversationAtMessage(item.id, item.message)
-                else vm.selectConversation(item.id)
-                if (vm.activeConversationId == item.id) navigate(AppPage.Chat)
-                else vm.showNotice("对话已变更，请重新查找")
-            }
+            FindGroup.Chat -> goToChat(ChatDestination(item.id, item.message))
             FindGroup.Story -> {
                 if (rpVm.cardDesk.visible) {
                     vm.showNotice("请先关闭角色编辑器")
@@ -630,11 +653,7 @@ private fun AsterApp(
                 navigate(AppPage.Rp)
             }
             FindGroup.Action -> when (item.action) {
-                QuickAction.NewChat -> {
-                    if (vm.isTemporaryChat) return vm.showNotice("请先结束临时对话")
-                    vm.newConversation()
-                    navigate(AppPage.Chat)
-                }
+                QuickAction.NewChat -> goToChat(ChatDestination())
                 QuickAction.Write -> startWriting()
                 QuickAction.NewProject -> {
                     workspace.showProjects()
@@ -672,8 +691,8 @@ private fun AsterApp(
                     drawerState = drawerState,
                     isDrawerOpen = isDrawerOpen,
                     currentPage = page,
-                    onNewChat = { vm.newConversation(); navigate(AppPage.Chat) },
-                    onConversation = { vm.selectConversation(it); navigate(AppPage.Chat) },
+                    onNewChat = { goToChat(ChatDestination()) },
+                    onConversation = { goToChat(ChatDestination(it)) },
                     onNavigate = { openWorkspace(it) },
                     onWorkspaceSearch = { target, q -> openWorkspace(target, q) },
                     onGlobalFind = ::showFind,
@@ -874,10 +893,7 @@ private fun AsterApp(
                                         workspace = workspace, vm = vm, onOpenDrawer = openDrawer,
                                         libraryPage = target == AppPage.Library,
                                         onNewChat = { if (vm.startProjectChat(it)) navigate(AppPage.Chat) },
-                                        onConversation = { id, message ->
-                                            if (message == null) vm.selectConversation(id) else vm.openConversationAtMessage(id, message)
-                                            navigate(AppPage.Chat)
-                                        },
+                                        onConversation = { id, message -> goToChat(ChatDestination(id, message)) },
                                         onReference = {
                                             vm.referenceWork(it)
                                             navigate(AppPage.Chat)

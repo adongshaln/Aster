@@ -2392,6 +2392,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         chatInput = ""
     }
 
+    internal val hasTemporaryContent: Boolean
+        get() = isTemporaryChat && (chatInput.isNotEmpty() || messages.isNotEmpty() || chatAttachments.isNotEmpty())
+
+    /** Only the explicit End control or a confirmed navigation can dispose of in-memory work. */
+    private fun canLeaveTemporaryChat(): Boolean {
+        if (!isTemporaryChat) return true
+        if (hasTemporaryContent) {
+            notice = "请先确认结束临时对话"
+            return false
+        }
+        endTemporaryChat()
+        return !isTemporaryChat
+    }
+
     fun endTemporaryChat() {
         if (!isTemporaryChat) return
         if (isChatLoading || isChatAttachmentLoading) {
@@ -2431,10 +2445,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun newConversation() {
         if (!conversationsLoaded) return
-        if (isTemporaryChat) {
-            endTemporaryChat()
-            if (isTemporaryChat || activeConversationId == null) return
-        }
+        if (isTemporaryChat && (!canLeaveTemporaryChat() || activeConversationId == null)) return
         if (isChatAttachmentLoading) {
             notice = "\u6b63\u5728\u8bfb\u53d6\u9644\u4ef6\uff0c\u8bf7\u7b49\u8bfb\u53d6\u5b8c\u6210\u540e\u518d\u65b0\u5efa\u5bf9\u8bdd"
             return
@@ -2496,10 +2507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectConversation(id: String) {
         if (!conversationsLoaded || id == activeConversationId) return
-        if (isTemporaryChat) {
-            endTemporaryChat()
-            if (isTemporaryChat || id == activeConversationId) return
-        }
+        if (isTemporaryChat && (!canLeaveTemporaryChat() || id == activeConversationId)) return
         if (isChatAttachmentLoading) {
             notice = "\u6b63\u5728\u8bfb\u53d6\u9644\u4ef6\uff0c\u8bf7\u7b49\u8bfb\u53d6\u5b8c\u6210\u540e\u518d\u5207\u6362\u5bf9\u8bdd"
             return

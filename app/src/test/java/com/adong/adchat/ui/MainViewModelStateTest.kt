@@ -216,6 +216,30 @@ class MainViewModelStateTest {
         assertEquals(1, server.requestCount)
     }
 
+    @Test fun indirectNavigationNeverDiscardsTemporaryContent() {
+        val source = savedConversationWithDraft()
+        val vm = createViewModel()
+        val before = vm.chatInput
+        vm.startTemporaryChat()
+        assertFalse(vm.hasTemporaryContent)
+        vm.updateChatInput("临时想法")
+        vm.selectConversation(source.id)
+        vm.newConversation()
+        vm.openConversationAtMessage(source.id, source.messages.first().id)
+        assertTrue(vm.isTemporaryChat)
+        assertTrue(vm.hasTemporaryContent)
+        assertNull(vm.pendingScrollToMessageId)
+        assertEquals("临时想法", vm.chatInput)
+        vm.updateChatInput("")
+        vm.messages.add(ChatMessage(role = "user", content = "还在这里"))
+        vm.newConversation()
+        assertEquals("还在这里", vm.messages.single().content)
+        vm.endTemporaryChat()
+        assertFalse(vm.hasTemporaryContent)
+        assertEquals(before, vm.chatInput)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun editingATemporaryChatIsInMemoryOnly() {
         val source = savedConversationWithDraft()
         val vm = createViewModel()
