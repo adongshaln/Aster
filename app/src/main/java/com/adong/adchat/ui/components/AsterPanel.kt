@@ -22,6 +22,7 @@ import com.adong.adchat.ui.theme.*
 internal fun AsterPanel(
     onDismiss: () -> Unit,
     consumeBack: () -> Boolean = { false },
+    secure: Boolean = false,
     content: @Composable (finish: (() -> Unit) -> Unit) -> Unit
 ) {
     val motion = LocalAsterMotionEnabled.current
@@ -46,7 +47,9 @@ internal fun AsterPanel(
     }
 
     Dialog(onDismissRequest = ::requestBack,
-        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
+            securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
+                else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
         Box(Modifier.fillMaxSize().statusBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.matchParentSize().clickable(
                 indication = null, interactionSource = remember { MutableInteractionSource() },

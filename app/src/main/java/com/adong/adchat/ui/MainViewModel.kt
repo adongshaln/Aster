@@ -104,6 +104,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val store = ConfigStore(application)
     private val repository = ApiRepository(skillLoader = SkillRuntime.persistent(application))
     private val conversationStore = ConversationStore(application)
+    internal val hasUnreadableChats get() = conversationStore.unreadableFileCount > 0
+    private val privacy = application.getSharedPreferences("aster_privacy", android.content.Context.MODE_PRIVATE)
+    var screenProtected by mutableStateOf(privacy.getBoolean("screen", false))
+        private set
+    fun changeScreenProtection(enabled: Boolean) {
+        privacy.edit().putBoolean("screen", enabled).apply()
+        screenProtected = enabled
+    }
     private val chatSessionStore = ChatSessionStore(application)
     internal val turnDrafts = TurnDrafts(application)
     internal val activeWorkspace by lazy { WorkspaceStore.get(getApplication<Application>()) }
@@ -2379,6 +2387,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         chatAttachments.clear()
         chatAttachments.addAll(chatSessionStore.draftImages(lastActiveChatKey))
         scheduleSessionSave(immediate = true)
+    }
+
+    /** Publishing new rows must leave the selected conversation, unsent input and scroll anchor alone. */
+    internal fun acceptRestored(copies: List<Conversation>) {
+        if (copies.isEmpty()) return
+        val existing = conversations.mapTo(hashSetOf()) { it.id }
+        val incoming = copies.filter { it.id !in existing }.map { chat ->
+            val route = resolveConversationRoute(chat, profiles, appConfig.activeChatProfileId)
+            chat.copy(profileId = route.profileId, model = route.model)
+        }
+        if (incoming.isNotEmpty()) {
+            conversations.addAll(incoming)
+            sortAndSaveConversations()
+        }
     }
 
     fun newConversation() {

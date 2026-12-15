@@ -1,5 +1,8 @@
 <data-extraction-rules>
     <cloud-backup>
+        <!-- Allow only presentation preferences. New content stores stay local by default. -->
+        <include domain="sharedpref" path="aster_motion.xml" />
+        <include domain="sharedpref" path="clawd_display.xml" />
         <exclude domain="sharedpref" path="adchat_api_config.xml" />
         <exclude domain="sharedpref" path="aster_updates.xml" />
         <exclude domain="sharedpref" path="adchat_bilibili_tv_auth.xml" />
@@ -12,6 +15,9 @@
         <exclude domain="file" path="rp/card-drafts" />
     </cloud-backup>
     <device-transfer>
+        <!-- Allow only presentation preferences. New content stores stay local by default. -->
+        <include domain="sharedpref" path="aster_motion.xml" />
+        <include domain="sharedpref" path="clawd_display.xml" />
         <exclude domain="sharedpref" path="adchat_api_config.xml" />
         <exclude domain="sharedpref" path="aster_updates.xml" />
         <exclude domain="sharedpref" path="adchat_bilibili_tv_auth.xml" />

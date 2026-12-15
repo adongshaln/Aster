@@ -333,6 +333,8 @@ private fun SettingsHome(
     openIslandSettings: Boolean, onIslandSettingsConsumed: () -> Unit,
     onEdit: (ApiProfile) -> Unit, onCreate: (ApiProfile) -> Unit
 ) {
+    val backup: BackupModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    if (isActive && backup.step != null) BackupCenter(backup, vm)
     var addMenu by remember { mutableStateOf(false) }
     var deleteCandidate by remember { mutableStateOf<ApiProfile?>(null) }
     var transferMode by remember { mutableStateOf<String?>(null) }
@@ -568,7 +570,8 @@ private fun SettingsHome(
                                             item { SettingsGroupLabel("应用管理") }
                                             item {
                                                 SettingsNavigationGroup(listOfNotNull(
-                                                    SettingsDestination.Transfer to "导入、导出服务配置",
+                                                    SettingsDestination.Privacy to "屏幕保护、数据去向与本机存储",
+                                                    SettingsDestination.Transfer to "加密备份、恢复资料与服务配置",
                                                     SettingsDestination.Security to settingsSummary(SettingsDestination.Security, vm),
                                                     updater?.let { SettingsDestination.Updates to updateSummary }
                                                 ), ::navigate)
@@ -721,8 +724,31 @@ private fun SettingsHome(
                                             }
                                         }
                                     }
+                                    SettingsDestination.Privacy -> {
+                                        item {
+                                            SettingsContentCard {
+                                                SettingSwitch("屏幕保护", "请求系统限制 Aster 主窗口的截屏和投屏。可能影响星岛框选本应用。",
+                                                    vm.screenProtected, onCheckedChange = vm::changeScreenProtection)
+                                                Text("此开关不影响已经导出的文件、剪贴板和其他应用。", color = MutedInk,
+                                                    style = MaterialTheme.typography.bodySmall)
+                                            }
+                                        }
+                                        item { PrivacyNotes(vm) }
+                                        item { SettingsNavigationRow(SettingsDestination.Transfer, "创建加密副本或恢复资料") {
+                                            navigate(SettingsDestination.Transfer)
+                                        } }
+                                        item { SettingsNavigationRow(SettingsDestination.Security, settingsSummary(SettingsDestination.Security, vm)) {
+                                            navigate(SettingsDestination.Security)
+                                        } }
+                                    }
                                     SettingsDestination.Transfer -> {
-                                        item { Text("迁移服务地址、模型与接口参数。API Key 默认不包含在导出内容中。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
+                                        item { SettingsGroupLabel("个人资料") }
+                                        item { SettingsActionRow("创建加密备份", "选择对话、项目、作品、剧情和提示词", Icons.Rounded.Lock,
+                                            modifier = Modifier.testTag("backup-create")) { backup.reset(TransferStep.Create) } }
+                                        item { SettingsActionRow("恢复备份", "核对内容后添加副本，保留现有记录", Icons.Rounded.Restore,
+                                            modifier = Modifier.testTag("backup-restore")) { backup.reset(TransferStep.Select) } }
+                                        item { SettingsGroupLabel("服务配置 · JSON") }
+                                        item { Text("单独迁移服务地址、模型与接口参数。默认排除密钥和额外请求头。", color = MutedInk, style = MaterialTheme.typography.bodyMedium) }
                                         item { SettingsActionRow("导入配置", "把 JSON 中的服务追加到当前配置", Icons.Rounded.FileUpload) { transferMode = "import"; importError = null } }
                                         item { SettingsActionRow("导出配置", "备份当前服务，可选择是否包含密钥", Icons.Rounded.FileDownload) { transferMode = "export"; importError = null } }
                                     }
@@ -826,7 +852,8 @@ private enum class SettingsDestination(val title: String, val keywords: String =
     Island("星岛", "星岛 悬浮窗 通知 翻译 润色 解释 网页 下载"),
     Skills("技能", "技能 Skill 安装 ZIP"),
     Usage("用量与成本", "用量 token 成本 价格 统计 模型 官方"),
-    Transfer("备份与迁移", "导入 导出 备份 迁移 JSON"),
+    Privacy("隐私与数据", "数据 本机 存储 隐私 截屏 防截屏 投屏 安全 权限 屏幕保护"),
+    Transfer("备份与迁移", "导入 导出 备份 迁移 JSON 加密 还原 恢复 资料 对话 剧情 角色卡 文稿 提示词"),
     Security("网络与安全", "安全 证书 SSL TLS 校验 自签名"),
     Updates("软件更新", "检查更新 版本 升级 自动更新 自动检查 自动下载 Wi-Fi WiFi 无线网络 安装 更新日志 发布日志 新特性 关于 Aster GitHub Releases APK");
 
@@ -850,6 +877,7 @@ private fun settingsIcon(destination: SettingsDestination): ImageVector = when (
     SettingsDestination.Island -> Icons.Rounded.WorkspacePremium
     SettingsDestination.Skills -> Icons.Rounded.Extension
     SettingsDestination.Usage -> Icons.Rounded.DataUsage
+    SettingsDestination.Privacy -> Icons.Rounded.Shield
     SettingsDestination.Transfer -> Icons.Rounded.ImportExport
     SettingsDestination.Security -> Icons.Rounded.Lock
     SettingsDestination.Updates -> Icons.Rounded.SystemUpdate
@@ -875,7 +903,8 @@ private fun settingsSummary(destination: SettingsDestination, vm: MainViewModel,
     SettingsDestination.Usage -> {
         "按日期、场景、模型与服务查看用量和预估费用"
     }
-    SettingsDestination.Transfer -> "导入、导出服务配置"
+    SettingsDestination.Privacy -> if (vm.screenProtected) "屏幕保护已开启" else "屏幕保护、数据去向与本机存储"
+    SettingsDestination.Transfer -> "加密备份、恢复资料与服务配置"
     SettingsDestination.Updates -> updateSummary
     SettingsDestination.Home -> ""
 }

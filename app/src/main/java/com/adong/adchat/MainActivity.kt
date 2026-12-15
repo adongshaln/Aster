@@ -133,12 +133,18 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (viewModel.screenProtected) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         applyIncomingIntent(intent)
         enableEdgeToEdge()
         if (com.adong.adchat.island.IslandPermissions.isEnabled(this) &&
             com.adong.adchat.island.IslandPermissions.isReady(this)
         ) com.adong.adchat.island.IslandService.start(this)
         setContent {
+            val protected = viewModel.screenProtected
+            LaunchedEffect(protected) {
+                if (protected) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+                else window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+            }
             val themeMode = viewModel.appConfig.themeMode
             val themeFamily = viewModel.appConfig.themeFamily
             val dark = com.adong.adchat.ui.theme.themeIsDark(themeMode)

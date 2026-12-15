@@ -69,6 +69,15 @@ class RpStore internal constructor(
         return sessions
     }
 
+    internal fun readForBackup(): List<RpSession> {
+        val data = loadAll()
+        val files = dir.listFiles { file -> file.isFile && file.name.endsWith(".json") && file.name != INDEX }
+        require(!migrationIncomplete.value && (files != null || !dir.exists()) && data.size == files.orEmpty().size) {
+            "部分剧情未能读取，请先检查存档，或只选择其他资料"
+        }
+        return data
+    }
+
     suspend fun load(): List<RpSession> = withContext(Dispatchers.IO) { loadAll() }
 
     /** Index rows as last written; cheap listing without decoding chats. */

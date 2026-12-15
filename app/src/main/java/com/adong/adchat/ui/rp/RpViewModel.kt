@@ -90,6 +90,16 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     internal val cardDesk by cardDeskLazy
     private val storeLazy = lazy { RpStore(application) }
     private val store: RpStore by storeLazy
+
+    internal val transferStore: RpStore get() = store
+
+    internal fun acceptRestored(copies: List<RpSession>) {
+        if (copies.isEmpty() || !loadStarted.get()) return
+        val missing = copies.filter { it.id !in sessionsMirror.keys }
+        sessions.addAll(0, missing)
+        missing.forEach { sessionsMirror[it.id] = it }
+        if (activeSessionId == null && sessions.isNotEmpty()) switchActiveSession(sessions.first().id)
+    }
     private val memoryStore by lazy { RpMemoryStore(application) }
     private val usageStore by lazy { ChatUsageStore(application) }
     internal val saveFailed get() = store.saveFailed

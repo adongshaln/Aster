@@ -235,6 +235,32 @@ internal class WorkArchive(context: Context) : SQLiteOpenHelper(context, "aster_
         }
     }
 
+    /** Insert a complete history in one transaction. Existing ids and gapped histories are rejected. */
+    fun insertCopy(header: WorkHeader, revisions: List<WorkVersion>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            require(revisions.isNotEmpty() && revisions.size == header.version && read(header.id) == null)
+            revisions.forEachIndexed { i, row ->
+                require(row.number == i + 1 && row.text.isNotBlank() && row.title.isNotBlank() && row.text.length <= 400_000)
+                db.insertOrThrow("revisions", null, ContentValues().apply {
+                    put("work", header.id)
+                    put("revision", row.number)
+                    put("title", row.title)
+                    put("body", row.text)
+                    put("mime", header.mime)
+                    put("chat", header.chatId)
+                    put("message", header.messageId)
+                    put("project", header.projectId)
+                    put("created", row.createdAt)
+                })
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun delete(id: String) {
         writableDatabase.delete("revisions", "work = ?", arrayOf(id))
     }

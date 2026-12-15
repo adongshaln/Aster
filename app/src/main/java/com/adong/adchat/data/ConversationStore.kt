@@ -183,6 +183,25 @@ class ConversationStore internal constructor(
         }
     }
 
+    /** Imported identities are always new. Preserve every pre-existing file and index row. */
+    internal fun appendCopies(copies: List<Conversation>) = synchronized(dirLock) {
+        if (copies.isEmpty()) return@synchronized
+        val files = copies.map { conversationFile(it.id) }
+        require(files.distinct().size == copies.size && files.none { it.exists() })
+        val summaries = readOrRebuildIndexSummaries()
+        try {
+            copies.forEachIndexed { index, chat -> writeConversationIfDirty(chat, files[index]) }
+            writeIndexSummaries((summaries + copies.map(::summaryOf)).sortedByDescending { it.updatedAt })
+        } catch (failure: Exception) {
+            files.forEach { it.delete() }
+            copies.forEach {
+                lastSavedSnapshotById.remove(it.id)
+                lastSavedSignatureById.remove(it.id)
+            }
+            throw failure
+        }
+    }
+
     /** Atomically writes one conversation file (skipping disk I/O if unchanged) and updates `index.json`. */
     fun saveConversation(conversation: Conversation) = synchronized(dirLock) {
         if (conversation.id.isBlank()) return@synchronized
@@ -665,7 +684,7 @@ class ConversationStore internal constructor(
         return listConversationFiles().mapNotNull(::readValidConversation).map(::summaryOf)
     }
 
-    private fun decodeConversation(item: JSONObject): Conversation {
+    internal fun decodeConversation(item: JSONObject): Conversation {
         // An empty draft is encoded as []. A missing or malformed field must never be
         // interpreted as an empty conversation and written over the damaged original.
         val messagesJson = item.getJSONArray("messages")
@@ -743,7 +762,7 @@ class ConversationStore internal constructor(
         )
     }
 
-    private fun encodeConversation(conversation: Conversation, includeStreaming: Boolean): JSONObject = JSONObject()
+    internal fun encodeConversation(conversation: Conversation, includeStreaming: Boolean): JSONObject = JSONObject()
         .put("id", conversation.id)
         .put("title", conversation.title)
         .put("createdAt", conversation.createdAt)

@@ -177,6 +177,11 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         draft = null
     }
 
+    internal fun reloadAfterImport() {
+        loaded = false
+        ensureLoaded()
+    }
+
     internal fun ensureLoaded() {
         if (!loaded && !busy) runTask {
             saved = withContext(Dispatchers.IO) { archive.index() }
