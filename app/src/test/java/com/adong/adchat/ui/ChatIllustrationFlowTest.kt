@@ -201,21 +201,25 @@ class ChatIllustrationFlowTest {
         assertEquals(1, drawings.get())
     }
 
-    @Test fun editingCreatesAnIndependentBranchWhileTheOriginalIllustrationFinishes() {
+    @Test fun editingInPlacePreservesAnInFlightIllustrationAndLaterRegeneration() {
         releasePlan = CountDownLatch(1)
         val vm = createVm()
         vm.setChatIllustrationsEnabled(true)
         send(vm)
         await { plans.get() == 1 && !vm.isChatLoading }
         val source = vm.activeConversationId
-        vm.editUserMessage(vm.messages.first().id)
+        val savedIds = vm.messages.map { it.id }
+        assertTrue(vm.editUserMessage(vm.messages.first().id, "修改后的文字"))
         releasePlan.countDown()
         await { vm.activeImageCount == 0 }
-        assertTrue(vm.messages.isEmpty())
+        assertEquals(source, vm.activeConversationId)
+        assertEquals(savedIds, vm.messages.map { it.id })
+        assertEquals("修改后的文字", vm.messages.first().content)
+        assertEquals(1, replies.get())
         assertEquals(1, drawings.get())
         assertEquals(IllustrationStatus.Complete, vm.conversations.first { it.id == source }.messages.last().illustration?.status)
         send(vm)
-        await { vm.messages.lastOrNull()?.illustration?.status == IllustrationStatus.Complete }
+        await { replies.get() == 2 && vm.messages.lastOrNull()?.illustration?.status == IllustrationStatus.Complete }
         val oldSource = vm.messages.last().illustration!!.source
         vm.regenerateMessage(vm.messages.last().id)
         await { vm.messages.lastOrNull()?.illustration?.status == IllustrationStatus.Complete && replies.get() == 3 }

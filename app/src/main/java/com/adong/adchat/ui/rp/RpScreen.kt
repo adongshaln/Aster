@@ -119,7 +119,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Code
+import com.adong.adchat.data.character.visibleBody
+import com.adong.adchat.ui.markdown.stripNameMarks
+import com.adong.adchat.ui.components.safeCopyText
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -211,10 +215,10 @@ fun RpScreen(
     var toolsOpen by remember { mutableStateOf(false) }
     var injectionOpen by remember { mutableStateOf(false) }
     var reasoningExpanded by remember { mutableStateOf(false) }
-    var editResendCandidate by remember { mutableStateOf<RpMessage?>(null) }
+    var editResendCandidate by remember(session?.id) { mutableStateOf<RpMessage?>(null) }
     var renameTarget by remember { mutableStateOf<RpSession?>(null) }
     var deleteCandidate by remember { mutableStateOf<RpSession?>(null) }
-    var editTarget by remember { mutableStateOf<RpMessage?>(null) }
+    var editTarget by remember(session?.id) { mutableStateOf<RpMessage?>(null) }
     var menuTarget by remember { mutableStateOf<RpMessage?>(null) }
     var deleteMessageCandidate by remember { mutableStateOf<RpMessage?>(null) }
     var rewriteCandidate by remember { mutableStateOf<RpMessage?>(null) }
@@ -481,12 +485,7 @@ fun RpScreen(
                         highlightedMessageId = highlightedMessageId,
                         onPanelAction = { if (!allowed) vm.sendMessage(it) },
                         onLongPress = { menuTarget = it },
-                        onEditResend = { message ->
-                            if (session.messages.lastOrNull()?.id == message.id && vm.draft.isBlank()) {
-                                vm.loadDraftForEdit(message.content)
-                                vm.truncateFromMessage(message.id)
-                            } else editResendCandidate = message
-                        },
+                        onEdit = { message -> editTarget = message },
                         modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp)
                             .fillMaxSize().nestedScroll(dismissImeOnScroll)
                     ) }
@@ -778,15 +777,18 @@ fun RpScreen(
     editResendCandidate?.let { target ->
         val removed = session?.let { it.messages.size - it.indexOf(target.id) - 1 } ?: 0
         AdConfirmDialog(
-            title = "编辑重发？",
-            message = if (removed == 0) "当前草稿会被这条消息的原文替换。" else
-                "之后的 $removed 条消息会被移除，当前草稿也会被替换。要保留后续剧情，请在「更多」中选择「编辑」。",
-            confirmLabel = "编辑重发",
+            title = "从这里重写？",
+            message = "将移除这条消息" + (if (removed > 0) "及其后的 $removed 条消息" else "") +
+                "，并用原文替换当前草稿。若要保留后续剧情，请选择「编辑」。",
+            confirmLabel = "移除并重写",
+            destructive = true,
             dismissLabel = "取消",
             icon = Icons.Rounded.Edit,
             onConfirm = {
-                vm.loadDraftForEdit(target.content)
-                vm.truncateFromMessage(target.id)
+                if (!vm.generating && vm.activeSession?.messages?.any { it.id == target.id } == true) {
+                    vm.loadDraftForEdit(target.content)
+                    vm.truncateFromMessage(target.id)
+                }
                 editResendCandidate = null
             },
             onDismiss = { editResendCandidate = null }
@@ -797,10 +799,15 @@ fun RpScreen(
         RpMessageMenu(
             message = target,
             isLast = session?.messages?.lastOrNull()?.id == target.id,
+            onCopyOriginal = {
+                menuTarget = null
+                val copied = safeCopyText(context, "Aster 剧情原文", target.content)
+                showRpNotice(if (copied) "已复制原文" else "复制失败，请重试")
+            },
             onEdit = { menuTarget = null; editTarget = target },
             onRewrite = {
                 menuTarget = null
-                rewriteCandidate = target
+                if (target.isUser) editResendCandidate = target else rewriteCandidate = target
             },
             onHide = { menuTarget = null; vm.setHidden(target.id, !target.hidden) },
             onBranch = {
@@ -824,7 +831,6 @@ fun RpScreen(
             icon = Icons.Rounded.Undo,
             destructive = true,
             onConfirm = {
-                if (target.isUser) vm.draft = target.content
                 vm.truncateFromMessage(target.id)
                 rewriteCandidate = null
             },
@@ -846,9 +852,13 @@ fun RpScreen(
     }
 
     editTarget?.let { target ->
-        RpEditSheet(
-            initial = target.content,
-            onSave = { vm.editMessage(target.id, it); editTarget = null },
+        com.adong.adchat.ui.components.MessageEditSheet(
+            messageId = target.id, initial = target.content, hasMaterials = false,
+            onSave = { text, original ->
+                val latest = vm.activeSession?.messages?.firstOrNull { it.id == target.id }
+                latest != null && latest.currentIndex == target.currentIndex && latest.content == original &&
+                    vm.editMessage(target.id, text)
+            },
             onDismiss = { editTarget = null }
         )
     }
@@ -951,7 +961,7 @@ private fun RpConversation(
     highlightedMessageId: Long?,
     onPanelAction: (String) -> Unit,
     onLongPress: (RpMessage) -> Unit,
-    onEditResend: (RpMessage) -> Unit,
+    onEdit: (RpMessage) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val characterName = session.config.card.macroName.ifBlank { "角色" }
@@ -999,7 +1009,7 @@ private fun RpConversation(
                 onChoose = { vm.chooseSwipe(message.id, it) },
                 onPanelAction = onPanelAction,
                 onLongPress = { onLongPress(message) },
-                onEditResend = { onEditResend(message) },
+                onEdit = { onEdit(message) },
                 onRegenerate = vm::regenerateLast,
                 onContinue = vm::continueLast,
                 onRetry = vm::retryLast,
@@ -1093,7 +1103,7 @@ private fun RpMessageItem(
     onChoose: (Int) -> Unit,
     onPanelAction: (String) -> Unit,
     onLongPress: () -> Unit,
-    onEditResend: () -> Unit,
+    onEdit: () -> Unit,
     onRegenerate: () -> Unit,
     onContinue: () -> Unit,
     onRetry: () -> Unit,
@@ -1168,7 +1178,9 @@ private fun RpMessageItem(
                 }
                 user -> {
                     val displayText = remember(message.content, regexScripts, macros, depth, templates, worldKey) {
-                        buildPresentation(message.content, "user").blocks.joinToString("\n\n") { it.text.ifBlank { it.html.orEmpty() } }
+                        stripNameMarks(buildPresentation(message.content, "user").blocks.joinToString("\n\n") {
+                            it.text.ifBlank { it.html.orEmpty() }
+                        })
                     }
                     Surface(
                         color = SurfaceInset,
@@ -1186,7 +1198,7 @@ private fun RpMessageItem(
                     ) {
                         ConversationCopyAction(message.content)
                         if (!generating) {
-                            ConversationMessageAction(Icons.Rounded.Edit, "编辑重发", onEditResend)
+                            ConversationMessageAction(Icons.Rounded.Edit, "编辑", onEdit)
                             ConversationMessageAction(Icons.Rounded.MoreHoriz, "更多", onLongPress)
                         }
                     }
@@ -1199,11 +1211,10 @@ private fun RpMessageItem(
                         reasoning = message.current.reasoning, streaming = false, bodyStarted = true
                     )
                     val swipeIdx = message.currentIndex
+                    val presentation = remember(swipeIdx, message.content, regexScripts, macros, depth, revision, templates, worldKey) {
+                        buildPresentation(message.content, "assistant")
+                    }
                     RpCandidateBody(swipeIdx, message.swipeCount, swipeable && !generating, onChoose) {
-                        val swipeContent = message.swipes.getOrNull(swipeIdx)?.content ?: message.content
-                        val presentation = remember(swipeContent, regexScripts, macros, depth, revision, templates, worldKey) {
-                            buildPresentation(swipeContent, "assistant")
-                        }
                         Box(messageMenu) {
                             ProseContent(
                                 presentation, streaming = false, onPanelAction = onPanelAction, helper = helper,
@@ -1225,7 +1236,8 @@ private fun RpMessageItem(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalArrangement = Arrangement.Center
                     ) {
-                        ConversationCopyAction(message.content)
+                        val visibleBody = remember(presentation) { lazy { presentation.visibleBody() } }
+                        ConversationCopyAction(message.content) { visibleBody.value }
                         if (swipeable && !generating) RpSwiper(message, macros, canGenerate = index > 0, onSwipe = onSwipe, onChoose = onChoose)
                         if (isLast && index > 0 && !generating) {
                             if (message.current.interrupted) ConversationMessageAction(Icons.Rounded.PlayArrow, "继续生成", onContinue)
@@ -1273,7 +1285,7 @@ private fun RpStreamingItem(
                     presentation = null
                 } else {
                     val built = withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        RpPresentation.build(text, "assistant", 0, scripts, macroCtx)
+                        RpPresentation.build(text, "assistant", 0, scripts, macroCtx, streaming = true)
                     }
                     presentation = built
                 }
@@ -1299,6 +1311,7 @@ private fun RpStreamingItem(
 private fun RpMessageMenu(
     message: RpMessage,
     isLast: Boolean,
+    onCopyOriginal: () -> Unit,
     onEdit: () -> Unit,
     onRewrite: () -> Unit,
     onHide: () -> Unit,
@@ -1309,17 +1322,24 @@ private fun RpMessageMenu(
 ) {
     AdActionSheet(
         title = if (message.isUser) "你的消息" else message.name.ifBlank { "角色回复" },
-        subtitle = message.content.take(40).replace('\n', ' ').ifBlank { "空消息" },
+        subtitle = if (message.isUser) message.content.take(40).replace('\n', ' ').ifBlank { "空消息" }
+            else "回复下方的复制按钮只复制正文",
         actions = buildList {
+            if (!message.isUser && !message.isError) {
+                add(AdActionOption("copy-original", "复制原文", "保留原始标签、宏和折叠内容", Icons.Rounded.ContentCopy))
+            }
             if (!message.isError) add(AdActionOption("edit", "编辑", "直接修改这条消息，之后的剧情保留", Icons.Rounded.Edit))
             add(AdActionOption("hide", if (message.hidden) "取消隐藏" else "隐藏", "隐藏的消息仍显示，但不再发给模型", Icons.Rounded.VisibilityOff))
             add(AdActionOption("branch", "从这里分支", "复制到此为止的剧情，开一段新的", Icons.Rounded.CallSplit))
+            if (message.isUser && !message.isError)
+                add(AdActionOption("rewrite", "从这里重写", "移除这条及后续消息，用原文替换草稿", Icons.Rounded.Undo, destructive = true))
             if (!message.isUser) add(AdActionOption("rewrite", "回到这条之前", "删除这条及之后的消息", Icons.Rounded.Undo))
             if (isLast && message.swipeCount > 1) add(AdActionOption("swipe", "删除当前版本", "只删除这一个回复版本", Icons.Rounded.DeleteSweep))
             add(AdActionOption("delete", "删除这条", "只删除这一条，之后的剧情保留", Icons.Rounded.DeleteOutline, destructive = true))
         },
         onAction = {
             when (it.id) {
+                "copy-original" -> onCopyOriginal()
                 "edit" -> onEdit()
                 "hide" -> onHide()
                 "branch" -> onBranch()
@@ -1360,21 +1380,6 @@ private fun worldSummary(vm: RpViewModel, session: RpSession): String {
     val global = vm.globalLorebookIds.size
     val card = if (session.config.card.worldBook.entries.isNotEmpty() && session.cardBookEnabled) "角色卡 · " else ""
     return "${card}聊天 $chat 本 · 全局 $global 本"
-}
-
-@Composable
-private fun RpEditSheet(initial: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
-    var text by remember(initial) { mutableStateOf(initial) }
-    AsterOptionsSheet(title = "编辑消息", subtitle = "保存后直接替换当前版本", onDismiss = onDismiss, headerIcon = Icons.Rounded.Edit) {
-        AsterTextField(
-            value = text,
-            onValueChange = { text = it },
-            singleLine = false,
-            minLines = 4,
-            modifier = Modifier.fillMaxWidth().heightIn(max = 420.dp)
-        )
-        AsterPrimaryButton("保存", enabled = text.isNotBlank(), onClick = { onSave(text) }, modifier = Modifier.fillMaxWidth())
-    }
 }
 
 @Composable

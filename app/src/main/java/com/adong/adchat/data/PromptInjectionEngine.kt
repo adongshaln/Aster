@@ -823,7 +823,9 @@ object PromptInjectionRuntime {
      * Strips zero-width obfuscation characters echoed back by a model (`\u2060`, `\u200B`, `\u200C`,
      * `\uFEFF`, and non-emoji `\u200D`) so they cannot corrupt HarfBuzz CJK shaping or copyable text.
      */
-    fun stripObfuscationZeroWidth(text: String): String {
+    fun stripObfuscationZeroWidth(text: String): String = stripObfuscationZeroWidth(text, -1)
+
+    private fun stripObfuscationZeroWidth(text: String, previous: Int): String {
         if (text.isEmpty()) return text
         var hasZeroWidth = false
         for (c in text) {
@@ -840,7 +842,7 @@ object PromptInjectionRuntime {
             when (c) {
                 '\u200B', '\u200C', '\u2060', '\uFEFF' -> Unit
                 '\u200D' -> {
-                    val prevCode = if (out.isNotEmpty()) Character.codePointBefore(out, out.length) else -1
+                    val prevCode = if (out.isNotEmpty()) Character.codePointBefore(out, out.length) else previous
                     val nextCode = if (i + 1 < text.length) Character.codePointAt(text, i + 1) else -1
                     if (isEmojiJoinableCodePoint(prevCode) && isEmojiJoinableCodePoint(nextCode)) {
                         out.append(c)
@@ -855,6 +857,36 @@ object PromptInjectionRuntime {
 
     private fun isEmojiJoinableCodePoint(cp: Int): Boolean =
         cp == 0xFE0F || cp in 0x2600..0x27BF || cp >= 0x1F000
+
+    /**
+     * Per response round. An SSE chunk may stop just before or after a joiner, or halfway through
+     * a surrogate pair. Defer at most those two UTF-16 units, and never retain the whole response.
+     * A dangling joiner has no right-hand emoji and is discarded when the round ends.
+     */
+    internal class ZeroWidthDeltaFilter(private val enabled: Boolean = true) {
+        private var previous = -1
+        private var pending = ""
+
+        fun reset() {
+            previous = -1
+            pending = ""
+        }
+
+        fun consume(delta: String, afterThought: Boolean = false): String {
+            if (!enabled || delta.isEmpty()) return delta
+            // An empty cleaned chunk leaves afterThought set. Reset only once, so a buffered
+            // high surrogate from the new paragraph still pairs with the next chunk.
+            if (afterThought && previous >= 0) reset()
+            val source = if (pending.isEmpty()) delta else pending + delta
+            var end = source.length
+            if (source[end - 1].isHighSurrogate()) end--
+            if (end > 0 && source[end - 1] == '\u200D') end--
+            pending = source.substring(end)
+            val visible = stripObfuscationZeroWidth(source.substring(0, end), previous)
+            if (visible.isNotEmpty()) previous = Character.codePointBefore(visible, visible.length)
+            return visible
+        }
+    }
 
     fun applyFilter(raw: String, zeroWidth: Boolean): String {
         var cleaned = STRIP_THINKING_REGEX.replace(raw, "")

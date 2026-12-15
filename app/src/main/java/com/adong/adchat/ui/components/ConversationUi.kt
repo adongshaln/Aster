@@ -1179,7 +1179,7 @@ fun ComposerToolToggle(
 }
 
 @Composable
-fun ConversationCopyAction(content: String) {
+fun ConversationCopyAction(content: String, copyText: (() -> String)? = null) {
     val context = LocalContext.current
     var copied by remember(content) { mutableStateOf(false) }
     LaunchedEffect(copied) {
@@ -1193,9 +1193,8 @@ fun ConversationCopyAction(content: String) {
         if (copied) "已复制" else "复制",
         accent = copied,
         onClick = {
-            if (safeCopyText(context, "Aster", stripNameMarks(content))) {
-                copied = true
-            }
+            val text = copyText?.invoke() ?: stripNameMarks(content)
+            if (text.isNotEmpty() && safeCopyText(context, "Aster", text)) copied = true
         }
     )
 }

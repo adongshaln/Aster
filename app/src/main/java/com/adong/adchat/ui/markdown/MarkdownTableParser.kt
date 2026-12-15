@@ -20,6 +20,7 @@ internal data class MarkdownTableMatch(
 )
 
 private val TABLE_DELIMITER_CELL = Regex("^:?-{3,}:?$")
+private val NEXT_BLOCK = Regex("""^ {0,3}(?:#{1,6}\s|>|`{3,}|~{3,})""")
 private val HTML_LINE_BREAK = Regex("(?i)<br\\s*/?>")
 private const val MAX_TABLE_COLUMNS = 16
 
@@ -46,7 +47,7 @@ internal fun parseMarkdownTableAt(lines: List<String>, headerIndex: Int): Markdo
 
     while (cursor < lines.size) {
         val line = lines[cursor]
-        if (line.isBlank()) break
+        if (line.isBlank() || NEXT_BLOCK.containsMatchIn(line)) break
         val cells = splitMarkdownTableRow(line) ?: break
         if (cells.isEmpty() || cells.all { it.isBlank() } || cells.all(::isDelimiterCell)) break
         bodyRows += normalizeRow(cells, columnCount)
@@ -80,7 +81,6 @@ internal fun splitMarkdownTableRow(line: String): List<String>? {
     val cells = mutableListOf<String>()
     val cell = StringBuilder()
     var separatorCount = 0
-    var codeFenceLength = 0
     var index = 0
 
     while (index < source.length) {
@@ -91,15 +91,17 @@ internal fun splitMarkdownTableRow(line: String): List<String>? {
                 index += 2
             }
             char == '`' -> {
-                val runStart = index
-                while (index < source.length && source[index] == '`') index++
-                val runLength = index - runStart
-                if (codeFenceLength == 0) codeFenceLength = runLength
-                else if (codeFenceLength == runLength) codeFenceLength = 0
-                repeat(runLength) { cell.append('`') }
+                val runEnd = backtickRunEnd(source, index)
+                val end = inlineCodeSpanAt(source, index, runEnd)?.end ?: runEnd
+                cell.append(source, index, end)
+                index = end
             }
-            char == '|' && codeFenceLength == 0 -> {
-                cells += normalizeCell(cell.toString())
+            char == '<' && HTML_LINE_BREAK.matchesAt(source, index) -> {
+                cell.append('\n')
+                index = HTML_LINE_BREAK.matchAt(source, index)!!.range.last + 1
+            }
+            char == '|' -> {
+                cells += cell.toString().trim()
                 cell.clear()
                 separatorCount++
                 index++
@@ -110,17 +112,13 @@ internal fun splitMarkdownTableRow(line: String): List<String>? {
             }
         }
     }
-    cells += normalizeCell(cell.toString())
+    cells += cell.toString().trim()
 
     if (separatorCount == 0) return null
     if (source.startsWith('|') && cells.firstOrNull().isNullOrBlank()) cells.removeAt(0)
     if (source.endsWith('|') && cells.lastOrNull().isNullOrBlank()) cells.removeAt(cells.lastIndex)
     return cells
 }
-
-private fun normalizeCell(value: String): String = value
-    .replace(HTML_LINE_BREAK, "\n")
-    .trim()
 
 private fun normalizeRow(cells: List<String>, columnCount: Int): List<String> {
     if (columnCount <= 0) return emptyList()

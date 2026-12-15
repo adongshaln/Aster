@@ -3,6 +3,9 @@ package com.adong.adchat.data.rp
 import com.adong.adchat.data.rp.prompt.RpMacroContext
 import com.adong.adchat.data.rp.prompt.RpRegex
 import com.adong.adchat.data.character.CharacterCard
+import com.adong.adchat.data.character.visibleBody
+import com.adong.adchat.ui.markdown.readingInline
+import com.adong.adchat.ui.markdown.ReadingKind
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -93,5 +96,60 @@ class RpPresentationTest {
     fun inlineTagLineStaysProse() {
         val presentation = build("{}", "<em>她轻声说</em>，然后离开了。")
         assertTrue(presentation.blocks.none { it.html != null })
+    }
+
+    @Test fun nameStyleSurvivesMixedInlineHtmlAndImageFallbacks() {
+        val result = build("{}", "她遇到**<n>{{char}}</n>**<br><img alt='纸船'>，<i>等你</i>。")
+        val text = readingInline(result.blocks.single().text)
+        assertEquals("她遇到朝凪\n纸船，等你。", text.text)
+        assertEquals(setOf(ReadingKind.Name, ReadingKind.Bold, ReadingKind.Emphasis), text.ranges.map { it.kind }.toSet())
+        assertEquals(text.text, result.visibleBody())
+    }
+
+    @Test fun preservesAdjacentTextWhenCardContainsPanelTitleAndScriptStrings() {
+        val result = build("{}", "甲 <html><title>状态面板</title><body>白昼</body></html> 乙").visibleBody()
+        assertTrue(result.contains("甲"))
+        assertTrue(result.contains("白昼"))
+        assertTrue(result.contains("乙"))
+        val html = "<div><script>const t='<div>'</script>正文</div>"
+        val blocks = build("{}", html + "\n**后文**").blocks
+        assertEquals(html, blocks.first().html)
+        assertEquals("**后文**", blocks.last().text)
+    }
+
+    @Test fun closesOnlyRealOpenAttributeAndLeavesScriptsAsWritten() {
+        val html = "<script>const tip='<details open>';</script>" +
+            "<details data-title='门 open now' open=\"\"><summary>展开</summary>正文</details>"
+        assertEquals(html.replace(" open=\"\"", ""), RpPresentation.closeDetails(html))
+        assertEquals("<details>正文</details>", RpPresentation.closeDetails("<details OPEN='true'>正文</details>"))
+    }
+
+    @Test fun bodyCopyOmitsThoughtsStyleScriptAndClosedDetailsWithoutReplayingTheMacros() {
+        val html = "<div><style>.x{color:red}</style><script>bad()</script><span hidden>隐文</span>" +
+            "<details open><summary>题名</summary>折叠</details><b>终章</b></div>"
+        val reply = build("{}", "<think>推敲</think><konatan_planning~>规划</konatan_planning~><n>{{char}}</n>\n$html")
+        val body = reply.visibleBody()
+        for (value in listOf("朝凪", "题名", "终章")) assertTrue(body, body.contains(value))
+        for (value in listOf("推敲", "规划", "bad()", "折叠", "隐文", "color", "<", "**")) {
+            assertFalse(body, body.contains(value))
+        }
+        assertEquals("推敲", reply.thinking)
+        assertEquals(body, reply.visibleBody())
+        assertTrue(build("{}", "<script>console.log('foo')</script>").blocks.isEmpty())
+    }
+
+    @Test fun codeExamplesKeepTagsAndMacrosWhileSurroundingProseIsFormatted() {
+        val code = "<br/>{{user}}<think>示例</think>"
+        val body = build("{}", "见 `$code`，<b>继续</b>\n~~~xml\n$code\n~~~\n后文")
+        assertTrue(body.thinking.isEmpty())
+        assertEquals("见 $code，继续\n\n$code\n\n后文", body.visibleBody())
+        assertTrue(body.blocks[1].text.startsWith("~~~xml"))
+    }
+
+    @Test fun streamingUsesTheSameLiteralAwareThoughtSplit() {
+        val body = RpPresentation.build("说明 `<think>` 后文<thin", "assistant", 0, emptyList(),
+            RpMacroContext(), streaming = true)
+        assertEquals("说明 <think> 后文", body.visibleBody())
+        assertTrue(body.thinking.isEmpty())
     }
 }

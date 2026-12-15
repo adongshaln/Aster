@@ -559,17 +559,14 @@ class ApiRepository internal constructor(
                         if (contentType.contains("text/event-stream", ignoreCase = true)) {
                             val source = response.body?.source() ?: throw IllegalStateException("Server returned an empty response")
                             val blocks = mutableMapOf<Int, AnthropicMessages.BlockState>()
+                            val zeroWidth = PromptInjectionRuntime.ZeroWidthDeltaFilter(injectionPreset?.zeroWidthObfuscation == true)
                             var completed = false
                             readSsePayloads(source) { payload ->
                                 if (payload.trim() == "[DONE]") return@readSsePayloads false
                                 when (val event = AnthropicMessages.parseEvent(payload, blocks)) {
                                     is AnthropicMessages.Event.Start -> inputUsage = event.usage
                                     is AnthropicMessages.Event.Text -> {
-                                        val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
-                                            PromptInjectionRuntime.stripObfuscationZeroWidth(event.delta)
-                                        } else {
-                                            event.delta
-                                        }
+                                        val cleanDelta = zeroWidth.consume(event.delta, afterThought)
                                         if (cleanDelta.isNotEmpty()) {
                                             if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
                                             val piece = textAfterThought(full, cleanDelta, afterThought)
@@ -931,12 +928,9 @@ class ApiRepository internal constructor(
             var roundUsage = TokenUsage()
             val roundCitations = linkedMapOf<String, ChatCitation>()
             val toolAccumulator = ChatToolCallAccumulator()
+            val zeroWidth = PromptInjectionRuntime.ZeroWidthDeltaFilter(injectionPreset?.zeroWidthObfuscation == true)
             suspend fun appendRound(delta: String) {
-                val cleanDelta = if (injectionPreset?.zeroWidthObfuscation == true) {
-                    PromptInjectionRuntime.stripObfuscationZeroWidth(delta)
-                } else {
-                    delta
-                }
+                val cleanDelta = zeroWidth.consume(delta, afterThought)
                 if (cleanDelta.isEmpty()) return
                 val piece = textAfterThought(full, cleanDelta, afterThought)
                 afterThought = false
@@ -1189,6 +1183,7 @@ class ApiRepository internal constructor(
 
         var inInlineThinking = false
         var inlineTagBuffer = ""
+        val zeroWidth = PromptInjectionRuntime.ZeroWidthDeltaFilter()
         val leadBuffer = StringBuilder()
         var leadReleased = false
         var holdLeadForRefusalCheck = true
@@ -1220,7 +1215,7 @@ class ApiRepository internal constructor(
         }
 
         suspend fun rawEmitText(text: String) {
-            val cleaned = PromptInjectionRuntime.stripObfuscationZeroWidth(text.replace("■", ""))
+            val cleaned = zeroWidth.consume(text.replace("■", ""))
             if (cleaned.isEmpty()) return
             if (!holdLeadForRefusalCheck || leadReleased) {
                 forwardVisibleText(cleaned)
@@ -1253,6 +1248,7 @@ class ApiRepository internal constructor(
                             rawEmitText(inlineTagBuffer.substring(0, thinkMatch.range.first))
                         }
                         inlineTagBuffer = inlineTagBuffer.substring(thinkMatch.range.last + 1)
+                        zeroWidth.reset()
                         inInlineThinking = true
                         continue
                     }
@@ -1296,6 +1292,7 @@ class ApiRepository internal constructor(
         for (attempt in 0..1) {
             outputComplete = false
             inInlineThinking = false
+            zeroWidth.reset()
             inlineTagBuffer = ""
             leadBuffer.clear()
             leadReleased = false
@@ -1682,6 +1679,7 @@ class ApiRepository internal constructor(
             var usedWebSearch = false
             val roundCitations = linkedMapOf<String, ChatCitation>()
             val toolAccumulator = ResponsesToolCallAccumulator()
+            val zeroWidth = PromptInjectionRuntime.ZeroWidthDeltaFilter(injectionPreset?.zeroWidthObfuscation == true)
             suspend fun appendRound(delta: String) {
                 if (delta.isEmpty()) return
                 val piece = textAfterThought(full, delta, afterThought)
@@ -1708,11 +1706,7 @@ class ApiRepository internal constructor(
                             "response.created" -> responseId = root.optJSONObject("response")?.optString("id").orEmpty()
                             "response.output_text.delta" -> {
                                 val rawDelta = root.optString("delta")
-                                val delta = if (injectionPreset?.zeroWidthObfuscation == true) {
-                                    PromptInjectionRuntime.stripObfuscationZeroWidth(rawDelta)
-                                } else {
-                                    rawDelta
-                                }
+                                val delta = zeroWidth.consume(rawDelta, afterThought)
                                 if (delta.isNotEmpty()) {
                                     if (firstDeltaAt == null) firstDeltaAt = System.nanoTime()
                                     appendRound(delta)

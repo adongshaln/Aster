@@ -45,22 +45,16 @@ import androidx.compose.ui.unit.sp
 import com.adong.adchat.data.ChatCitation
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.markdown.InlinePiece
-import com.adong.adchat.ui.markdown.LEGACY_STAR_NAME_MARKS
 import com.adong.adchat.ui.markdown.MarkdownTable
-import com.adong.adchat.ui.markdown.ReadingSpan
-import com.adong.adchat.ui.markdown.backtickRunEnd
+import com.adong.adchat.ui.markdown.ReadingKind
+import com.adong.adchat.ui.markdown.readingInline
 import com.adong.adchat.ui.markdown.containsCjkOrFullwidth
-import com.adong.adchat.ui.markdown.emphasisSpanAllowed
-import com.adong.adchat.ui.markdown.inlineCodeSpanAt
 import com.adong.adchat.ui.markdown.isChapterHeading
 import com.adong.adchat.ui.markdown.isMarkdownHorizontalRule
 import com.adong.adchat.ui.markdown.isSceneBreak
 import com.adong.adchat.ui.markdown.joinProseLine
-import com.adong.adchat.ui.markdown.linkAt
-import com.adong.adchat.ui.markdown.nextPlainEnd
 import com.adong.adchat.ui.markdown.parseListItemLine
 import com.adong.adchat.ui.markdown.parseMarkdownTableAt
-import com.adong.adchat.ui.markdown.readingSpans
 import com.adong.adchat.ui.markdown.sanitizeDisplayText
 import com.adong.adchat.ui.markdown.shouldSplitProseLine
 import com.adong.adchat.ui.markdown.splitInlineImages
@@ -71,10 +65,7 @@ import com.adong.adchat.ui.ForegroundEffect
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 
-private val CODE_LANGUAGE_REGEX = Regex("[A-Za-z0-9_+.#-]{1,20}")
 private val MARKDOWN_HEADING_REGEX = Regex("""^#{1,6}\s+.*""")
-private val INLINE_MARKDOWN_TOKENS = LEGACY_STAR_NAME_MARKS + listOf("***", "**", "__", "~~", "`", "*", "_")
-private val INLINE_EMPHASIS_TOKENS = setOf("*", "_")
 
 // The ViewModel already batches network deltas. Smooth only short, append-only changes,
 // never replay an answer when its lazy item was recycled or the user returns to this chat.
@@ -144,22 +135,11 @@ internal fun RichMessageText(
 
     // MarkdownTextBlock already parses tables. A second table parse here rescanned the
     // entire answer on every reveal frame, including ordinary prose with no fence.
-    if (writing && !visibleContent.contains("```")) {
+    if (writing && !visibleContent.contains("```") && !visibleContent.contains("~~~")) {
         MarkdownTextBlock(raw = visibleContent, showCursor = true, error = error)
     } else {
         StructuredMessageText(content = visibleContent, streaming = writing, error = error)
     }
-}
-
-internal fun splitFrozenFencePrefix(frozenPrefix: String): List<String> =
-    if (frozenPrefix.isEmpty()) listOf("") else frozenPrefix.split("```")
-
-internal fun splitStructuredMessageParts(content: String, streaming: Boolean): List<String> {
-    val lastFence = if (streaming) content.lastIndexOf("```") else -1
-    if (!streaming || lastFence < 0) return content.split("```")
-    val frozenPrefix = content.substring(0, lastFence)
-    val liveTail = content.substring(lastFence + 3)
-    return splitFrozenFencePrefix(frozenPrefix) + liveTail
 }
 
 @Composable
@@ -170,35 +150,26 @@ internal fun StructuredMessageText(
     htmlScriptsAllowed: Boolean = true
 ) {
     LinkConfirm {
-        val lastFence = remember(content, streaming) {
-            if (streaming) content.lastIndexOf("```") else -1
-        }
-        val parts = if (!streaming || lastFence < 0) {
-            remember(content) { content.split("```") }
-        } else {
-            val frozenPrefix = content.substring(0, lastFence)
-            val frozenParts = remember(frozenPrefix) { splitFrozenFencePrefix(frozenPrefix) }
-            val liveTail = content.substring(lastFence + 3)
-            remember(frozenParts, liveTail) { frozenParts + liveTail }
-        }
+        val parts = remember(content) { com.adong.adchat.ui.markdown.structuredMessageParts(content) }
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            parts.forEachIndexed { index, raw ->
-                if (raw.isBlank() && index != parts.lastIndex) return@forEachIndexed
+            parts.forEachIndexed { index, part ->
+                val fence = part.fence
+                val raw = part.content
+                if (fence == null && raw.isBlank() && index != parts.lastIndex) return@forEachIndexed
                 key(index) {
-                    if (index % 2 == 1) {
-                        val lines = raw.trim('\n').lines()
-                        val language = lines.firstOrNull()?.takeIf { it.matches(CODE_LANGUAGE_REGEX) }
-                        val code = if (language != null) lines.drop(1).joinToString("\n") else raw.trim('\n')
+                    if (fence != null) {
+                        val language = fence.language.takeIf { it.isNotEmpty() }
+                        val code = fence.code
                         if (language?.lowercase() in setOf("html", "htm")) {
                             HtmlArtifactCard(
                                 code = code,
-                                ready = !streaming && index < parts.lastIndex,
+                                ready = !streaming && fence.closed,
                                 allowScripts = htmlScriptsAllowed
                             )
                         } else if (language?.lowercase() == "mermaid") {
                             MermaidArtifactCard(
                                 code = code,
-                                ready = !streaming && index < parts.lastIndex
+                                ready = !streaming && fence.closed
                             )
                         } else CodeBlock(
                             language = language,
@@ -534,7 +505,7 @@ private fun MarkdownListRow(
 }
 
 private const val ASTER_CURSOR_TAG = "aster-writing-cursor"
-private const val PROPER_NAME_TAG = "aster-proper-name"
+internal const val PROPER_NAME_TAG = "aster-proper-name"
 
 @Composable
 internal fun ReadableText(
@@ -592,7 +563,7 @@ internal fun ReadableText(
     if (selectable) SelectionContainer { contentBlock() } else contentBlock()
 }
 
-private fun Modifier.drawProperNameUnderlines(
+internal fun Modifier.drawProperNameUnderlines(
     text: AnnotatedString,
     layoutResultProvider: () -> TextLayoutResult?,
     lineColor: Color
@@ -660,7 +631,6 @@ internal fun ModelWorkingFoot(caption: String) {
 internal val NoopConfirmLink: (String) -> Unit = {}
 internal val LocalConfirmLink = staticCompositionLocalOf<((String) -> Unit)?> { null }
 internal val LocalMessageCitations = staticCompositionLocalOf<List<ChatCitation>> { emptyList() }
-private val INLINE_CITATION_REGEX = Regex("^\\[(\\d{1,2})]")
 
 @Composable
 internal fun LinkConfirm(content: @Composable () -> Unit) {
@@ -712,24 +682,9 @@ internal fun buildReadingInlineMarkdown(
     codeBg: Color,
     streaming: Boolean = false
 ): AnnotatedString {
-    val base = buildAnnotatedString {
-        readingSpans(sanitizeDisplayText(text), streaming = streaming).forEach { span ->
-            when (span) {
-                is ReadingSpan.Name -> {
-                    pushStringAnnotation(tag = PROPER_NAME_TAG, annotation = span.value)
-                    pushStyle(SpanStyle(fontWeight = FontWeight.Medium))
-                    append(span.value)
-                    pop()
-                    pop()
-                }
-                is ReadingSpan.Text -> append(
-                    buildBasicInlineMarkdown(
-                        span.value, confirmLink, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg
-                    )
-                )
-            }
-        }
-    }
+    val base = buildBasicInlineMarkdown(
+        text, confirmLink, citations, nameInk, accentInk, accentSoft, emphasisInk, codeBg, streaming
+    )
     val source = base.text
     if ('『' !in source) return base
     return buildAnnotatedString {
@@ -761,9 +716,11 @@ internal fun buildBasicInlineMarkdown(
     accentInk: Color,
     accentSoft: Color,
     emphasisInk: Color = Color.Unspecified,
-    codeBg: Color = Color.Unspecified
+    codeBg: Color = Color.Unspecified,
+    streaming: Boolean = false
 ): AnnotatedString = buildAnnotatedString {
-    var index = 0
+    val parsed = readingInline(text, streaming, citations.size)
+    append(parsed.text)
     val linkStyle = TextLinkStyles(SpanStyle(color = nameInk, textDecoration = TextDecoration.Underline))
     val citationStyle = TextLinkStyles(
         SpanStyle(
@@ -773,86 +730,37 @@ internal fun buildBasicInlineMarkdown(
             fontSize = 11.5.sp
         )
     )
-    val tokens = INLINE_MARKDOWN_TOKENS
-    while (index < text.length) {
-        if (text[index] == '`') {
-            val runEnd = backtickRunEnd(text, index)
-            val code = inlineCodeSpanAt(text, index, runEnd)
-            if (code != null) {
-                pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = accentInk, background = codeBg))
-                append(text, code.contentStart, code.contentEnd)
-                pop()
-            } else {
-                append(text, index, runEnd)
+    for (range in parsed.ranges) {
+        val (start, end, kind) = range
+        when (kind) {
+            ReadingKind.Name -> {
+                addStringAnnotation(PROPER_NAME_TAG, parsed.text.substring(start, end), start, end)
+                addStyle(SpanStyle(fontWeight = FontWeight.Medium), start, end)
             }
-            index = code?.end ?: runEnd
-            continue
-        }
-        val link = linkAt(text, index)
-        if (link != null) {
-            pushLink(LinkAnnotation.Clickable(link.url, linkStyle) { _ -> confirmLink(link.url) })
-            append(link.label)
-            pop()
-            index = link.end
-            continue
-        }
-        if (citations.isNotEmpty() && text[index] == '[') {
-            val match = INLINE_CITATION_REGEX.find(text, index)?.takeIf { it.range.first == index }
-            val num = match?.groupValues?.get(1)?.toIntOrNull()
-            if (match != null && num != null && num in 1..citations.size) {
-                val targetCitation = citations[num - 1]
-                pushLink(LinkAnnotation.Clickable(targetCitation.url, citationStyle) { _ -> confirmLink(targetCitation.url) })
-                append(" [$num] ")
-                pop()
-                index += match.value.length
-                continue
+            ReadingKind.Link, ReadingKind.Citation -> {
+                val citation = range.citation?.let { citations[it - 1] }
+                val url = citation?.url ?: range.url ?: continue
+                val style = if (citation == null) linkStyle else citationStyle
+                addLink(LinkAnnotation.Clickable(url, style) { confirmLink(url) }, start, end)
             }
-        }
-        val token = tokens.firstOrNull { text.startsWith(it, index) }
-        if (token != null) {
-            val end = if (token in LEGACY_STAR_NAME_MARKS) -1 else text.indexOf(token, index + token.length)
-            val inner = if (end > index + token.length) text.substring(index + token.length, end) else null
-            val allowed = inner != null && (token !in INLINE_EMPHASIS_TOKENS || emphasisSpanAllowed(inner))
-            if (inner != null && allowed) {
-                val hasCjk = containsCjkOrFullwidth(inner)
-                val style = when (token) {
-                    "***" -> if (hasCjk) {
-                        SpanStyle(fontWeight = FontWeight.Bold)
-                    } else {
-                        SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic)
-                    }
-                    "**", "__" -> SpanStyle(fontWeight = FontWeight.Bold)
-                    "~~" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    else -> if (hasCjk) {
-                        // Avoid Android's faux-oblique CJK shear (`textSkewX = -0.25f`), which
-                        // physically collides with trailing punctuation marks (`，。：”』`).
-                        SpanStyle(color = emphasisInk)
-                    } else {
-                        SpanStyle(fontStyle = FontStyle.Italic)
-                    }
-                }
-                pushStyle(style)
-                append(
-                    buildBasicInlineMarkdown(
-                        inner,
-                        confirmLink,
-                        citations,
-                        nameInk,
-                        accentInk,
-                        accentSoft,
-                        emphasisInk,
-                        codeBg
-                    )
+            ReadingKind.Code -> addStyle(
+                SpanStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, color = accentInk, background = codeBg),
+                start, end
+            )
+            ReadingKind.Strike -> addStyle(SpanStyle(textDecoration = TextDecoration.LineThrough), start, end)
+            ReadingKind.Bold -> addStyle(SpanStyle(fontWeight = FontWeight.Bold), start, end)
+            ReadingKind.Emphasis, ReadingKind.StrongEmphasis -> {
+                // Android's synthetic CJK italic shear overlaps the following punctuation.
+                val cjk = containsCjkOrFullwidth(parsed.text.substring(start, end))
+                val strong = kind == ReadingKind.StrongEmphasis
+                addStyle(
+                    SpanStyle(
+                        fontWeight = if (strong) FontWeight.Bold else null,
+                        fontStyle = if (cjk) null else FontStyle.Italic,
+                        color = if (cjk && !strong) emphasisInk else Color.Unspecified
+                    ), start, end
                 )
-                pop()
-                index = end + token.length
-            } else {
-                append(token); index += token.length
             }
-        } else {
-            val target = nextPlainEnd(text, index, tokens)
-            append(text.substring(index, target))
-            index = target
         }
     }
 }

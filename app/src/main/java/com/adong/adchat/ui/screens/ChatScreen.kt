@@ -161,7 +161,7 @@ fun ChatScreen(
     var showSwitcher by remember { mutableStateOf(false) }
     var showIllustrationService by remember { mutableStateOf(false) }
     var showContextDialog by remember { mutableStateOf(false) }
-    var pendingEditResend by remember(activeConversationId) { mutableStateOf<com.adong.adchat.data.ChatMessage?>(null) }
+    var editingMessageId by androidx.compose.runtime.saveable.rememberSaveable(activeConversationId, vm.isTemporaryChat) { mutableStateOf<Long?>(null) }
     var highlightedMessageId by remember(activeConversationId) { mutableStateOf<Long?>(null) }
     var searchOpen by remember(activeConversationId) { mutableStateOf(false) }
     var searchQuery by remember(activeConversationId) { mutableStateOf("") }
@@ -280,7 +280,7 @@ fun ChatScreen(
     }
     // 重试与继续生成只对最后一条消息开放：这会把该问答追加到列表末尾，作用在中间消息上
     // 等于把这一轮挪到别的提问后面，对话顺序和发给模型的历史会一起错乱。要重做更早的一轮，
-    // 用用户消息下方的「编辑重发」，它按原位截断而不是追加。
+    // 可先分叉再继续。铅笔只在原位置保存文本。
     val retryableMessageId by remember(vm) {
         derivedStateOf {
             vm.messages.lastOrNull()?.takeIf {
@@ -469,6 +469,8 @@ fun ChatScreen(
                                             reserveQuestionNav = reserveQuestionNav,
                                             canRegenerate = !vm.isChatLoading && message.id == regeneratableMessageId,
                                             canRetry = !vm.isChatLoading && message.id == retryableMessageId,
+                                            canEdit = message.role == "user" && !message.isContinuation && !message.isRecovering &&
+                                                !vm.isViewingGeneration && !vm.isChatAttachmentLoading && !message.isError && !message.isStreaming,
                                             canFork = !vm.isTemporaryChat && !vm.isViewingGeneration && !message.isStreaming && !message.isError,
                                             onSaveWork = if (vm.isTemporaryChat) null else { { onSaveWork(message) } },
                                             onReference = { if (!vm.isTemporaryChat) vm.referenceWork(it) },
@@ -481,14 +483,9 @@ fun ChatScreen(
                                             onCancelIllustration = { vm.cancelChatIllustration(message.id) },
                                             onRetryIllustration = { vm.retryChatIllustration(message.id) },
                                             onSaveIllustration = { vm.saveChatIllustration(message.id) },
-                                            onEditResend = {
-                                                val index = vm.messages.indexOfFirst { it.id == message.id }
-                                                val removedAfter = (vm.messages.size - index - 1).coerceAtLeast(0)
-                                                if (removedAfter > 0) pendingEditResend = message
-                                                else {
-                                                    vm.editUserMessage(message.id)
-                                                    composerFocusRequester.requestFocus()
-                                                }
+                                            onEdit = {
+                                                focusManager.clearFocus(force = true)
+                                                editingMessageId = message.id
                                             },
                                             onConfigureContext = { showContextDialog = true },
                                             onQuoteReply = {
@@ -609,20 +606,17 @@ fun ChatScreen(
             )
         }
     }
-    pendingEditResend?.let { candidate ->
-        AdConfirmDialog(
-            title = "在新分支中编辑？",
-            message = "将这条消息和附件载入新分支。原对话、后续回复和未发送的草稿都会保留。",
-            confirmLabel = "创建分支并编辑",
-            dismissLabel = "取消",
-            icon = Icons.Rounded.Edit,
-            onConfirm = {
-                pendingEditResend = null
-                vm.editUserMessage(candidate.id)
-                composerFocusRequester.requestFocus()
-            },
-            onDismiss = { pendingEditResend = null }
-        )
+    editingMessageId?.let { id ->
+        vm.messages.firstOrNull { it.id == id && it.role == "user" }?.let { candidate ->
+            key(activeConversationId, id) {
+                MessageEditSheet(
+                    messageId = id, initial = candidate.content,
+                    hasMaterials = candidate.attachments.isNotEmpty() || candidate.references.isNotEmpty(),
+                    onSave = { text, original -> vm.editUserMessage(id, text, activeConversationId, original) },
+                    onDismiss = { editingMessageId = null }
+                )
+            }
+        }
     }
     if (showTurnSwitcher) {
         QuickModelSwitcher(
@@ -1124,6 +1118,7 @@ private fun ChatMessageItem(
     reserveQuestionNav: Boolean,
     canRegenerate: Boolean,
     canRetry: Boolean,
+    canEdit: Boolean,
     canFork: Boolean,
     highlighted: Boolean = false,
     billingCurrency: String = com.adong.adchat.data.BILLING_CURRENCY_CNY,
@@ -1137,7 +1132,7 @@ private fun ChatMessageItem(
     onStreamingTextAdvanced: () -> Unit,
     onDetailsExpanded: () -> Unit,
     onPreviousLaidOut: (Float, Int) -> Unit,
-    onEditResend: () -> Unit = {},
+    onEdit: () -> Unit = {},
     onConfigureContext: () -> Unit = {},
     onQuoteReply: () -> Unit = {},
     onCancelIllustration: () -> Unit = {},
@@ -1184,7 +1179,7 @@ private fun ChatMessageItem(
             subtitle = if (user) "当前提问" else message.model.ifBlank { "Aster" },
             actions = buildList {
                 if (message.content.isNotBlank()) add(AdActionOption("copy", "复制", icon = Icons.Rounded.ContentCopy))
-                if (user && canFork) add(AdActionOption("edit", "编辑重发", "在新分支中修改", Icons.Rounded.Edit))
+                if (user && canEdit) add(AdActionOption("edit", "编辑", "修改这条消息，保留后续回复", Icons.Rounded.Edit))
                 if (!user && !message.isError && message.content.isNotBlank()) {
                     add(AdActionOption("read", "沉浸阅读", icon = Icons.Rounded.MenuBook))
                     add(AdActionOption("quote", "引用追问", icon = Icons.Rounded.FormatQuote))
@@ -1199,7 +1194,7 @@ private fun ChatMessageItem(
                 showMenu = false
                 when (option.id) {
                     "copy" -> safeCopyText(context, "Aster", stripNameMarks(message.content))
-                    "edit" -> onEditResend()
+                    "edit" -> onEdit()
                     "read" -> reading = true
                     "quote" -> onQuoteReply()
                     "save" -> onSaveWork?.invoke()
@@ -1215,8 +1210,8 @@ private fun ChatMessageItem(
     Row(
         modifier
             .fillMaxWidth()
-            .pointerInput(message.id, message.isStreaming, canFork) {
-                if (!message.isStreaming && (!user || canFork || message.content.isNotBlank())) {
+            .pointerInput(message.id, message.isStreaming, canFork, canEdit) {
+                if (!message.isStreaming && (!user || canEdit || canFork || message.content.isNotBlank())) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         // Child buttons, text selection and scrolling keep their own gestures.
@@ -1267,7 +1262,7 @@ private fun ChatMessageItem(
                 }
                 Row(horizontalArrangement = Arrangement.End) {
                     if (message.content.isNotBlank()) ConversationCopyAction(message.content)
-                    if (canFork) ConversationMessageAction(Icons.Rounded.Edit, "编辑重发", onEditResend)
+                    if (canEdit) ConversationMessageAction(Icons.Rounded.Edit, "编辑", onEdit)
                     if (canFork) ConversationMessageAction(Icons.AutoMirrored.Rounded.CallSplit, "分叉", onFork)
                 }
             } else {

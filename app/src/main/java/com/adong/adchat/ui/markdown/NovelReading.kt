@@ -34,7 +34,14 @@ internal fun isMarkdownHorizontalRule(line: String): Boolean {
 /** `* 他低声说*` is emphasis, not a Markdown bullet. */
 internal fun isStarredProseLine(line: String): Boolean {
     val trimmed = line.trim()
-    return trimmed.length > 2 && trimmed.startsWith("*") && trimmed.endsWith("*") && !trimmed.startsWith("**")
+    if (trimmed.length < 3 || !trimmed.startsWith('*') || !trimmed.endsWith('*')) return false
+    // A trailing star belonging to an inner span ("* 要点：**完成**") isn't the bullet's partner.
+    var index = 1
+    while (index < trimmed.length) {
+        if (trimmed[index] == '*') return index == trimmed.lastIndex
+        index += if (isMarkdownEscape(trimmed, index)) 2 else 1
+    }
+    return false
 }
 
 /** Closed emphasis is real formatting. Only an empty, huge, or line-breaking span stays literal, so one stray star cannot italicize the rest of the chapter. */
@@ -113,8 +120,27 @@ internal fun containsCjkOrFullwidth(text: String): Boolean {
  * Strips stray zero-width characters (`\u200B`, `\u200C`, `\u2060`, `\uFEFF`, and non-emoji `\u200D`)
  * that can be echoed from obfuscated prompts and disrupt HarfBuzz/Minikin CJK punctuation shaping.
  */
-internal fun sanitizeDisplayText(text: String): String =
-    com.adong.adchat.data.PromptInjectionRuntime.stripObfuscationZeroWidth(text)
+internal fun sanitizeDisplayText(text: String): String {
+    if (text.none { it == '\u200B' || it == '\u200C' || it == '\u200D' || it == '\u2060' || it == '\uFEFF' }) return text
+    fun clean(value: String) = com.adong.adchat.data.PromptInjectionRuntime.stripObfuscationZeroWidth(value)
+    if ('`' !in text && "~~~" !in text) return clean(text)
+    return buildString(text.length) {
+        var start = 0
+        var i = 0
+        while (i < text.length) {
+            val protectedEnd = protectedCodeEnd(text, i, streaming = false)
+            if (protectedEnd == null) {
+                i += if (isMarkdownEscape(text, i)) 2 else 1
+                continue
+            }
+            append(clean(text.substring(start, i)))
+            append(text, i, protectedEnd)
+            i = protectedEnd
+            start = i
+        }
+        append(clean(text.substring(start)))
+    }
+}
 
 internal data class ParsedListItem(
     val indentLevel: Int,
@@ -174,6 +200,7 @@ internal sealed class ReadingSpan {
 
 private const val MAX_NAME_LENGTH = 24
 private const val MAX_NAME_MARK_WIDTH = MAX_NAME_LENGTH * 2 + 7 // UTF-16 plus both delimiters.
+private const val MAX_FORMATTED_NAME_LENGTH = 2048 // allow a link target without an unbounded lookahead
 internal val LEGACY_STAR_NAME_MARKS = listOf("*+-", "＊+-", "﹡+-")
 private val NAME_MARKS = listOf(
     NameMark(NAME_MARK_OPEN, NAME_MARK_CLOSE, allowStreaming = true),
@@ -185,7 +212,7 @@ private val CODE_FENCE = Regex("""($FENCE_INDENT)(`{3,}|~{3,})([^\r\n]*)""")
 private val INLINE_CODE_BLOCK_BOUNDARY = Regex("""(?:\r\n|\r|\n)(?:[ \t]*(?:\r\n|\r|\n)|$FENCE_INDENT(?:`{3,}|~{3,}))""")
 
 private data class NameMark(val open: String, val close: String, val allowStreaming: Boolean = false)
-private data class ParsedName(val value: String, val end: Int)
+internal data class ParsedName(val value: String, val end: Int)
 
 internal data class InlineCodeSpan(val contentStart: Int, val contentEnd: Int, val end: Int)
 
@@ -210,26 +237,36 @@ internal fun backtickRunEnd(text: String, start: Int): Int {
     return end
 }
 
+/** Caller supplies the start of a line. Includes an unclosed fence through end of input. */
+internal fun fencedCodeEndAt(text: String, index: Int): Int? {
+    val opening = CODE_FENCE.matchAt(text, index) ?: return null
+    val (indent, fence, info) = opening.destructured
+    if (fence.first() != '~' && '`' in info) return null
+    return fencedCodeEnd(text, index, fence, indent.count { it == '>' })
+}
+
+internal fun protectedCodeEnd(text: String, index: Int, streaming: Boolean): Int? {
+    if (index == 0 || text[index - 1] == '\n' || text[index - 1] == '\r') {
+        fencedCodeEndAt(text, index)?.let { return it }
+    }
+    if (text[index] != '`') return null
+    val runEnd = backtickRunEnd(text, index)
+    return inlineCodeSpanAt(text, index, runEnd)?.end ?: if (streaming) text.length else runEnd
+}
+
 /** Reads name marks in prose, preserving the original text of code and malformed marks. */
 internal fun readingSpans(text: String, streaming: Boolean = false): List<ReadingSpan> {
     val result = mutableListOf<ReadingSpan>()
     var plainStart = 0
     var index = 0
     while (index < text.length) {
-        if (index == 0 || text[index - 1] == '\n' || text[index - 1] == '\r') {
-            val openingFence = CODE_FENCE.matchAt(text, index)
-            if (openingFence != null) {
-                val (indent, fence, info) = openingFence.destructured
-                if (fence.first() == '~' || '`' !in info) {
-                    index = fencedCodeEnd(text, index, fence, indent.count { it == '>' })
-                    continue
-                }
-            }
+        val protectedEnd = protectedCodeEnd(text, index, streaming)
+        if (protectedEnd != null) {
+            index = protectedEnd
+            continue
         }
-        if (text[index] == '`') {
-            val runEnd = backtickRunEnd(text, index)
-            val code = inlineCodeSpanAt(text, index, runEnd)
-            index = code?.end ?: if (streaming) text.length else runEnd
+        if (isMarkdownEscape(text, index)) {
+            index += 2
             continue
         }
         val mark = nameSpanAt(text, index, streaming)
@@ -255,7 +292,7 @@ internal fun stripNameMarks(text: String, streaming: Boolean = false): String = 
     }
 }
 
-private fun nameSpanAt(text: String, start: Int, streaming: Boolean): ParsedName? {
+internal fun nameSpanAt(text: String, start: Int, streaming: Boolean): ParsedName? {
     if (text[start] !in "<＜*＊﹡/") return null
     val mark = NAME_MARKS.firstOrNull { text.startsWith(it.open, start, ignoreCase = true) }
     if (mark == null) {
@@ -268,17 +305,28 @@ private fun nameSpanAt(text: String, start: Int, streaming: Boolean): ParsedName
     val nameStart = start + mark.open.length
     var end = nameStart
     var length = 0
-    while (length <= MAX_NAME_LENGTH) {
+    var hasMarkup = false
+    fun parsed(value: String, next: Int): ParsedName? {
+        if (length > MAX_NAME_LENGTH) {
+            // Links and emphasis do not consume a character's visible length allowance.
+            val visible = readingInline(value, allowNames = false).text
+            if (visible.codePointCount(0, visible.length) > MAX_NAME_LENGTH) return null
+        }
+        return ParsedName(value, next)
+    }
+    while (length <= MAX_NAME_LENGTH || (hasMarkup && length <= MAX_FORMATTED_NAME_LENGTH)) {
         if (text.startsWith(mark.close, end, ignoreCase = true)) {
             val name = text.substring(nameStart, end)
-            return if (name.isBlank()) null else ParsedName(name, end + mark.close.length)
+            if (name.isEmpty() && mark.allowStreaming) return ParsedName("", end + mark.close.length)
+            return if (name.isBlank()) null else parsed(name, end + mark.close.length)
         }
         if (end == text.length ||
             (streaming && mark.allowStreaming && text.hasTrailingPrefix(end, mark.close))
         ) {
-            return if (streaming && mark.allowStreaming) ParsedName(text.substring(nameStart, end), text.length) else null
+            return if (streaming && mark.allowStreaming) parsed(text.substring(nameStart, end), text.length) else null
         }
         if (text[end] in "<>＜＞\r\n") return null
+        if (mark.allowStreaming && text[end] in "[*_~") hasMarkup = true
         if (text[end] == '`' && inlineCodeSpanAt(text, end, backtickRunEnd(text, end)) != null) return null
         end += Character.charCount(text.codePointAt(end))
         length++

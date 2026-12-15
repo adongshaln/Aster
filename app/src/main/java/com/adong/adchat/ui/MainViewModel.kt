@@ -2307,19 +2307,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         sendMessage(user.content, assistantSeed = stash, systemNote = user.isContinuation, attachmentsOverride = user.attachments, referenceOverride = user.references)
     }
 
-    /** Editing creates a new branch before the selected turn. Its source and draft stay intact. */
-    fun editUserMessage(messageId: Long) {
-        if (!conversationsLoaded || isTemporaryChat) return
-        if (isViewingGeneration || isChatAttachmentLoading) {
-            notice = "请等待当前回复或附件读取完成后再编辑"
-            return
-        }
+    /** A local edit never consumes the composer, rewinds history, or dispatches a request. */
+    fun editUserMessage(
+        messageId: Long,
+        text: String,
+        conversationId: String? = activeConversationId,
+        expectedText: String? = null
+    ): Boolean {
+        if (!conversationsLoaded || activeConversationId != conversationId || isViewingGeneration || isChatAttachmentLoading) return false
         val index = messages.indexOfFirst { it.id == messageId }
-        val target = messages.getOrNull(index) ?: return
-        if (target.role != "user" || target.isContinuation) return
-        if (conversations.none { it.id == activeConversationId }) persistCurrentConversation()
-        val source = conversations.firstOrNull { it.id == activeConversationId } ?: return
-        openBranch(source, messages.take(index), target)
+        val target = messages.getOrNull(index) ?: return false
+        if (target.role != "user" || target.isContinuation || target.isStreaming || target.isError ||
+            target.isRecovering || (expectedText != null && target.content != expectedText)) return false
+        if (text.isBlank() && target.attachments.isEmpty() && target.references.isEmpty()) return false
+        if (text == target.content) return true
+        val edited = target.copy(content = text)
+        messages[index] = edited
+        clearInputSuggestion()
+        if (!isTemporaryChat) {
+            stashCurrentDraft()
+            scheduleSessionSave(immediate = true)
+            conversationId?.let { titleSummaryJobs.remove(it)?.cancel() }
+            val sourceIndex = conversations.indexOfFirst { it.id == conversationId }
+            if (sourceIndex < 0) persistCurrentConversation()
+            else {
+                val source = conversations[sourceIndex]
+                conversations[sourceIndex] = source.copy(
+                    messages = messages.filterNot { it.isStreaming },
+                    updatedAt = System.currentTimeMillis()
+                )
+                sortAndSaveConversations()
+            }
+        }
+        return true
     }
 
     fun retryMessage(messageId: Long) {
@@ -2509,7 +2529,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return openBranch(source, messages.take(index + 1))
     }
 
-    private fun openBranch(source: Conversation, prefix: List<ChatMessage>, editing: ChatMessage? = null): String {
+    private fun openBranch(source: Conversation, prefix: List<ChatMessage>): String {
         messages.forEach { ChatMessageIds.observe(it.id) }
         val history = prefix.map { message ->
             message.copy(
@@ -2533,7 +2553,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val selection = skills.selection("adchat-${source.id}")
         if (selection.isNotEmpty()) skills.select("adchat-${fork.id}", selection)
         copyProjectBinding(source.id, fork.id)
-        if (editing != null && editing.references.isNotEmpty()) turnDrafts[fork.id] = TurnContext(documents = editing.references)
 
         stashCurrentDraft()
         clearInputSuggestion()
@@ -2545,13 +2564,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         lastActiveChatKey = fork.id
         messages.clear()
         messages.addAll(history)
-        chatInput = editing?.content.orEmpty()
-        if (editing != null) {
-            chatAttachments.addAll(editing.attachments.take(MAX_CHAT_IMAGES))
-            stashCurrentDraft()
-        }
+        chatInput = ""
         scheduleSessionSave(immediate = true)
-        notice = if (editing == null) "已从此处分叉新对话" else "已在新分支中编辑，原对话与草稿已保留"
+        notice = "已从此处分叉新对话"
         return fork.id
     }
 
@@ -3557,8 +3572,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun persistCurrentConversation(clearRecoveryMessageId: Long? = null) {
         if (!conversationsLoaded || isTemporaryChat) return
         val stableMessages = messages.filterNot { it.isStreaming }
-        // Editing the first turn can leave an existing conversation empty. Persist that
-        // truncation as well, while keeping its route and draft available after a restart.
         if (stableMessages.isEmpty() && activeConversationId == null) return
         val now = System.currentTimeMillis()
         val wasNewConversation = activeConversationId == null

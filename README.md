@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-5.3.0%20(build%2095)-D97757?style=flat-square&labelColor=262624" alt="Release 5.3.0 (build 95)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-5.3.1%20(build%2096)-D97757?style=flat-square&labelColor=262624" alt="Release 5.3.1 (build 96)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -11,7 +11,7 @@
 
 ---
 
-**[下载 Aster 5.3.0 正式版](https://github.com/adongshaln/Aster/releases/download/v5.3.0/Aster-v5.3.0.apk)**　[版本说明](CHANGELOG.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md)
+**[下载 Aster 5.3.1 正式版](https://github.com/adongshaln/Aster/releases/download/v5.3.1/Aster-v5.3.1.apk)**　[版本说明](CHANGELOG.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md)
 
 **[5.3 剧情创作指南](docs/ASTER_5_3_RP.md)**　管理角色、编排开场、试读、切换候选与编辑世界书。
 

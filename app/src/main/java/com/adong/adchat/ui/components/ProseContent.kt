@@ -13,7 +13,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -33,6 +32,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.adong.adchat.data.character.ProsePresentation
 import com.adong.adchat.ui.screens.StructuredMessageText
+import com.adong.adchat.ui.screens.ReadableText
+import com.adong.adchat.ui.screens.inlineMarkdown
 import com.adong.adchat.ui.theme.*
 
 /** Role-play prose has a native reading surface, independent of document artifact previews. */
@@ -57,6 +58,7 @@ internal fun ProseContent(
             ProseSection(
                 title = if (presentation.thinkingIncomplete) "思考 · ${if (streaming) "接收中" else "未完整结束"}" else "思考",
                 text = presentation.thinking,
+                streaming = streaming && presentation.thinkingIncomplete,
                 stateKey = "section:thinking",
                 note = "动笔前的推敲，最终稿可能和这里不一样",
                 initiallyExpanded = thoughtsInitiallyExpanded,
@@ -68,6 +70,7 @@ internal fun ProseContent(
             ProseSection(
                 title = if (presentation.planningIncomplete) "规划 · ${if (streaming) "接收中" else "未完整结束"}" else "规划",
                 text = presentation.planning,
+                streaming = streaming && presentation.planningIncomplete,
                 stateKey = "section:planning",
                 note = "按当前预设的要求，模型先给出的写作安排",
                 initiallyExpanded = thoughtsInitiallyExpanded,
@@ -118,6 +121,7 @@ internal fun ProseContent(
                     block.title != null -> ProseSection(
                         title = block.title,
                         text = block.text,
+                        streaming = streamingLast,
                         stateKey = "block:$index:${block.title}"
                     )
                     else -> StructuredMessageText(block.text, streamingLast, false, false)
@@ -135,6 +139,7 @@ internal fun ProseContent(
 private fun ProseSection(
     title: String,
     text: String,
+    streaming: Boolean = false,
     stateKey: Any = title,
     note: String? = null,
     initiallyExpanded: Boolean = false,
@@ -206,9 +211,10 @@ private fun ProseSection(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (note != null) Text(note, color = MutedInk, style = MaterialTheme.typography.labelSmall)
-                    SelectionContainer {
-                        Text(text, color = MutedInk.copy(alpha = 0.9f), style = MaterialTheme.typography.bodySmall, lineHeight = 20.sp)
-                    }
+                    ReadableText(
+                        inlineMarkdown(text, streaming), MaterialTheme.typography.bodySmall.copy(lineHeight = 20.sp),
+                        color = MutedInk.copy(alpha = 0.9f), selectable = !streaming
+                    )
                 }
             }
         }
@@ -259,7 +265,7 @@ private fun ProseSection(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (note != null) Text(note, color = MutedInk, style = MaterialTheme.typography.labelSmall)
-                    SelectionContainer { Text(text, color = Ink, style = MaterialTheme.typography.bodyLarge) }
+                    ReadableText(inlineMarkdown(text, streaming), MaterialTheme.typography.bodyLarge, Ink, selectable = !streaming)
                 }
             }
         }

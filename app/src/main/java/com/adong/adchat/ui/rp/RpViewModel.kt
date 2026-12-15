@@ -830,14 +830,15 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         helpers[session.id]?.emitEvent("message_swipe_deleted", session.messages.lastIndex)
     }
 
-    fun editMessage(id: Long, text: String) {
-        if (generating) return
-        val session = activeSession ?: return
-        val message = session.messages.firstOrNull { it.id == id } ?: return
+    fun editMessage(id: Long, text: String): Boolean {
+        if (generating || text.isBlank()) return false
+        val session = activeSession ?: return false
+        val message = session.messages.firstOrNull { it.id == id } ?: return false
         val stored = RpRegex.ingest(text, message.role, regexScripts(session), macroContext(session), isEdit = true)
-        val updated = RpChatOps.edit(session, id, stored) ?: return
+        val updated = RpChatOps.edit(session, id, stored) ?: return false
         updateSession(updated)
         helpers[session.id]?.let { it.emitEvent("message_edited", session.indexOf(id)); it.touch(id) }
+        return true
     }
 
     fun setHidden(id: Long, hidden: Boolean) {

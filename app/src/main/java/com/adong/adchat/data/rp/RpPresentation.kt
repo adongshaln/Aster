@@ -7,6 +7,8 @@ import com.adong.adchat.data.rp.prompt.RpRegex
 import com.adong.adchat.data.character.ProsePresentation
 import com.adong.adchat.data.character.ProsePresenter
 import com.adong.adchat.data.character.ThoughtParser
+import com.adong.adchat.data.character.mapProseLiterals
+import org.jsoup.parser.Parser
 
 /**
  * Presentation only for RP messages: display-surface regex (preset + allowed card scripts), macros,
@@ -25,18 +27,22 @@ object RpPresentation {
         depth: Int,
         scripts: List<TavernRegexScript>,
         macros: RpMacroContext,
-        flattenGlass: Boolean = false
+        flattenGlass: Boolean = false,
+        streaming: Boolean = false
     ): ProsePresentation {
-        val split = if (role == "assistant") ThoughtParser.split(content) else null
+        val split = if (role == "assistant") ThoughtParser.split(content, streaming) else null
         val body = split?.body ?: content
         val output = RpRegex.display(body, role, depth, scripts, macros)
-        val text = RpMacros.expand(output.text, macros)
+        // Preserve the card frontend's own JS template syntax and Tavern substitution semantics.
+        val text = if (output.text.contains("<script", true) || output.text.contains("<style", true)) {
+            RpMacros.expand(output.text, macros)
+        } else mapProseLiterals(output.text) { RpMacros.expand(it, macros) }
         val matched = output.matchedScriptIds.toSet()
         val css = scripts.filter { it.id in matched }
             .flatMap { script -> styleBlock.findAll(script.replaceString).map { it.groupValues[1] } }
             .joinToString("\n")
         val extra = listOfNotNull(FLATTEN_GLASS.takeIf { flattenGlass }, css.takeIf { it.isNotBlank() }).joinToString("\n")
-        val blocks = ProsePresenter.nativeBlocks(text, preserveHtmlFragments = true).map { block ->
+        val blocks = ProsePresenter.nativeBlocks(text, preserveHtmlFragments = true, streaming = streaming).map { block ->
             val html = block.html ?: return@map block
             val closed = closeDetails(html)
             block.copy(html = if (extra.isNotBlank() && !closed.contains(extra)) injectStyle(closed, extra) else closed)
@@ -50,16 +56,39 @@ object RpPresentation {
         )
     }
 
-    private val headOpen = Regex("<head\\b[^>]*>", RegexOption.IGNORE_CASE)
-    private val detailsOpen = Regex("(<details\\b[^>]*?)\\s+open(?:\\s*=\\s*(?:\"[^\"]*\"|'[^']*'|[^\\s>]+))?(?=[\\s>/])", RegexOption.IGNORE_CASE)
+    private val openAttribute = Regex("""(?i)open(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""")
 
-    /** Collapsible sections start closed in the reading surface; the reader opens them. */
-    internal fun closeDetails(html: String): String = if (!html.contains("<details", true)) html else detailsOpen.replace(html) { it.groupValues[1] }
+    /** Strip exactly the real attribute, not words in other attributes or quoted script text. */
+    internal fun closeDetails(html: String): String {
+        if (!html.contains("<details", true) || !html.contains("open", true)) return html
+        val doc = Parser.htmlParser().setTrackPosition(true).parseInput(html, "")
+        val removals = doc.select("details[open]").mapNotNull { tag ->
+            val attr = tag.attributes().firstOrNull { it.key.equals("open", true) } ?: return@mapNotNull null
+            val offset = attr.sourceRange().nameRange().start().pos()
+            if (offset < 0) return@mapNotNull null
+            val match = openAttribute.matchAt(html, offset) ?: return@mapNotNull null
+            var start = offset
+            while (start > 0 && html[start - 1].isWhitespace()) start--
+            start..match.range.last
+        }.sortedBy { it.first }
+        if (removals.isEmpty()) return html
+        return buildString(html.length) {
+            var cursor = 0
+            removals.forEach { range ->
+                append(html, cursor, range.first)
+                cursor = range.last + 1
+            }
+            append(html, cursor, html.length)
+        }
+    }
 
-    /** Shared styles go inside <head> when the block is a full document, keeping its doctype first. */
     private fun injectStyle(html: String, css: String): String {
         val tag = "<style>$css</style>"
-        headOpen.find(html)?.let { return html.replaceRange(it.range.last + 1, it.range.last + 1, tag) }
+        val head = Parser.htmlParser().setTrackPosition(true).parseInput(html, "").head().sourceRange()
+        if (head.isTracked && !head.isImplicit) {
+            val end = head.end().pos()
+            return html.replaceRange(end, end, tag)
+        }
         return "$tag\n$html"
     }
 }

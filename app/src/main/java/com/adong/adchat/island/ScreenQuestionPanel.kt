@@ -61,7 +61,6 @@ internal class ScreenQuestionPanel(
     private var renderedPreview: android.graphics.Bitmap? = null
     private var renderedHistory: List<com.adong.adchat.data.ChatMessage>? = null
     private var renderedQuestion = ""
-    private var renderedAnswerBody = ""
     private var titleTypeface: Typeface = Typeface.SERIF
 
     private val header = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -565,9 +564,9 @@ internal class ScreenQuestionPanel(
                 val newQuestion = renderedQuestion != session.question
                 renderedQuestion = session.question
                 val nearEnd = !scroll.canScrollVertically(1) || conversation.height - scroll.height - scroll.scrollY < dp(32)
-                if (renderedAnswerBody != rawAnswer) {
-                    renderedAnswerBody = rawAnswer
-                    answerMarkdown.setMarkdown(rawAnswer, placeholder = isPlaceholder)
+                val streaming = !isPlaceholder && task?.phase == StarIslandPhase.Working
+                if (answerMarkdown.needsUpdate(rawAnswer, isPlaceholder, streaming)) {
+                    answerMarkdown.setMarkdown(rawAnswer, placeholder = isPlaceholder, streaming = streaming)
                     if (newQuestion || nearEnd) {
                         // Scroll directly without fullScroll(FOCUS_DOWN), which steals IME focus from input.
                         scroll.post {
@@ -578,7 +577,6 @@ internal class ScreenQuestionPanel(
                 }
             } else {
                 renderedQuestion = ""
-                renderedAnswerBody = ""
                 answerMarkdown.setMarkdown("")
             }
             val statusLabel = when (task?.phase) {

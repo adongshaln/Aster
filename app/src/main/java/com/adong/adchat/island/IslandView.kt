@@ -1165,8 +1165,9 @@ class IslandView(
                 if (task.output.isNotBlank() && task.detail.isNotBlank() && task.phase != StarIslandPhase.Working)
                     "$output\n\n> ${task.detail}" else output
             }
-            if (outputMarkdown.rawMarkdown != body) {
-                outputMarkdown.setMarkdown(body, placeholder = isPlaceholder)
+            val streaming = !isPlaceholder && task.phase == StarIslandPhase.Working
+            if (outputMarkdown.needsUpdate(body, isPlaceholder, streaming)) {
+                outputMarkdown.setMarkdown(body, placeholder = isPlaceholder, streaming = streaming)
                 if (nearEnd && task.phase == StarIslandPhase.Working) {
                     outputScroll.post {
                         outputScroll.scrollTo(0, (outputMarkdown.bottom - outputScroll.height).coerceAtLeast(0))

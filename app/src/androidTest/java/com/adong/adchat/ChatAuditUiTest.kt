@@ -70,6 +70,39 @@ class ChatAuditUiTest {
         }
     }
 
+    @Test fun editInPlaceCanCancelAndSaveWithoutForkingOrReplacingTheDraft() {
+        val messages = listOf(ChatMessage(role = "user", content = "想去旧港"),
+            ChatMessage(role = "assistant", content = "先往东走。"))
+        chat(history = messages, motion = true)
+        val before = rule.runOnIdle {
+            vm.updateChatInput("未发送草稿")
+            vm.activeConversationId to vm.conversations.size
+        }
+        val edit = rule.onNodeWithContentDescription("编辑")
+        val field = rule.onNodeWithTag("chat-edit-text")
+        edit.performClick()
+        field.assertTextContains("想去旧港").performTextReplacement("取消的修改")
+        rule.onNodeWithTag("chat-edit-cancel").performClick()
+        field.assertDoesNotExist()
+        rule.runOnIdle { assertEquals(messages, vm.messages.toList()) }
+        rule.onNodeWithText("想去旧港").performTouchInput { longClick() }
+        rule.onNodeWithText("从这里分叉").assertExists()
+        rule.onNodeWithText("编辑").performClick()
+        field.performTextReplacement("想去新港")
+        capture("edit-in-place")
+        rule.onNodeWithTag("chat-edit-save").performClick()
+        field.assertDoesNotExist()
+        rule.onNodeWithText("想去新港").assertExists()
+        rule.onNodeWithText("先往东走。").assertExists()
+        rule.runOnIdle {
+            assertEquals(before, vm.activeConversationId to vm.conversations.size)
+            assertEquals(messages.first().copy(content = "想去新港"), vm.messages.first())
+            assertEquals(messages.last(), vm.messages.last())
+            assertEquals("未发送草稿", vm.chatInput)
+            assertFalse(vm.isChatLoading)
+        }
+    }
+
     @Test fun immersiveReadingChangesFontAndReturnsToTheSameDraft() {
         chat(history = history())
         rule.runOnIdle { vm.updateChatInput("还有一段草稿") }
@@ -372,6 +405,18 @@ class ChatAuditUiTest {
         rule.onNodeWithContentDescription(second).performClick()
         rule.waitUntil(5_000) { vm.chatProfile.name == "测试供应商乙" && vm.chatProfile.chatModel == second }
         rule.onNodeWithText("选择对话模型").assertDoesNotExist()
+    }
+
+    @Test fun unnamedCodeCopiesTheFirstLineAndInlineFormatDoesNotBleedThrough() {
+        val code = "hello\n<n>代码原文</n>\nfoo_bar_baz"
+        chat(history = listOf(ChatMessage(role = "assistant", content =
+            "**<n>林晚</n>** 来了。<n></n>\n\n```\n$code\n```")))
+        rule.onNodeWithText("林晚 来了。").assertExists()
+        rule.onNodeWithContentDescription("复制代码").performScrollTo().performClick()
+        rule.runOnIdle {
+            val clip = rule.activity.getSystemService(ClipboardManager::class.java).primaryClip
+            assertEquals(code, clip?.getItemAt(0)?.text.toString())
+        }
     }
 
     @Test fun codeCopiesWithoutTheLiveCursorAndCompletedCodeCanWrapAndExpand() {

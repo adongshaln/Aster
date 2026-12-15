@@ -161,7 +161,7 @@ class MainViewModelStateTest {
         assertEquals("image-next", vm.imageProfile.imageModel)
     }
 
-    @Test fun editingFirstTurnPreservesSourceAndCreatesAnIndependentDraft() {
+    @Test fun editingFirstTurnKeepsConversationHistoryMaterialsAndUnsentDraft() {
         val image = ChatImageAttachment(id = "original-image", uri = "file:///original.jpg", name = "original.jpg")
         val old = Conversation(id = "conversation", title = "原对话", profileId = "test", model = "gemini-test", messages = listOf(
             ChatMessage(id = 30, role = "user", content = "准备编辑的问题", attachments = listOf(image)),
@@ -172,26 +172,65 @@ class MainViewModelStateTest {
         vm.updateChatInput("未发送的其他草稿")
         vm.chatAttachments += ChatImageAttachment(uri = "file:///other.jpg", name = "other.jpg")
 
-        vm.editUserMessage(30)
-
-        assertTrue(vm.messages.isEmpty())
-        assertEquals(listOf(image), vm.chatAttachments)
-        val branchId = requireNotNull(vm.activeConversationId)
-        assertNotEquals(old.id, branchId)
+        val before = vm.messages.toList()
+        val newContent = "修改后的问题"
+        assertTrue(vm.editUserMessage(30, newContent, old.id, before.first().content))
+        val expected = before.toMutableList().apply { this[0] = first().copy(content = newContent) }
+        assertEquals(expected, vm.messages.toList())
+        assertEquals(listOf(image), vm.messages.first().attachments)
+        assertEquals(old.id, vm.activeConversationId)
+        assertEquals(1, vm.conversations.size)
+        assertEquals("未发送的其他草稿", vm.chatInput)
+        assertEquals("other.jpg", vm.chatAttachments.single().name)
+        assertEquals(0, server.requestCount)
         await { idle(vm) }
-        val disk = ConversationStore(application).load().associateBy { it.id }
-        assertEquals(old, disk[old.id])
-        assertTrue(disk.getValue(branchId).messages.isEmpty())
-        assertEquals("准备编辑的问题", ChatSessionStore(application).load().drafts[branchId])
+        val disk = ConversationStore(application).load().single()
+        assertEquals(old.id, disk.id)
+        assertEquals(expected, disk.messages)
+        assertEquals(old.title, disk.title)
+        assertEquals("未发送的其他草稿", ChatSessionStore(application).load().drafts[old.id])
         val restored = createViewModel()
-        assertEquals(branchId, restored.activeConversationId)
-        assertTrue(restored.messages.isEmpty())
-        assertEquals("准备编辑的问题", restored.chatInput)
+        assertEquals(old.id, restored.activeConversationId)
+        assertEquals(expected, restored.messages.toList())
         assertEquals("gemini-test", restored.chatProfile.chatModel)
-        restored.selectConversation(old.id)
-        assertEquals(old.messages, restored.messages.toList())
         assertEquals("未发送的其他草稿", restored.chatInput)
         assertEquals("other.jpg", restored.chatAttachments.single().name)
+    }
+
+    @Test fun rejectedEditsLeaveStaleOrBusyMessagesUnchanged() {
+        val original = savedConversationWithDraft()
+        val vm = createViewModel()
+        assertFalse(vm.editUserMessage(100, "   "))
+        assertFalse(vm.editUserMessage(100, "错误会话", "another"))
+        assertFalse(vm.editUserMessage(100, "过期", original.id, "不同的内容"))
+        assertFalse(vm.editUserMessage(101, "助手消息"))
+        assertFalse(vm.editUserMessage(999, "不存在"))
+        assertEquals(original.messages, vm.messages.toList())
+        assertEquals(0, server.requestCount)
+        server.enqueue(completion("回答").setBodyDelay(220, TimeUnit.MILLISECONDS))
+        vm.sendMessage("生成中")
+        assertFalse(vm.editUserMessage(100, "并发修改"))
+        await { !vm.isChatLoading }
+        assertEquals("原问题", vm.messages.first().content)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun editingATemporaryChatIsInMemoryOnly() {
+        val source = savedConversationWithDraft()
+        val vm = createViewModel()
+        vm.startTemporaryChat()
+        val material = ChatFileAttachment(name = "手记", mimeType = "text/plain", content = "仅本轮")
+        val message = ChatMessage(role = "user", content = "问题", references = listOf(material))
+        vm.messages.add(message)
+        vm.updateChatInput("保留临时草稿")
+        assertTrue(vm.editUserMessage(message.id, "新的问题"))
+        assertEquals(message.copy(content = "新的问题"), vm.messages.single())
+        assertEquals("保留临时草稿", vm.chatInput)
+        vm.endTemporaryChat()
+        await { idle(vm) }
+        assertEquals(source.messages, vm.messages.toList())
+        assertEquals(source.messages, ConversationStore(application).load().single().messages)
+        assertEquals(0, server.requestCount)
     }
 
     @Test fun doesNotRequestSuggestionWhenUserHasAlreadyStartedTheirNextDraft() {
@@ -652,13 +691,13 @@ class MainViewModelStateTest {
         requireNotNull(vm.forkConversationFromMessage(original.messages.last().id))
         assertEquals(illustration, vm.messages.last().illustration)
 
-        vm.editUserMessage(vm.messages.first().id)
+        assertTrue(vm.editUserMessage(vm.messages.first().id, "分支中修改的内容"))
         await { idle(vm) }
         assertTrue(file.isFile)
         assertEquals(original, vm.conversations.first { it.id == original.id })
 
         vm.selectConversation(original.id)
-        vm.editUserMessage(original.messages.first().id)
+        assertTrue(vm.editUserMessage(original.messages.first().id, "原会话的修改"))
         await { idle(vm) }
         assertTrue(file.exists())
         assertEquals(2, vm.conversations.count { it.messages.lastOrNull()?.illustration == illustration })

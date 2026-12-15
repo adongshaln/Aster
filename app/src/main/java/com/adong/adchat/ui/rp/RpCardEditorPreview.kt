@@ -3,7 +3,6 @@ package com.adong.adchat.ui.rp
 import androidx.compose.animation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -22,6 +21,16 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import com.adong.adchat.data.ContextTokenEstimate
+import com.adong.adchat.data.character.ProsePresenter
+import com.adong.adchat.data.character.ThoughtParser
+import com.adong.adchat.data.character.mapProseLiterals
+import com.adong.adchat.data.character.imageLabels
+import com.adong.adchat.ui.markdown.ReadingKind
+import com.adong.adchat.ui.markdown.containsCjkOrFullwidth
+import com.adong.adchat.ui.markdown.readingInline
+import com.adong.adchat.ui.markdown.structuredMessageParts
+import com.adong.adchat.ui.screens.PROPER_NAME_TAG
+import com.adong.adchat.ui.screens.ReadableText
 import com.adong.adchat.data.rp.RpConfig
 import com.adong.adchat.data.rp.RpPersona
 import com.adong.adchat.ui.components.*
@@ -29,12 +38,6 @@ import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import org.jsoup.Jsoup
-import org.jsoup.nodes.Element
-import org.jsoup.nodes.Node
-import org.jsoup.nodes.TextNode
-import org.jsoup.select.NodeTraversor
-import org.jsoup.select.NodeVisitor
 import java.text.DateFormat
 import java.text.NumberFormat
 import java.util.Date
@@ -73,130 +76,116 @@ internal fun CardBudgetSheet(budget: CardBudget, dismiss: () -> Unit) {
 }
 
 private val previewMacro = Regex(
-    """\{\{(char|user|time|date|persona|description|personality|scenario|charVersion)\}\}|<(USER|BOT|CHAR)>""",
+    """\{\{(char|user|time|date|persona|description|personality|scenario|charVersion|char_version)\}\}|<(USER|BOT|CHAR)>""",
     RegexOption.IGNORE_CASE
 )
-private val htmlMarkup = Regex("""(?i)</?[a-z][a-z0-9:-]*(?:\s|/?>)""")
-private val strong = Regex("""\*\*([^*\n]+)\*\*|__([^_\n]+)__|\*([^*\n]+)\*""")
-private val heading = Regex("""(?m)^#{1,4}[\t ]+([^\n]+)$""")
-private val media = Regex("""!\[([^\]\n]*)]\(([^)\n]+)\)""")
+private val heading = Regex("""(?m)^#{1,6}[\t ]+([^\n]+)$""")
 private const val PREVIEW_LIMIT = 100_000
 
 internal data class CardReading(val text: AnnotatedString, val shortened: Boolean)
 
-/**
- * Native, inert rendering. Don't pass imported prose through the chat renderer (remote images),
- * a WebView or the full macro runtime (variables, dice and scripts). Only text and spans survive.
- */
-internal fun cardReading(input: String, config: RpConfig, userName: String): CardReading {
+/** No WebView, scripts, variable writes, random macros or remote requests during offline reading. */
+internal fun cardReading(
+    input: String, config: RpConfig, userName: String, bodyLimit: Int = PREVIEW_LIMIT
+): CardReading {
     val card = config.card
     val charName = card.macroName.ifBlank { "角色" }
     val user = userName.ifBlank { RpPersona.DEFAULT_NAME }
     val now = Date()
-    val source = input.take(PREVIEW_LIMIT)
-        .replace(Regex("(?i)<user>"), "{{user}}")
-        .replace(Regex("(?i)<(?:bot|char)>"), "{{char}}")
-        .replace(media) { it.groupValues[1].ifBlank { "〔图片〕" } }
-        .replace("<START>", "\n", ignoreCase = true)
-        .replace(Regex("(?im)^\\x60{3}(?:html|htm)?[ \\t]*$"), "")
-    val builder = AnnotatedString.Builder()
+    val safeNames = mapOf(
+        "char" to charName, "bot" to charName, "user" to user,
+        "date" to DateFormat.getDateInstance(DateFormat.LONG).format(now),
+        "time" to DateFormat.getTimeInstance(DateFormat.SHORT).format(now),
+        "charversion" to card.characterVersion, "char_version" to card.characterVersion
+    )
+    val fields = mapOf(
+        "description" to card.description, "personality" to card.personality, "scenario" to card.scenario,
+        "persona" to config.userPersona
+    )
     var shortened = input.length > PREVIEW_LIMIT
-    var newLine = true
+    var remaining = PREVIEW_LIMIT
+    val builder = AnnotatedString.Builder()
 
-    fun append(value: String) {
-        val remaining = PREVIEW_LIMIT - builder.length
-        if (value.length > remaining) shortened = true
-        val part = value.take(remaining)
-        if (part.isNotEmpty()) {
-            builder.append(part)
-            newLine = part.last() == '\n'
+    // A field can in turn use {{char}} and {{user}}, but cannot recursively expand other fields.
+    fun substitute(raw: String, fieldAllowed: Boolean): String = buildString {
+        fun emit(value: String) {
+            if (value.length > remaining) shortened = true
+            val end = minOf(remaining, value.length)
+            append(value, 0, end)
+            remaining -= end
         }
-    }
-    fun breakLine() { if (!newLine) append("\n") }
-
-    fun substitute(raw: String) {
         var cursor = 0
         for (match in previewMacro.findAll(raw)) {
-            if (builder.length >= PREVIEW_LIMIT) {
-                shortened = true
-                return
-            }
-            append(raw.substring(cursor, match.range.first))
-            append(when (match.groupValues[1].lowercase()) {
-                "char" -> charName
-                "user" -> user
-                "date" -> DateFormat.getDateInstance(DateFormat.LONG).format(now)
-                "time" -> DateFormat.getTimeInstance(DateFormat.SHORT).format(now)
-                "persona" -> config.userPersona.ifBlank { match.value }
-                "description" -> card.description
-                "personality" -> card.personality
-                "scenario" -> card.scenario
-                "charversion" -> card.characterVersion
-                else -> match.value
-            })
+            if (remaining == 0) { shortened = true; break }
+            emit(raw.substring(cursor, match.range.first))
+            val key = match.groupValues[1].ifBlank { match.groupValues[2] }.lowercase()
+            val field = fields[key]?.takeIf { fieldAllowed && it.isNotBlank() }
+            if (field != null) append(substitute(field.take(PREVIEW_LIMIT), false))
+            else emit(safeNames[key] ?: match.value)
             cursor = match.range.last + 1
         }
-        append(raw.substring(cursor))
-    }
-    fun prose(value: String) {
-        var cursor = 0
-        for (match in strong.findAll(value)) {
-            substitute(value.substring(cursor, match.range.first))
-            val start = builder.length
-            substitute(match.groupValues.drop(1).first { it.isNotEmpty() })
-            val style = if (match.groupValues[3].isNotEmpty()) SpanStyle(fontStyle = FontStyle.Italic)
-                else SpanStyle(fontWeight = FontWeight.Bold)
-            builder.addStyle(style, start, builder.length)
-            cursor = match.range.last + 1
-        }
-        substitute(value.substring(cursor))
+        emit(raw.substring(cursor))
     }
 
-    if (htmlMarkup.containsMatchIn(source)) {
-        val body = Jsoup.parseBodyFragment(source).body()
-        body.select("script,style,link,meta,iframe,object,embed,svg,canvas,template,video,audio,noscript").remove()
-        val starts = mutableMapOf<Node, Int>()
-        NodeTraversor.traverse(object : NodeVisitor {
-            override fun head(node: Node, depth: Int) {
-                if (node is TextNode) {
-                    prose(node.wholeText)
-                } else if (node is Element) {
-                    if (node.isBlock) breakLine()
-                    starts[node] = builder.length
-                    when (node.normalName()) {
-                        "li" -> append("• ")
-                        "br" -> append("\n")
-                        "img" -> append(node.attr("alt").ifBlank { "〔图片〕" })
-                    }
+    fun prose(value: String, title: Boolean = false) {
+        val formatted = readingInline(value)
+        val base = builder.length
+        val length = minOf(PREVIEW_LIMIT - base, formatted.text.length)
+        if (length < formatted.text.length) shortened = true
+        if (length <= 0) return
+        builder.append(formatted.text, 0, length)
+        if (title) builder.addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 1.2.em), base, builder.length)
+        for (range in formatted.ranges) {
+            val start = base + range.start
+            val end = base + minOf(range.end, length)
+            if (end <= start) continue
+            val style = when (range.kind) {
+                ReadingKind.Name -> {
+                    builder.addStringAnnotation(PROPER_NAME_TAG, formatted.text.substring(range.start, end - base), start, end)
+                    SpanStyle(fontWeight = FontWeight.Medium)
                 }
-            }
-            override fun tail(node: Node, depth: Int) {
-                if (node !is Element) return
-                val start = starts.remove(node) ?: return
-                val style = when (node.normalName()) {
-                    "b", "strong", "summary", "th" -> SpanStyle(fontWeight = FontWeight.Bold)
-                    "h1", "h2", "h3", "h4" -> SpanStyle(fontSize = 1.2.em, fontWeight = FontWeight.Bold)
-                    "i", "em", "blockquote" -> SpanStyle(fontStyle = FontStyle.Italic)
-                    "code", "pre" -> SpanStyle(fontFamily = FontFamily.Monospace)
-                    "u" -> SpanStyle(textDecoration = TextDecoration.Underline)
-                    "del", "s" -> SpanStyle(textDecoration = TextDecoration.LineThrough)
-                    else -> null
+                ReadingKind.Bold -> SpanStyle(fontWeight = FontWeight.Bold)
+                ReadingKind.StrongEmphasis, ReadingKind.Emphasis -> {
+                    val cjk = containsCjkOrFullwidth(formatted.text.substring(range.start, end - base))
+                    SpanStyle(
+                        fontWeight = if (range.kind == ReadingKind.StrongEmphasis) FontWeight.Bold else if (cjk) FontWeight.Medium else null,
+                        fontStyle = if (cjk) null else FontStyle.Italic
+                    )
                 }
-                if (style != null && builder.length > start) builder.addStyle(style, start, builder.length)
-                if (node.normalName() == "td" || node.normalName() == "th") append("  ")
-                if (node.isBlock) breakLine()
+                ReadingKind.Code -> SpanStyle(fontFamily = FontFamily.Monospace)
+                ReadingKind.Strike -> SpanStyle(textDecoration = TextDecoration.LineThrough)
+                ReadingKind.Link, ReadingKind.Citation -> SpanStyle(textDecoration = TextDecoration.Underline)
             }
-        }, body)
-    } else {
-        var cursor = 0
-        for (match in heading.findAll(source)) {
-            prose(source.substring(cursor, match.range.first))
+            builder.addStyle(style, start, end)
+        }
+    }
+
+    // Trim a candidate excerpt only after separating hidden planning from its visible reply.
+    val body = ThoughtParser.split(input.take(PREVIEW_LIMIT)).body
+    val limit = bodyLimit.coerceIn(0, PREVIEW_LIMIT)
+    if (body.length > limit) shortened = true
+    for (part in structuredMessageParts(body.take(limit))) {
+        val language = part.fence?.language.orEmpty().lowercase()
+        if (language.isNotEmpty() && language != "html" && language != "htm") {
+            if (builder.length in 1 until PREVIEW_LIMIT) builder.append("\n")
             val start = builder.length
-            prose(match.groupValues[1])
-            builder.addStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = 1.2.em), start, builder.length)
+            if (part.content.length > PREVIEW_LIMIT - start) shortened = true
+            builder.append(part.content, 0, minOf(part.content.length, PREVIEW_LIMIT - start))
+            if (builder.length > start) builder.addStyle(SpanStyle(fontFamily = FontFamily.Monospace), start, builder.length)
+            continue
+        }
+        val expanded = mapProseLiterals(part.content) { raw ->
+            imageLabels(substitute(raw.replace("<START>", "\n", ignoreCase = true), true))
+        }
+        val markdown = ProsePresenter.inertMarkdown(expanded)
+        if (markdown.isNotEmpty() && builder.length in 1 until PREVIEW_LIMIT) builder.append("\n")
+        var cursor = 0
+        for (match in heading.findAll(markdown)) {
+            prose(markdown.substring(cursor, match.range.first))
+            prose(match.groupValues[1], true)
             cursor = match.range.last + 1
         }
-        prose(source.substring(cursor))
+        prose(markdown.substring(cursor))
     }
     return CardReading(builder.toAnnotatedString(), shortened)
 }
@@ -260,11 +249,9 @@ internal fun RpCardReadingPane(
                     val chunks = (rendered.text.length + 4999) / 5000
                     items(chunks) { chunk ->
                         val start = chunk * 5000
-                        SelectionContainer {
-                            Text(rendered.text.subSequence(start, (start + 5000).coerceAtMost(rendered.text.length)),
-                                color = Ink, style = MaterialTheme.typography.bodyLarge,
-                                modifier = Modifier.testTag("rp-card-preview-$chunk"))
-                        }
+                        ReadableText(rendered.text.subSequence(start, (start + 5000).coerceAtMost(rendered.text.length)),
+                            color = Ink, style = MaterialTheme.typography.bodyLarge, selectable = true,
+                            modifier = Modifier.testTag("rp-card-preview-$chunk"))
                     }
                 }
                 if (rendered?.shortened == true) item {

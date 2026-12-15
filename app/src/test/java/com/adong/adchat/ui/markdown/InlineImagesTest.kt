@@ -47,8 +47,8 @@ class InlineImagesTest {
     @Test
     fun markdownLinkIsNotSplitAtItsUrl() {
         val text = "作品 [97224444](https://www.pixiv.net/artworks/97224444) 完"
-        val end = nextPlainEnd(text, 0, listOf("**", "*", "_"))
-        assertEquals(text.indexOf('['), end)
+        val end = text.indexOf('[')
+        assertEquals("作品 ", (splitInlineImages(text).first() as InlinePiece.Prose).text)
         val link = linkAt(text, end)
         assertEquals("97224444", link?.label)
         assertEquals("https://www.pixiv.net/artworks/97224444", link?.url)

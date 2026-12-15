@@ -33,6 +33,8 @@ import com.adong.adchat.ui.components.AsterOptionsSheet
 import com.adong.adchat.ui.theme.*
 import kotlin.math.abs
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import com.adong.adchat.ui.screens.drawProperNameUnderlines
 import com.adong.adchat.data.rp.RpConfig
 import com.adong.adchat.data.rp.prompt.RpMacroContext
 import kotlinx.coroutines.Dispatchers
@@ -111,7 +113,7 @@ internal fun RpCandidateCount(
         RpConfig(userPersona = macros.persona).let { config ->
             config.copy(card = config.card.copy(
                 name = macros.char, description = macros.description,
-                personality = macros.personality, scenario = macros.scenario
+                personality = macros.personality, scenario = macros.scenario, characterVersion = macros.charVersion
             ))
         }
     }
@@ -125,7 +127,7 @@ internal fun RpCandidateCount(
                 val selected = index == message.currentIndex
                 val sample by produceState(AnnotatedString("…"), swipe.content, preview, macros.user) {
                     value = withContext(Dispatchers.Default) {
-                        val reading = cardReading(swipe.content.take(6000), preview, macros.user)
+                        val reading = cardReading(swipe.content, preview, macros.user, bodyLimit = 6000)
                         if (reading.text.isBlank()) AnnotatedString("此版本包含格式化内容")
                         else reading.text.subSequence(0, minOf(reading.text.length, 600))
                     }
@@ -141,8 +143,11 @@ internal fun RpCandidateCount(
                         Text(listOf("版本 "+(index + 1), if (selected) "当前" else "", swipe.model,
                             if (swipe.interrupted) "未完成" else "").filter(String::isNotBlank).joinToString(" · "),
                             style = MaterialTheme.typography.labelMedium, color = if (selected) OnAccentSoft else MutedInk)
+                        var layout by remember(sample) { mutableStateOf<TextLayoutResult?>(null) }
                         Text(sample, color = if (selected) OnAccentSoft else Ink, maxLines = 5,
-                            overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium)
+                            modifier = Modifier.drawProperNameUnderlines(sample, { layout }, Accent.copy(alpha = 0.6f)),
+                            onTextLayout = { layout = it }, overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyMedium)
                     }
                 }
             }
