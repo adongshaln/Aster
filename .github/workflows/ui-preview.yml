@@ -43,7 +43,7 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
       - name: Build native UI tests
-        run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
+        run: ./gradlew --no-daemon -PasterPreview=true assembleDebug assembleDebugAndroidTest
       - name: Verify layouts and keyboard on a 360 dp phone
         uses: reactivecircus/android-emulator-runner@v2
         env:
