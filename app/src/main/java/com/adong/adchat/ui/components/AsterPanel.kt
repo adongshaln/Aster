@@ -23,6 +23,7 @@ internal fun AsterPanel(
     onDismiss: () -> Unit,
     consumeBack: () -> Boolean = { false },
     secure: Boolean = false,
+    fullScreen: Boolean = false,
     content: @Composable (finish: (() -> Unit) -> Unit) -> Unit
 ) {
     val motion = LocalAsterMotionEnabled.current
@@ -50,7 +51,7 @@ internal fun AsterPanel(
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false,
             securePolicy = if (secure) androidx.compose.ui.window.SecureFlagPolicy.SecureOn
                 else androidx.compose.ui.window.SecureFlagPolicy.Inherit)) {
-        Box(Modifier.fillMaxSize().statusBarsPadding().imePadding(), contentAlignment = Alignment.BottomCenter) {
+        Box(Modifier.fillMaxSize().then(if (fullScreen) Modifier else Modifier.statusBarsPadding().imePadding()), contentAlignment = Alignment.BottomCenter) {
             Box(Modifier.matchParentSize().clickable(
                 indication = null, interactionSource = remember { MutableInteractionSource() },
                 onClickLabel = "关闭面板", onClick = ::requestBack
@@ -62,10 +63,12 @@ internal fun AsterPanel(
                 exit = if (motion) fadeOut(AsterSpring.fadeOutSpec()) +
                     slideOutVertically(tween(150)) { it / 8 } else ExitTransition.None
             ) {
-                Surface(Modifier.widthIn(max = 700.dp).heightIn(max = 860.dp).fillMaxSize(),
-                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = Canvas,
-                    contentColor = Ink, border = BorderStroke(1.dp, Hairline)) {
-                    Box(Modifier.navigationBarsPadding()) { content(::finish) }
+                val size = if (fullScreen) Modifier.fillMaxSize()
+                    else Modifier.widthIn(max = 700.dp).heightIn(max = 860.dp).fillMaxSize()
+                Surface(size,
+                    shape = if (fullScreen) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    color = Canvas, contentColor = Ink, border = if (fullScreen) null else BorderStroke(1.dp, Hairline)) {
+                    Box(if (fullScreen) Modifier else Modifier.navigationBarsPadding()) { content(::finish) }
                 }
             }
         }

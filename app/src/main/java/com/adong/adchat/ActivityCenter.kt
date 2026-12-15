@@ -23,6 +23,7 @@ import com.adong.adchat.update.LocalUpdater
 import com.adong.adchat.update.UpdatePhase
 import com.adong.adchat.update.UpdateState
 import com.adong.adchat.ui.components.AsterOptionsSheet
+import com.adong.adchat.ui.components.rememberSheetAction
 import com.adong.adchat.ui.media.*
 import com.adong.adchat.ui.rp.RpViewModel
 import com.adong.adchat.ui.theme.*
@@ -84,6 +85,8 @@ private fun activities(vm: MainViewModel, rp: RpViewModel, media: MediaDownloadV
             "${vm.failedImageTasks.size} 项未完成", Icons.Rounded.ErrorOutline, attention = true))
     }.sortedByDescending { it.attention }
 
+private data class TaskHeader(val attention: Boolean, val status: String, val count: Int)
+
 @Composable
 internal fun ActivityCenter(
     vm: MainViewModel, rp: RpViewModel, media: MediaDownloadViewModel,
@@ -98,13 +101,29 @@ internal fun ActivityCenter(
         }
     }
     var expanded by remember { mutableStateOf(false) }
-    val first = items.firstOrNull()
     val motion = LocalAsterMotionEnabled.current
-    if (first != null) {
+    // Keep only the small, non-sensitive status line during the exit. Do not retain task prompts.
+    val current = items.firstOrNull()?.let { TaskHeader(it.attention, it.status, items.size) }
+    var last by remember { mutableStateOf(current) }
+    SideEffect { if (current != null) last = current }
+    AnimatedVisibility(
+        visible = current != null,
+        enter = when {
+            !motion -> EnterTransition.None
+            compact -> fadeIn(AsterSpring.editorial()) + expandHorizontally(AsterSpring.spatial(), expandFrom = Alignment.End)
+            else -> fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial())
+        },
+        exit = when {
+            !motion -> ExitTransition.None
+            compact -> fadeOut(AsterSpring.fadeOutSpec()) + shrinkHorizontally(AsterSpring.snappy(), shrinkTowards = Alignment.End)
+            else -> fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy())
+        }, label = "activity-indicator"
+    ) {
+        val first = current ?: last ?: return@AnimatedVisibility
         val label = if (first.attention) "需要处理" else "进行中"
-        val description = "任务动态，$label ${items.size} 项"
+        val description = "任务动态，$label ${first.count} 项"
         if (compact) {
-            IconButton(onClick = { expanded = true }, modifier = Modifier.size(48.dp).semantics { contentDescription = description }) {
+            IconButton(onClick = { expanded = true }, enabled = current != null, modifier = Modifier.size(48.dp).semantics { contentDescription = description }) {
                 Box(contentAlignment = Alignment.TopEnd) {
                     Icon(Icons.Rounded.Timeline, null, tint = AccentInk, modifier = Modifier.size(23.dp))
                     Box(Modifier.size(7.dp).background(if (first.attention) Danger else Accent, CircleShape))
@@ -113,10 +132,10 @@ internal fun ActivityCenter(
         } else {
             Surface(color = SurfaceInset, shape = AsterShape.content,
                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp).fillMaxWidth()) {
-                Row(Modifier.clickable { expanded = true }.heightIn(min = 48.dp).padding(horizontal = 13.dp),
+                Row(Modifier.clickable(enabled = current != null) { expanded = true }.heightIn(min = 48.dp).padding(horizontal = 13.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Icon(Icons.Rounded.Timeline, null, tint = AccentInk, modifier = Modifier.size(19.dp))
-                    Text("$label · ${items.size}", color = Ink, style = MaterialTheme.typography.labelLarge)
+                    Text("$label · ${first.count}", color = Ink, style = MaterialTheme.typography.labelLarge)
                     Text(first.status, color = MutedInk, modifier = Modifier.weight(1f),
                         style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Icon(Icons.Rounded.ExpandMore, "查看任务动态", tint = MutedInk, modifier = Modifier.size(17.dp))
@@ -127,19 +146,21 @@ internal fun ActivityCenter(
     if (expanded) AsterOptionsSheet("任务动态", if (items.isEmpty()) "没有待处理的任务" else "点按任务，回到对应页面",
         onDismiss = { expanded = false }, headerIcon = Icons.Rounded.Timeline) {
         items.forEach { item ->
-            Column(Modifier.fillMaxWidth().clip(AsterShape.control).clickable {
+            val open = rememberSheetAction {
                 expanded = false
                 if (item.page == AppPage.Settings && updater != null) {
                     updater.open()
-                    return@clickable
+                    return@rememberSheetAction
                 }
                 if (item.page == AppPage.Chat && item.conversationId != null) {
                     if (item.messageId != null) vm.openConversationAtMessage(item.conversationId, item.messageId)
                     else vm.selectConversation(item.conversationId)
-                    if (vm.activeConversationId != item.conversationId) return@clickable
+                    if (vm.activeConversationId != item.conversationId) return@rememberSheetAction
                 }
                 navigate(item.page)
-            }.padding(horizontal = 6.dp, vertical = 12.dp)) {
+            }
+            Column(Modifier.fillMaxWidth().clip(AsterShape.control).clickable(onClick = open)
+                .padding(horizontal = 6.dp, vertical = 12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(item.icon, null, tint = if (item.attention) Danger else AccentInk)
                     Column(Modifier.weight(1f)) {

@@ -15,8 +15,6 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.theme.*
@@ -31,12 +29,12 @@ internal fun ReplyReader(
 ) {
     var zoom by rememberSaveable { mutableIntStateOf(0) }
     val scroll = rememberScrollState()
-    Dialog(onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    AsterPanel(onDismiss, fullScreen = true) { finish ->
         Column(Modifier.fillMaxSize().background(Canvas).safeDrawingPadding(),
             horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.widthIn(max = 740.dp).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                AsterIconButton(Icons.Rounded.Close, "退出沉浸阅读", onDismiss)
+                AsterIconButton(Icons.Rounded.Close, "退出沉浸阅读", { finish {} })
                 Text("沉浸阅读", Modifier.weight(1f).padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     style = MaterialTheme.typography.titleMedium, color = Ink)
                 AsterIconButton(Icons.Rounded.TextDecrease, "缩小字号", { zoom-- }, enabled = zoom > -1)
@@ -61,9 +59,9 @@ internal fun ReplyReader(
             Row(Modifier.widthIn(max = 680.dp).fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 ConversationCopyAction(message.content)
-                if (onSave != null) ConversationMessageAction(Icons.Rounded.BookmarkAdd, "存为作品", onSave)
+                if (onSave != null) ConversationMessageAction(Icons.Rounded.BookmarkAdd, "存为作品", { finish(onSave) })
                 Spacer(Modifier.weight(1f))
-                AsterPillButton("引用追问", onQuote, compact = true, icon = Icons.Rounded.FormatQuote)
+                AsterPillButton("引用追问", { finish(onQuote) }, compact = true, icon = Icons.Rounded.FormatQuote)
             }
         }
     }

@@ -1,7 +1,9 @@
 package com.adong.adchat.ui.components
 
 import androidx.compose.animation.*
-import androidx.compose.runtime.Composable
+import androidx.compose.animation.core.Animatable
+import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -59,4 +61,23 @@ internal fun AsterReveal(
         exit = if (motion) shrinkVertically(AsterSpring.snappy(), shrinkTowards = Alignment.Top) +
             fadeOut(AsterSpring.fadeOutSpec()) else ExitTransition.None, content = content
     )
+}
+
+/** Fade and lift a new transcript once. Never restart a reveal for token or layout changes. */
+@Composable
+internal fun Modifier.transcriptArrival(identity: Any?): Modifier {
+    val motion = LocalAsterMotionEnabled.current
+    val previous = remember { arrayOf(identity) }
+    var settled by remember(identity) { mutableStateOf(!motion || previous[0] == identity) }
+    val progress = remember(identity) { Animatable(if (settled) 1f else 0f) }
+    SideEffect { previous[0] = identity }
+    LaunchedEffect(identity, motion) {
+        if (!settled && motion) progress.animateTo(1f, AsterSpring.editorial())
+        settled = true
+    }
+    return if (!motion || settled) this else graphicsLayer {
+        val value = progress.value.coerceIn(0f, 1f)
+        alpha = value
+        translationY = (1f - value) * 12.dp.toPx()
+    }
 }

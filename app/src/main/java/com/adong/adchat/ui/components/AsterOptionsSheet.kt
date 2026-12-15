@@ -26,7 +26,9 @@ private val LocalSheetFinish = compositionLocalOf<((() -> Unit) -> Unit)?> { nul
 internal fun rememberSheetAction(action: () -> Unit): () -> Unit {
     val finish = LocalSheetFinish.current
     val latest by rememberUpdatedState(action)
-    return remember(finish) { { if (finish == null) latest() else finish { latest() } } }
+    // A task or search result may move to another index while the sheet is sliding away.
+    // Keep the action for the item that was under the user's finger.
+    return remember(finish) { { if (finish == null) latest() else finish(latest) } }
 }
 
 /** A single scrollable options surface for compact screens, large fonts and keyboards. */

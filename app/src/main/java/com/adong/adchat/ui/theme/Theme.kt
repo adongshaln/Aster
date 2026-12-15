@@ -4,6 +4,7 @@ import android.os.Build
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
@@ -458,6 +459,8 @@ fun AsterTheme(
     val backdropState = remember { AsterBackdropState() }
     val glassBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && motionEnabled
     CompositionLocalProvider(
+        // Transparent Liquid surfaces inherit their foreground instead of using a Material container.
+        LocalContentColor provides palette.ink,
         LocalAsterPalette provides palette,
         LocalThemeMode provides themeMode,
         LocalThemeDark provides dark,

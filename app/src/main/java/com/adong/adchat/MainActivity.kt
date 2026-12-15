@@ -404,6 +404,13 @@ private fun AsterApp(
     }
 
     fun openWorkspace(target: AppPage, query: String = "", projectId: String? = null) {
+        if (target == AppPage.Library || target == AppPage.Projects) {
+            if (workspace.draft != null || workspace.editingProject != null) {
+                if (workspace.library != (target == AppPage.Library)) vm.showNotice("请先保存或关闭正在编辑的内容")
+                navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
+                return
+            }
+        }
         if (target == AppPage.Projects) workspace.showProjects(query, focusProjectId = projectId)
         if (target == AppPage.Library) workspace.showLibrary(query, focusProjectId = projectId)
         navigate(target)
@@ -646,17 +653,19 @@ private fun AsterApp(
         QuickFind(query, vm, workspace, rpVm, close = { findQuery = null }, select = ::openResult)
     }
 
-    Box(Modifier.fillMaxSize()) {
+    AdaptiveShell(page, onNavigate = { target ->
+        if (target != page) openWorkspace(target)
+    }, onFind = { showFind("") }) { wide ->
         AsterBackdrop()
         ModalNavigationDrawer(
-            modifier = if (page == AppPage.Chat) {
+            modifier = if (page == AppPage.Chat && !wide) {
                 Modifier.observeDrawerRelease(drawerMotion, LocalLayoutDirection.current == LayoutDirection.Rtl, scope)
             } else Modifier,
             drawerState = drawerState,
             scrimColor = Night.copy(alpha = 0.36f),
             // Keep Material's recognizer alive throughout a drag in either direction.
             // Chat filters unsuitable starts before they reach that recognizer.
-            gesturesEnabled = page == AppPage.Chat || drawerState.isOpen,
+            gesturesEnabled = (!wide && page == AppPage.Chat) || drawerState.isOpen,
             drawerContent = drawerMotion.measuredSheet {
                 AppDrawer(
                     vm = vm,
@@ -688,6 +697,7 @@ private fun AsterApp(
             // Translate + round corners without scaling during drawer open so Clawd's composer anchor stays exact.
             Scaffold(
                 containerColor = asterPageBackgroundColor(),
+                contentColor = Ink,
                 modifier = Modifier.graphicsLayer {
                     val progress = if (motionEnabled) drawerMotion.fraction else 0f
                     translationX = stageShiftPx * progress
@@ -701,7 +711,7 @@ private fun AsterApp(
                 }
             ) { padding ->
                 val bottomInset = padding.calculateBottomPadding()
-                val chatEdgeSwipeEnabled = page == AppPage.Chat && !drawerState.isOpen
+                val chatEdgeSwipeEnabled = !wide && page == AppPage.Chat && !drawerState.isOpen
                 val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
                 val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
                 val topExclusionMarginPx = statusBarTopPx + with(density) { 72.dp.toPx() }
@@ -849,7 +859,7 @@ private fun AsterApp(
                                             onLibrary = { openWorkspace(AppPage.Library, projectId = vm.activeProject?.id) },
                                             onWrite = ::startWriting,
                                             onCards = ::openCards,
-                                            onGlobalFind = { showFind("") },
+                                            onGlobalFind = if (wide) null else { { showFind("") } },
                                             onProjects = { openWorkspace(AppPage.Projects, projectId = vm.activeProject?.id) },
                                             activityAction = { ActivityCenter(vm, rpVm, mediaVm, compact = true) { navigate(it) } },
                                             onSaveWork = { message ->
@@ -2281,11 +2291,7 @@ internal class DrawerHistory(
 private fun WorkspaceShortcuts(current: AppPage, navigate: (AppPage) -> Unit, arranging: Boolean, close: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("aster_navigation", 0) }
-    val defaults = listOf(AppPage.Projects, AppPage.Library, AppPage.Rp, AppPage.Draw, AppPage.Media)
-    var order by remember {
-        val saved = prefs.getString("order", "").orEmpty().split(",")
-        mutableStateOf((saved.mapNotNull { name -> defaults.find { it.name == name } } + defaults).distinct())
-    }
+    val order = rememberWorkspaceOrder()
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
         (listOf(AppPage.Chat) + order).chunked(3).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2301,8 +2307,8 @@ private fun WorkspaceShortcuts(current: AppPage, navigate: (AppPage) -> Unit, ar
                 Icon(entry.icon, null, tint = if (index == 0) AccentInk else MutedInk)
                 Text(entry.label, Modifier.padding(horizontal = 12.dp).weight(1f), color = Ink)
                 fun move(to: Int) {
-                    order = order.toMutableList().apply { add(to, removeAt(index)) }
-                    prefs.edit().putString("order", order.joinToString(",") { it.name }).apply()
+                    val next = order.toMutableList().apply { add(to, removeAt(index)) }
+                    prefs.edit().putString("order", next.joinToString(",") { it.name }).apply()
                 }
                 AsterIconButton(Icons.Rounded.VerticalAlignTop, "固定" + entry.label, { move(0) }, enabled = index > 0)
                 AsterIconButton(Icons.Rounded.ArrowUpward, "上移" + entry.label, { move(index - 1) }, enabled = index > 0)

@@ -411,9 +411,7 @@ fun ChatScreen(
             val hasPendingQuestion = vm.pendingQuestion != null
             val showPile = clawd.showComposer && (hasMessages || composerFocused) && !hasPendingQuestion
             val clawdExtraClearance = if (showPile) ClawdPileBandHeight else 0.dp
-            Box(
-                Modifier.fillMaxSize()
-            ) {
+            Box(Modifier.fillMaxSize().transcriptArrival(activeConversationId to hasMessages)) {
                 if (!hasMessages) {
                     val emptyDraftProvider = remember(vm) { { vm.chatInput } }
                     EmptyChat(

@@ -92,6 +92,8 @@ import com.adong.adchat.ui.components.AsterEmptyState
 import com.adong.adchat.ui.components.AsterIconButton
 import com.adong.adchat.ui.components.AsterOptionsSheet
 import com.adong.adchat.ui.components.AsterPaperSnackbar
+import com.adong.adchat.ui.components.AsterReveal
+import com.adong.adchat.ui.components.transcriptArrival
 import com.adong.adchat.ui.components.AsterPillButton
 import com.adong.adchat.ui.components.AsterPrimaryButton
 import com.adong.adchat.ui.components.AsterSectionLabel
@@ -307,7 +309,7 @@ fun RpScreen(
                 }
             }
 
-            if (saveFailed || (legacyRetained && !migrationDismissed)) {
+            AsterReveal(saveFailed || (legacyRetained && !migrationDismissed), label = "rp-storage-alert") {
                 Surface(color = DangerSoft, shape = AsterShape.control,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
                         .semantics { liveRegion = LiveRegionMode.Polite }) {
@@ -319,8 +321,9 @@ fun RpScreen(
                     }
                 }
             }
+            val transcript = Modifier.weight(1f).fillMaxWidth().transcriptArrival(session?.id)
             if (session == null) {
-                RpEmpty(onNew = { newSession() }, modifier = Modifier.weight(1f).fillMaxWidth())
+                RpEmpty(onNew = { newSession() }, modifier = transcript)
             } else key(session.id) {
                 val motionEnabled = LocalAsterMotionEnabled.current
                 val conversationScope = rememberCoroutineScope()
@@ -491,7 +494,7 @@ fun RpScreen(
                     }
                 }
 
-                Box(Modifier.weight(1f).fillMaxWidth().imePadding()) {
+                Box(transcript.imePadding()) {
                     if (session.messages.isEmpty() && !isGeneratingSession) {
                         RpEmpty(
                             title = session.config.card.name.ifBlank { "新剧情" },
