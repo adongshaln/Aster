@@ -56,4 +56,44 @@ class RpEditUiTest {
             rule.runOnIdle { vm.deleteSession(session.id) }
         }
     }
+
+    @Test fun reviewBookmarksAndJumpsToEarlierMessagesWithoutOverwritingTheDraft() {
+        val messages = List(36) { index ->
+            RpMessage(role = if (index % 2 == 0) "user" else "assistant",
+                swipes = listOf(RpSwipe(if (index == 2) "港口有一座蓝色灯塔" else "剧情台词 第 $index 行")))
+        }
+        val session = RpSession(title = "回看测试", messages = messages)
+        lateinit var vm: RpViewModel
+        rule.runOnUiThread {
+            val provider = ViewModelProvider(rule.activity)
+            vm = provider[RpViewModel::class.java]
+            val main = provider[MainViewModel::class.java]
+            vm.sessions.add(session)
+            assertTrue(vm.selectSession(session.id))
+            vm.draft = "未发送"
+            rule.activity.setContent { AsterTheme { RpScreen(vm, main, {}, {}) } }
+        }
+        try {
+            rule.onNodeWithContentDescription("剧情操作").performClick()
+            rule.onNodeWithText("回看剧情").performScrollTo().performClick()
+            rule.onNodeWithTag("rp-review-search").performTextInput("蓝色灯塔")
+            rule.waitUntil(8_000) {
+                rule.onAllNodesWithContentDescription("标记第 3 条").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithContentDescription("标记第 3 条").performClick()
+            rule.onNodeWithText("书签").performClick()
+            rule.onNodeWithContentDescription("移除第 3 条书签").assertIsDisplayed()
+            rule.onNodeWithText("港口有一座蓝色灯塔").performClick()
+            rule.onNodeWithTag("rp-review").assertDoesNotExist()
+            rule.waitUntil(8_000) { vm.pendingJump == null }
+            rule.onNodeWithText("港口有一座蓝色灯塔", substring = true).assertIsDisplayed()
+            rule.runOnIdle {
+                assertEquals("未发送", vm.draft)
+                assertTrue(vm.activeSession!!.messages[2].bookmarked)
+                assertEquals(session.id, vm.activeSessionId)
+            }
+        } finally {
+            rule.runOnIdle { vm.deleteSession(session.id) }
+        }
+    }
 }

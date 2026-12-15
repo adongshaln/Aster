@@ -213,6 +213,11 @@ data class RpMessage(
     val content: String get() = current.content
     val swipeCount: Int get() = safeSwipes.size
     val isUser: Boolean get() = role == "user"
+    val bookmarked: Boolean get() = extra.optBoolean("aster_bookmark", false)
+
+    fun toggleBookmark(): RpMessage = copy(extra = JSONObject(extra.toString()).apply {
+        if (bookmarked) remove("aster_bookmark") else put("aster_bookmark", true)
+    })
 
     /** Replaces the active swipe. */
     fun withCurrent(swipe: RpSwipe): RpMessage =

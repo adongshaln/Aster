@@ -261,6 +261,7 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
     /** Centralized cleanup whenever [activeSessionId] changes (select, create, branch, delete). */
     private fun switchActiveSession(nextId: String?) {
         val previousId = activeSessionId
+        if (previousId != nextId) pendingJump = null
         if (previousId != null && previousId != nextId) {
             memoryJobs.remove(previousId)?.cancel()
         }
@@ -286,6 +287,31 @@ class RpViewModel(application: Application) : AndroidViewModel(application) {
         ensureLoaded()
         val (profile, model) = defaultRoute()
         createSession(config, profile?.id.orEmpty(), model)
+    }
+
+    internal var pendingJump by mutableStateOf<Pair<String, Long>?>(null)
+        private set
+
+    internal fun jumpTo(sessionId: String, messageId: Long): Boolean {
+        val target = sessions.firstOrNull { it.id == sessionId } ?: return false
+        if (target.messages.none { it.id == messageId }) return false
+        if (sessionId != activeSessionId && !selectSession(sessionId)) return false
+        pendingJump = sessionId to messageId
+        return true
+    }
+
+    internal fun clearJump(target: Pair<String, Long>) {
+        if (pendingJump == target) pendingJump = null
+    }
+
+    internal fun bookmark(messageId: Long) {
+        if (generating) return
+        val session = activeSession ?: return
+        val index = session.indexOf(messageId)
+        if (index < 0) return
+        val messages = session.messages.toMutableList()
+        messages[index] = messages[index].toggleBookmark()
+        updateSession(session.copy(messages = messages))
     }
 
     fun selectSession(id: String): Boolean {

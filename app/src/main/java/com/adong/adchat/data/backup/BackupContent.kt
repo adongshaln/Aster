@@ -153,6 +153,7 @@ internal fun RpSession.portable(): RpSession = copy(
     profileId = "", model = "", cardRegexAllowed = null, cardScriptsAllowed = null,
     injectionEnabled = false, memoryEnabled = false, personaId = null, config = config.copy(presetId = null),
     metadata = JSONObject(), timedWorldInfo = JSONObject(), messages = messages.map { message ->
-        message.copy(extra = JSONObject(), swipes = message.swipes.map { it.copy(usage = null) })
+        val notes = JSONObject().apply { if (message.bookmarked) put("aster_bookmark", true) }
+        message.copy(extra = notes, swipes = message.swipes.map { it.copy(usage = null) })
     }
 )

@@ -119,6 +119,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.Bookmark
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Code
 import com.adong.adchat.data.character.visibleBody
@@ -211,6 +214,7 @@ fun RpScreen(
     var personaOpen by remember { mutableStateOf(false) }
     var noteOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    var reviewOpen by androidx.compose.runtime.saveable.rememberSaveable(session?.id) { mutableStateOf(false) }
     var worldOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
     var injectionOpen by remember { mutableStateOf(false) }
@@ -327,12 +331,14 @@ fun RpScreen(
                     vm.generationType !in setOf(RpGenerationType.Swipe, RpGenerationType.Continue, RpGenerationType.Impersonate)
                 } else session.messages.lastOrNull()?.isUser == true
                 val tailIndex = session.messages.size + if (hasReplyFooter) 1 else 0
+                val jump = vm.pendingJump?.takeIf { it.first == session.id }
+                val initialJump = remember { jump?.let { session.indexOf(it.second).takeIf { index -> index >= 0 } } }
                 val listState = rememberLazyListState(
-                    initialFirstVisibleItemIndex = if (session.messages.isNotEmpty()) tailIndex else 0
+                    initialFirstVisibleItemIndex = initialJump ?: if (session.messages.isNotEmpty()) tailIndex else 0
                 )
                 val userDragging by listState.interactionSource.collectIsDraggedAsState()
-                var autoFollow by remember { mutableStateOf(true) }
-                var autoFollowPausedByNavigation by remember { mutableStateOf(false) }
+                var autoFollow by remember { mutableStateOf(initialJump == null) }
+                var autoFollowPausedByNavigation by remember { mutableStateOf(initialJump != null) }
                 var initializedScroll by remember { mutableStateOf(false) }
                 var composerFocused by remember { mutableStateOf(false) }
                 var composerHeightPx by remember { mutableIntStateOf(0) }
@@ -395,9 +401,25 @@ fun RpScreen(
                 LaunchedEffect(session.messages.size, isGeneratingSession, motionEnabled) {
                     if (!initializedScroll) {
                         initializedScroll = true
-                        if (hasMessages) listState.scrollToItem(latestTailIndex)
+                        if (hasMessages && vm.pendingJump == null) listState.scrollToItem(latestTailIndex)
                     } else if (hasMessages && autoFollow && !userDragging) {
                         navigateToMessage(latestTailIndex)
+                    }
+                }
+                LaunchedEffect(jump) {
+                    val request = jump ?: return@LaunchedEffect
+                    val index = session.indexOf(request.second)
+                    if (index < 0) {
+                        vm.clearJump(request)
+                        return@LaunchedEffect
+                    }
+                    autoFollowPausedByNavigation = true
+                    autoFollow = false
+                    try {
+                        navigateToMessage(index)
+                        highlightedMessageId = request.second
+                    } finally {
+                        vm.clearJump(request)
                     }
                 }
                 val focusManager = LocalFocusManager.current
@@ -609,11 +631,15 @@ fun RpScreen(
         )
     }
 
+    if (reviewOpen && session != null) RpReview(vm, session) { reviewOpen = false }
+
     if (actionsOpen && session != null) {
         AdActionSheet(
             title = "剧情操作",
             subtitle = session.title.ifBlank { "当前剧情" },
             actions = listOf(
+                AdActionOption("review", "回看剧情", "全文查找、书签与发言人筛选", Icons.Rounded.Bookmarks,
+                    enabled = session.messages.isNotEmpty()),
                 AdActionOption("sessions", "剧情存档", "在侧栏切换、置顶、收藏或归档剧情", Icons.Rounded.Forum),
                 AdActionOption("library", "角色库", "创作、导入角色卡，或开始一段新剧情", Icons.Rounded.AutoStories),
                 AdActionOption("config", "角色与设定", session.config.card.macroName.ifBlank { "角色卡、开场白与高级设定" }, Icons.Rounded.Tune),
@@ -629,6 +655,7 @@ fun RpScreen(
             onAction = { action ->
                 actionsOpen = false
                 when (action.id) {
+                    "review" -> reviewOpen = true
                     "sessions" -> onOpenDrawer()
                     "config" -> openConfig()
                     "library" -> newSession()
@@ -808,6 +835,11 @@ fun RpScreen(
             onRewrite = {
                 menuTarget = null
                 if (target.isUser) editResendCandidate = target else rewriteCandidate = target
+            },
+            onBookmark = {
+                menuTarget = null
+                vm.bookmark(target.id)
+                showRpNotice(if (target.bookmarked) "已移除书签" else "已添加书签，可在「回看剧情」中查看")
             },
             onHide = { menuTarget = null; vm.setHidden(target.id, !target.hidden) },
             onBranch = {
@@ -1314,6 +1346,7 @@ private fun RpMessageMenu(
     onCopyOriginal: () -> Unit,
     onEdit: () -> Unit,
     onRewrite: () -> Unit,
+    onBookmark: () -> Unit,
     onHide: () -> Unit,
     onBranch: () -> Unit,
     onDeleteSwipe: () -> Unit,
@@ -1329,6 +1362,8 @@ private fun RpMessageMenu(
                 add(AdActionOption("copy-original", "复制原文", "保留原始标签、宏和折叠内容", Icons.Rounded.ContentCopy))
             }
             if (!message.isError) add(AdActionOption("edit", "编辑", "直接修改这条消息，之后的剧情保留", Icons.Rounded.Edit))
+            add(AdActionOption("bookmark", if (message.bookmarked) "移除书签" else "添加书签",
+                "在「回看剧情」中快速定位", if (message.bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder))
             add(AdActionOption("hide", if (message.hidden) "取消隐藏" else "隐藏", "隐藏的消息仍显示，但不再发给模型", Icons.Rounded.VisibilityOff))
             add(AdActionOption("branch", "从这里分支", "复制到此为止的剧情，开一段新的", Icons.Rounded.CallSplit))
             if (message.isUser && !message.isError)
@@ -1341,6 +1376,7 @@ private fun RpMessageMenu(
             when (it.id) {
                 "copy-original" -> onCopyOriginal()
                 "edit" -> onEdit()
+                "bookmark" -> onBookmark()
                 "hide" -> onHide()
                 "branch" -> onBranch()
                 "rewrite" -> onRewrite()

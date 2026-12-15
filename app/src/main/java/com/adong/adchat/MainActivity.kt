@@ -97,6 +97,7 @@ import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.media.MediaDownloadViewModel
 import com.adong.adchat.ui.rp.RpScreen
 import com.adong.adchat.ui.rp.RpViewModel
+import com.adong.adchat.ui.rp.findStoryMatch
 import com.adong.adchat.ui.screens.ChatScreen
 import com.adong.adchat.ui.screens.DrawScreen
 import com.adong.adchat.ui.screens.MediaDownloadScreen
@@ -1115,6 +1116,10 @@ internal fun findDrawerMessageMatch(
         else msg.content.replace(DRAWER_WHITESPACE_REGEX, " ").trim()
             .takeIf { it.contains(needle, ignoreCase = true) }?.let { msg to it }
     } ?: return null
+    return matchSnippet(matchedMsg.id, matchedMsg.role, normalized, needle, maxChars)
+}
+
+internal fun matchSnippet(messageId: Long, role: String, normalized: String, needle: String, maxChars: Int = 64): DrawerMessageMatch? {
     val hitIndex = normalized.indexOf(needle, ignoreCase = true)
     if (hitIndex < 0) return null
 
@@ -1144,18 +1149,19 @@ internal fun findDrawerMessageMatch(
     val highlightEnd = (highlightStart + needle.length).coerceIn(highlightStart, snippet.length)
 
     return DrawerMessageMatch(
-        messageId = matchedMsg.id,
+        messageId = messageId,
         snippet = snippet,
         matchStart = highlightStart,
         matchEndExclusive = highlightEnd,
-        role = matchedMsg.role
+        role = role
     )
 }
 
 internal fun filterDrawerConversations(
     conversations: List<Conversation>,
     query: String,
-    filter: String
+    filter: String,
+    storyMatches: Map<String, DrawerMessageMatch>? = null
 ): List<DrawerConversationEntry> {
     val needle = query.trim()
     val result = ArrayList<DrawerConversationEntry>(conversations.size)
@@ -1176,7 +1182,8 @@ internal fun filterDrawerConversations(
                 msg.generatedFiles.any { it.name.contains(needle, ignoreCase = true) }
         }
         val tagMatch = conversation.tags.any { it.contains(needle, ignoreCase = true) }
-        val messageMatch = findDrawerMessageMatch(conversation, needle)
+        val messageMatch = if (storyMatches != null) storyMatches[conversation.id]
+            else findDrawerMessageMatch(conversation, needle)
         if (titleMatch || tagMatch || fileMatch || messageMatch != null) {
             result.add(DrawerConversationEntry(conversation, matchedMessage = messageMatch))
         }
@@ -1198,9 +1205,10 @@ private data class DrawerListModel(
 private fun buildDrawerListModel(
     conversations: List<Conversation>,
     query: String,
-    filter: String
+    filter: String,
+    storyMatches: Map<String, DrawerMessageMatch>? = null
 ): DrawerListModel {
-    val visible = filterDrawerConversations(conversations, query, filter)
+    val visible = filterDrawerConversations(conversations, query, filter, storyMatches)
     val pinned = if (filter == "archived") emptyList() else visible.filter { it.conversation.pinned }
     val unpinned = if (filter == "archived") visible else visible.filterNot { it.conversation.pinned }
     val today = LocalDate.now()
@@ -1289,8 +1297,9 @@ internal fun AppDrawer(
 
     // Skip history snapshot reads, sorting, date grouping, and search filtering while closed.
     val snapshot = if (isDrawerOpen) history.items() else emptyList()
+    val stories = if (isDrawerOpen && normalizedQuery.isNotBlank()) history.rpSessions?.invoke() else null
     val drawerModel by produceState(
-        DrawerListModel.Empty, snapshot, isDrawerOpen, normalizedQuery, conversationFilter
+        DrawerListModel.Empty, snapshot, isDrawerOpen, normalizedQuery, conversationFilter, stories
     ) {
         value = when {
             !isDrawerOpen -> DrawerListModel.Empty
@@ -1298,7 +1307,10 @@ internal fun AppDrawer(
             else -> {
                 kotlinx.coroutines.delay(100L)
                 withContext(Dispatchers.Default) {
-                    buildDrawerListModel(snapshot, normalizedQuery, conversationFilter)
+                    val matches = stories?.mapNotNull { story ->
+                        findStoryMatch(story, normalizedQuery)?.let { story.id to it }
+                    }?.toMap()
+                    buildDrawerListModel(snapshot, normalizedQuery, conversationFilter, matches)
                 }
             }
         }
@@ -2098,7 +2110,8 @@ internal class DrawerHistory(
     /** Null = use the drawer's default callbacks. */
     val onSelect: ((String) -> Unit)? = null,
     val onSelectMessage: ((String, Long) -> Unit)? = null,
-    val onNew: (() -> Unit)? = null
+    val onNew: (() -> Unit)? = null,
+    val rpSessions: (() -> List<com.adong.adchat.data.rp.RpSession>)? = null
 ) {
     companion object {
         fun chat(
@@ -2134,9 +2147,14 @@ internal class DrawerHistory(
             itemNoun = "剧情存档",
             deleteLabel = "删除存档",
             supportsUndoDelete = false,
-            searchHint = "搜索剧情或标签",
+            searchHint = "搜索剧情、台词或标签",
             newLabel = "新建剧情",
             items = { vm.drawerConversations() },
+            rpSessions = { vm.sessions.toList() },
+            onSelectMessage = { story, message ->
+                if (vm.jumpTo(story, message)) onSelected()
+                else onSelectRejected(vm.error ?: "这条消息暂时无法定位")
+            },
             activeId = { vm.activeSessionId },
             busy = { vm.generating },
             setPinned = vm::setSessionPinned,
