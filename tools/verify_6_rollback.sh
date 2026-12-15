@@ -13,7 +13,14 @@ if [[ $(git rev-list --count --merges "$base..$candidate") != 0 ]]; then
 fi
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/aster-rollback.XXXXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+cleanup_rollback_index() {
+    local entry
+    for entry in index index.lock commits step.patch; do
+        if [[ -f "$scratch/$entry" ]]; then unlink "$scratch/$entry"; fi
+    done
+    rmdir "$scratch"
+}
+trap cleanup_rollback_index EXIT
 export GIT_INDEX_FILE="$scratch/index"
 git read-tree "$candidate"
 git rev-list "$base..$candidate" >"$scratch/commits"
