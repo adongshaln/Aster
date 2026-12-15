@@ -6,7 +6,6 @@ import com.adong.adchat.data.ApiRepository
 import com.adong.adchat.data.ChatGenerationOptions
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.ConfigStore
-import com.adong.adchat.data.NetworkTrust
 import com.adong.adchat.data.ReasoningPolicy
 import com.adong.adchat.data.hasValidBaseUrl
 import com.adong.adchat.data.invalidExtraHeaderLines

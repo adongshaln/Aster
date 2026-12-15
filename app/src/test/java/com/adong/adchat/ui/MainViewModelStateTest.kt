@@ -1125,14 +1125,37 @@ class MainViewModelStateTest {
         assertEquals(listOf(doc), state.afterSend().documents)
     }
 
-    @Test fun serviceTrustExceptionDoesNotFollowCopiesOrAddressChanges() {
+    @Test fun serviceCertificateDoesNotFollowCopiesImportsOrAddressChanges() {
         val vm = createViewModel()
-        vm.setProfileCertificateException("test", true)
-        assertTrue(vm.chatProfile.allowInsecureCertificates)
+        val origin = "https://example.org"
+        val proof = com.adong.adchat.data.ServerTrust(origin, "fixture")
+        assertFalse(vm.setServerTrust("test", origin, proof))
+        vm.saveProfile(vm.chatProfile.copy(baseUrl = origin))
+        assertTrue(vm.setServerTrust("test", origin, proof))
+        assertEquals(proof, vm.chatProfile.serverTrust)
+        assertEquals(proof, ConfigStore(application).load().chatProfile().serverTrust)
         vm.duplicateProfile("test")
-        assertFalse(vm.profiles.last().allowInsecureCertificates)
-        vm.saveProfile(vm.chatProfile.copy(baseUrl = "https://example.org"))
-        assertFalse(vm.chatProfile.allowInsecureCertificates)
+        assertNull(vm.profiles.last().serverTrust)
+        vm.saveProfile(vm.chatProfile.copy(baseUrl = "https://changed.test"))
+        assertNull(vm.chatProfile.serverTrust)
+        assertFalse(vm.setServerTrust("test", origin, proof))
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun legacyBypassMigratesToReviewOnlyAndNeverBecomesAnImportedAnchor() {
+        val prefs = application.getSharedPreferences("adchat_api_config", 0)
+        val old = JSONObject(prefs.getString("appConfigV2", null)!!)
+        val profile = old.getJSONArray("profiles").getJSONObject(0)
+        profile.put("allowInsecureCertificates", true)
+        old.put("allowInsecureCertificates", true)
+        prefs.edit().putString("appConfigV2", old.toString()).commit()
+        val migrated = ConfigStore(application).load()
+        assertTrue(migrated.chatProfile().reviewLegacyCertificate)
+        assertNull(migrated.chatProfile().serverTrust)
+        assertFalse(prefs.getString("appConfigV2", "")!!.contains("allowInsecureCertificates"))
+        val vm = createViewModel()
+        assertTrue(vm.setServerTrust("test", vm.chatProfile.baseUrl, null))
+        assertFalse(vm.chatProfile.reviewLegacyCertificate)
     }
 
     private fun configure(suggestions: Boolean) {

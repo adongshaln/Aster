@@ -90,6 +90,7 @@ import com.adong.adchat.data.API_FORMAT_ANTHROPIC
 import com.adong.adchat.data.API_FORMAT_OPENAI
 import com.adong.adchat.data.ApiModel
 import com.adong.adchat.data.ApiProfile
+import com.adong.adchat.data.trustOrigin
 import com.adong.adchat.data.BILLING_CURRENCY_CNY
 import com.adong.adchat.data.BILLING_CURRENCY_OFF
 import com.adong.adchat.data.BILLING_CURRENCY_USD
@@ -359,7 +360,7 @@ private fun SettingsHome(
     var modeIndex by rememberSaveable { mutableIntStateOf(0) }
     var byService by rememberSaveable { mutableStateOf(false) }
     var report by remember { mutableStateOf(UsageReport()) }
-    var certificateCandidate by remember { mutableStateOf<ApiProfile?>(null) }
+    var certificateProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     val usageRows = report.totals
     val pageStates = rememberSaveableStateHolder()
     val keyboard = LocalSoftwareKeyboardController.current
@@ -704,27 +705,19 @@ private fun SettingsHome(
                                     }
                                     SettingsDestination.Security -> {
                                         item {
-                                            Text("默认校验每个 HTTPS 服务的证书。旧版全局例外已停用，如有需要请为指定服务重新开启。",
+                                            Text("HTTPS 默认使用系统证书。自建服务可以单独选择公开证书，域名和有效期仍须匹配。旧版的跳过校验选项已停用。",
                                                 color = MutedInk, style = MaterialTheme.typography.bodyMedium)
                                         }
                                         items(vm.profiles, key = { it.id }) { profile ->
-                                            val host = Uri.parse(profile.baseUrl).host.orEmpty()
-                                            val https = host.isNotBlank() && profile.baseUrl.startsWith("https://", true)
-                                            SettingsContentCard {
-                                                SettingSwitch(
-                                                    title = "${profile.name} · 证书例外",
-                                                    subtitle = when {
-                                                        !https -> "未使用 HTTPS，无法验证服务器证书"
-                                                        profile.allowInsecureCertificates -> "$host · 已跳过校验，点此恢复保护"
-                                                        else -> "$host · 正常校验"
-                                                    },
-                                                    checked = profile.allowInsecureCertificates,
-                                                    enabled = https || profile.allowInsecureCertificates,
-                                                    onCheckedChange = { enabled ->
-                                                        if (enabled) certificateCandidate = profile
-                                                        else vm.setProfileCertificateException(profile.id, false)
-                                                    }
-                                                )
+                                            val origin = profile.trustOrigin()
+                                            val summary = when {
+                                                origin == null -> "请先设置无用户名和密码的 HTTPS 地址"
+                                                profile.reviewLegacyCertificate -> "$origin · 已恢复校验，请确认"
+                                                profile.serverTrust != null -> "$origin · 自定义证书"
+                                                else -> "$origin · 系统证书"
+                                            }
+                                            SettingsActionRow(profile.name, summary, Icons.Rounded.VerifiedUser) {
+                                                certificateProfileId = profile.id
                                             }
                                         }
                                     }
@@ -765,22 +758,14 @@ private fun SettingsHome(
             }
         }
     }
-    certificateCandidate?.let { profile ->
-        AdConfirmDialog(
-            title = "为「${profile.name}」关闭证书校验？",
-            message = "连接 ${Uri.parse(profile.baseUrl).host} 时将无法验证服务器身份，密钥与对话内容可能被截获。只在可信的自建环境中使用。",
-            icon = Icons.Rounded.Warning,
-            confirmLabel = "仅此服务例外",
-            dismissLabel = "保持校验",
-            destructive = true,
-            onConfirm = {
-                if (vm.profiles.any { it.id == profile.id && it.baseUrl == profile.baseUrl }) {
-                    vm.setProfileCertificateException(profile.id, true)
-                }
-                certificateCandidate = null
-            },
-            onDismiss = { certificateCandidate = null }
-        )
+    certificateProfileId?.let { id ->
+        val profile = vm.profiles.firstOrNull { it.id == id }
+        if (profile != null) key(profile.id, profile.baseUrl) {
+            CertificateSheet(profile, onDismiss = { certificateProfileId = null }) { trust ->
+                certificateProfileId = null
+                vm.setServerTrust(profile.id, profile.baseUrl, trust)
+            }
+        }
     }
     if (addMenu) {
         AdActionSheet(
@@ -898,8 +883,10 @@ private fun settingsSummary(destination: SettingsDestination, vm: MainViewModel,
         val modeName = when (vm.appConfig.themeMode) { THEME_MODE_DARK -> "深色"; THEME_MODE_SYSTEM -> "跟随系统"; else -> "浅色" }
         "$familyName · $modeName"
     }
-    SettingsDestination.Security -> vm.profiles.count { it.allowInsecureCertificates }.let {
-        if (it == 0) "按服务管理证书例外" else "$it 个服务已关闭证书校验"
+    SettingsDestination.Security -> when {
+        vm.profiles.any { it.reviewLegacyCertificate } -> "旧版例外已停用，请检查自建服务"
+        vm.profiles.any { it.serverTrust != null } -> "已为 ${vm.profiles.count { it.serverTrust != null }} 个服务设置证书"
+        else -> "按服务管理 HTTPS 证书"
     }
     SettingsDestination.Assistant -> if (vm.appConfig.enterToSend) "称呼、回答风格 · 已启用回车发送" else "称呼、回车发送与回答风格"
     SettingsDestination.Island -> "文字处理、网页阅读与媒体下载"
@@ -2377,7 +2364,7 @@ private fun ProfileEditor(
                                 EditorField(
                                     label = "Base URL",
                                     value = draft.baseUrl,
-                                    onValue = { draft = draft.copy(baseUrl = it, allowInsecureCertificates = false, cachedModels = emptyList(), lastLatencyMs = null) },
+                                    onValue = { draft = draft.copy(baseUrl = it, serverTrust = null, reviewLegacyCertificate = false, cachedModels = emptyList(), lastLatencyMs = null) },
                                     placeholder = "https://api.example.com",
                                     icon = Icons.Outlined.Language,
                                     supporting = if (validBaseUrl) "保存时会自动移除末尾 /" else "必须是包含完整主机的 http:// 或 https:// 地址",
@@ -3126,4 +3113,4 @@ private fun MiniComposer(
 
 private fun ApiProfile.hasSameConnection(other: ApiProfile): Boolean =
     baseUrl == other.baseUrl && apiKey == other.apiKey && modelsPath == other.modelsPath &&
-        extraHeaders == other.extraHeaders && apiFormat == other.apiFormat && allowInsecureCertificates == other.allowInsecureCertificates
+        extraHeaders == other.extraHeaders && apiFormat == other.apiFormat && serverTrust == other.serverTrust

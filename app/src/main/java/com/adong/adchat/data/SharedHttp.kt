@@ -22,26 +22,13 @@ internal object SharedHttp {
         OkHttpClient.Builder()
             .dispatcher(sharedDispatcher)
             .connectionPool(sharedConnectionPool)
-            .applyNetworkTrust()
             .build()
     }
 
-    /** Strictly verified client sharing [sharedConnectionPool] and [sharedDispatcher]. */
-    val strictBaseClient: OkHttpClient by lazy {
-        baseClient.newBuilder()
-            .applyNetworkTrust(allowInsecureTls = false)
-            .build()
-    }
+    /** All shared callers use the default platform trust and OkHttp hostname checks. */
+    val strictBaseClient: OkHttpClient get() = baseClient
 
-    /** Starts a derived builder from [baseClient], optionally pinning TLS verification mode. */
-    fun newBuilder(allowInsecureTls: Boolean? = null): OkHttpClient.Builder =
-        baseClient.newBuilder().apply {
-            if (allowInsecureTls != null) applyNetworkTrust(allowInsecureTls)
-        }
-
-    /** Derives a feature-configured [OkHttpClient] while preserving shared pooling by default. */
     fun newClient(
-        allowInsecureTls: Boolean? = null,
         connectTimeoutMs: Long? = null,
         readTimeoutMs: Long? = null,
         writeTimeoutMs: Long? = null,
@@ -54,7 +41,7 @@ internal object SharedHttp {
         followSslRedirects: Boolean? = null,
         retryOnConnectionFailure: Boolean? = null,
         configure: (OkHttpClient.Builder.() -> Unit)? = null
-    ): OkHttpClient = newBuilder(allowInsecureTls).apply {
+    ): OkHttpClient = baseClient.newBuilder().apply {
         if (connectTimeoutMs != null) connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
         if (readTimeoutMs != null) readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
         if (writeTimeoutMs != null) writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)

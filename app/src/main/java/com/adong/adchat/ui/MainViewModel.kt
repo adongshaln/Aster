@@ -290,10 +290,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     var profilesWithUndecryptableKeys by mutableStateOf(store.profilesWithUndecryptableKeys())
         private set
 
-    init {
-        // An exception belongs to a single explicitly selected API origin.
-        NetworkTrust.allowInsecureCertificates = false
-    }
     val modelCache = mutableStateMapOf<String, List<ApiModel>>()
     val connectionStates = mutableStateMapOf<String, ConnectionUiState>()
     private val profileTestJobs = mutableMapOf<String, Job>()
@@ -602,12 +598,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun sanitizeProfile(profile: ApiProfile): ApiProfile {
         val normalized = profile.normalized()
         val original = profiles.firstOrNull { it.id == profile.id }
-        return if (original?.baseUrl == normalized.baseUrl) normalized
-               else normalized.copy(allowInsecureCertificates = false)
+        // Only an explicit certificate choice may add an anchor. Editing, duplicating and
+        // importing profiles must not be able to attach one to an unrelated address.
+        return if (original?.baseUrl == normalized.baseUrl) normalized.copy(
+            serverTrust = original.serverTrust, reviewLegacyCertificate = original.reviewLegacyCertificate
+        ) else normalized.copy(serverTrust = null, reviewLegacyCertificate = false)
     }
 
-    fun saveProfile(profile: ApiProfile): Boolean {
-        val cleaned = sanitizeProfile(profile)
+    fun saveProfile(profile: ApiProfile): Boolean = commitProfile(sanitizeProfile(profile))
+
+    private fun commitProfile(cleaned: ApiProfile): Boolean {
         if (cleaned.id == suggestionProfile.id || cleaned.id == chatProfile.id) clearInputSuggestion()
         invalidateProfileTest(cleaned.id)
         val previous = appConfig.profiles.firstOrNull { it.id == cleaned.id }
@@ -767,10 +767,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persist(); notice = if (enabled) "已允许联网后端使用 X Search" else "已关闭 X Search"
     }
 
-    fun setProfileCertificateException(profileId: String, enabled: Boolean) {
-        updateProfile(profileId) { it.copy(allowInsecureCertificates = enabled) }
-        appConfig = appConfig.copy(allowInsecureCertificates = false)
-        persist()
+    internal fun setServerTrust(profileId: String, expectedBaseUrl: String, trust: ServerTrust?): Boolean {
+        val profile = profiles.firstOrNull { it.id == profileId && it.baseUrl == expectedBaseUrl }
+        if (profile == null || (trust != null && trust.origin != profile.trustOrigin())) {
+            notice = "服务地址已变更，请重新选择证书"
+            return false
+        }
+        return commitProfile(profile.copy(serverTrust = trust, reviewLegacyCertificate = false, lastLatencyMs = null))
     }
 
     fun setModelContextWindow(profileId: String, model: String, window: Int) {
@@ -1046,7 +1049,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun ApiProfile.hasSameTestConnection(other: ApiProfile): Boolean =
         baseUrl == other.baseUrl && apiKey == other.apiKey && modelsPath == other.modelsPath &&
-            extraHeaders == other.extraHeaders && apiFormat == other.apiFormat
+            extraHeaders == other.extraHeaders && apiFormat == other.apiFormat && serverTrust == other.serverTrust
 
     private fun mergeProfileTestResult(current: ApiProfile, tested: ApiProfile, models: List<ApiModel>, latency: Long): ApiProfile {
         val chatCandidate = models.firstOrNull { !it.id.isImageLike() }?.id
@@ -3904,7 +3907,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             raw.contains("failed to connect", true) -> "无法连接服务器，请检查网络、URL 与服务是否已启动"
             raw.contains("timeout", true) || raw.contains("timed out", true) -> "连接超时，请检查网络或稍后重试"
             raw.contains("unable to resolve host", true) -> "无法解析服务器地址，请检查 Base URL"
-            raw.contains("certificate", true) || raw.contains("ssl", true) -> "TLS 证书验证失败，请检查 HTTPS 配置"
+            raw.contains("certificate", true) || raw.contains("ssl", true) -> "TLS 证书验证失败。请核对域名与有效期，自建服务可在设置的「网络与安全」中添加证书"
             raw.isNotBlank() -> raw
             else -> "发生未知错误，请检查 API 配置"
         }

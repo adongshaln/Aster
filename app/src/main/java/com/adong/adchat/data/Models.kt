@@ -53,7 +53,8 @@ data class ApiProfile(
     val modelContexts: Map<String, ModelContextLimits> = emptyMap(),
     val apiFormat: String = API_FORMAT_OPENAI,
     val messagesPath: String = "/v1/messages",
-    val allowInsecureCertificates: Boolean = false
+    val serverTrust: ServerTrust? = null,
+    val reviewLegacyCertificate: Boolean = false
 )
 
 fun ApiProfile.normalized(): ApiProfile = copy(
@@ -118,7 +119,6 @@ data class AppConfig(
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val themeMode: String = THEME_MODE_ASTER,
     val themeFamily: String = THEME_FAMILY_PAPER,
-    val allowInsecureCertificates: Boolean = false,
     /** 用户希望被怎样称呼；空串表示尚未设置（首启弹窗会询问）。 */
     val userName: String = "",
     /** 询问称呼的首启弹窗是否已完成（跳过或填写都算完成）。 */
@@ -160,7 +160,7 @@ class ConfigStore(context: Context) {
                 val undecryptable = undecryptableKeyProfileIds(root, migrated)
                 recordUndecryptableKeys(undecryptable)
                 if (migrated != config || !root.has("activeChatIllustrationProfileId") ||
-                    containsLegacySecrets(root) || prefs.contains("apiKey") || prefs.contains("extraHeaders")) {
+                    root.optBoolean("allowInsecureCertificates") || containsLegacyProfileFields(root) || prefs.contains("apiKey") || prefs.contains("extraHeaders")) {
                     save(migrated)
                 } else {
                     decodedCache = DecodedConfigCache(json, migrated, undecryptable)
@@ -172,12 +172,13 @@ class ConfigStore(context: Context) {
         return migrateLegacy(persist = json == null)
     }
 
-    private fun containsLegacySecrets(root: JSONObject): Boolean {
+    private fun containsLegacyProfileFields(root: JSONObject): Boolean {
         val profiles = root.optJSONArray("profiles") ?: return false
         return (0 until profiles.length()).any { i ->
             val profile = profiles.optJSONObject(i) ?: return@any false
             val key = profile.optString("apiKey")
-            key.isNotBlank() && !key.startsWith("enc:v1:") || profile.optString("extraHeaders").isNotBlank()
+            key.isNotBlank() && !key.startsWith("enc:v1:") || profile.optString("extraHeaders").isNotBlank() ||
+                profile.optBoolean("allowInsecureCertificates")
         }
     }
 
@@ -299,7 +300,6 @@ class ConfigStore(context: Context) {
         .put("systemPrompt", config.systemPrompt)
         .put("themeMode", config.themeMode)
         .put("themeFamily", config.themeFamily)
-        .put("allowInsecureCertificates", config.allowInsecureCertificates)
         .put("userName", config.userName)
         .put("userNamePromptDone", config.userNamePromptDone)
         .put("enterToSend", config.enterToSend)
@@ -332,7 +332,12 @@ class ConfigStore(context: Context) {
                     .put("suggestionModel", profile.suggestionModel)
                     .put("apiFormat", profile.apiFormat)
                     .put("messagesPath", profile.messagesPath)
-                    .put("allowInsecureCertificates", profile.allowInsecureCertificates)
+                    .put("reviewLegacyCertificate", profile.reviewLegacyCertificate)
+                    .apply {
+                        profile.serverTrust?.let { trust ->
+                            put("serverTrust", JSONObject().put("origin", trust.origin).put("certificate", trust.certificate))
+                        }
+                    }
                     .put("secureHeaders", encryptSecret(profile.extraHeaders))
                     .put("lastLatencyMs", profile.lastLatencyMs)
                     .put("cachedModels", JSONArray().apply {
@@ -377,7 +382,11 @@ class ConfigStore(context: Context) {
                         else item.optString("extraHeaders"),
                     apiFormat = item.optString("apiFormat").ifBlank { API_FORMAT_OPENAI },
                     messagesPath = item.optString("messagesPath").ifBlank { "/v1/messages" },
-                    allowInsecureCertificates = item.optBoolean("allowInsecureCertificates", false),
+                    serverTrust = item.optJSONObject("serverTrust")?.let { trust ->
+                        ServerTrust(trust.optString("origin"), trust.optString("certificate"))
+                    },
+                    reviewLegacyCertificate = item.optBoolean("allowInsecureCertificates") ||
+                        item.optBoolean("reviewLegacyCertificate"),
                     cachedModels = decodeModels(item.optJSONArray("cachedModels")),
                     lastLatencyMs = item.optLong("lastLatencyMs").takeIf { item.has("lastLatencyMs") && !item.isNull("lastLatencyMs") }
                 ))
@@ -408,7 +417,6 @@ class ConfigStore(context: Context) {
             systemPrompt = migrateSystemPrompt(root.optString("systemPrompt").ifBlank { DEFAULT_SYSTEM_PROMPT }),
             themeMode = root.optString("themeMode").takeIf { it in setOf(THEME_MODE_DARK, THEME_MODE_SYSTEM) } ?: THEME_MODE_ASTER,
             themeFamily = root.optString("themeFamily").takeIf { it == THEME_FAMILY_LIQUID } ?: THEME_FAMILY_PAPER,
-            allowInsecureCertificates = root.optBoolean("allowInsecureCertificates", false),
             userName = root.optString("userName").trim().take(24),
             userNamePromptDone = root.optBoolean("userNamePromptDone", false),
             enterToSend = root.optBoolean("enterToSend", false),

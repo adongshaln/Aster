@@ -77,8 +77,8 @@ import kotlinx.coroutines.delay
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-// Player instances are short lived; share their network pool across previews and retries
-// while continuing to honor the user's allowInsecureCertificates setting via SharedHttp.baseClient.
+// Player instances are short lived. Share their network pool across previews and retries.
+// Media previews always use system certificate and hostname verification.
 private val previewHttpClient: OkHttpClient by lazy {
     SharedHttp.baseClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
