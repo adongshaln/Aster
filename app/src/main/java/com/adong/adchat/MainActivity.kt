@@ -137,13 +137,12 @@ class MainActivity : ComponentActivity() {
 
     // A newly opened page may have no focused Compose node. Dispatch from the activity
     // so the shortcut also works before the first touch, without focusing a text field.
-    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
-        if (event.keyCode == android.view.KeyEvent.KEYCODE_K &&
-            (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed) {
-            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) pendingFind = true
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (event.isFindShortcut()) {
+            if (event.repeatCount == 0) pendingFind = true
             return true
         }
-        return super.dispatchKeyEvent(event)
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -23,8 +23,8 @@ class QuickFindUiTest {
         fun shortcut(modifier: Int) = rule.runOnIdle {
             val now = android.os.SystemClock.uptimeMillis()
             val event = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_K, 0, modifier)
-            rule.activity.dispatchKeyEvent(event)
-            rule.activity.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP))
+            rule.activity.window.decorView.dispatchKeyEvent(event)
+            rule.activity.window.decorView.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP))
         }
         shortcut(KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON)
         rule.onNodeWithTag("global-query").assertDoesNotExist()

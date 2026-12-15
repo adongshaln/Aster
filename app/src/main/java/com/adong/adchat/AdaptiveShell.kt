@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -56,6 +57,10 @@ internal fun rememberWorkspaceOrder(): List<AppPage> {
     return order
 }
 
+internal fun android.view.KeyEvent.isFindShortcut(): Boolean =
+    keyCode == android.view.KeyEvent.KEYCODE_K && (isCtrlPressed || isMetaPressed) &&
+        !isAltPressed && !isShiftPressed
+
 /** Preserve one composition for the active destination while a resizable window crosses the breakpoint. */
 @Composable
 internal fun AdaptiveShell(
@@ -65,7 +70,13 @@ internal fun AdaptiveShell(
     content: @Composable BoxScope.(wide: Boolean) -> Unit
 ) {
     val motion = LocalAsterMotionEnabled.current
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { key ->
+        // Consume the modified key before any focused editor interprets it.
+        val event = key.nativeKeyEvent
+        if (!event.isFindShortcut()) return@onPreviewKeyEvent false
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) onFind()
+        true
+    }) {
         // A density change can leave pixel constraints unchanged (display zoom and multi-window).
         val railWidth = with(LocalDensity.current) {
             workspaceRailWidth(constraints.maxWidth.toDp(), constraints.maxHeight.toDp(), fontScale)
