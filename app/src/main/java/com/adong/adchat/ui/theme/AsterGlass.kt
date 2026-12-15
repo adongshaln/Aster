@@ -6,6 +6,7 @@ import android.graphics.RenderEffect
 import android.graphics.RenderNode
 import android.graphics.Shader
 import android.os.Build
+import androidx.annotation.RequiresApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.fillMaxSize
@@ -36,6 +37,8 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.Canvas as ComposeCanvas
@@ -234,6 +237,36 @@ fun DrawScope.drawAsterBackdrop(
     )
 }
 
+// A null cached RenderNode still emits a check-cast on Android 8. Keep all platform
+// classes introduced in Q/S out of the modifier's generated remember and draw lambdas.
+@RequiresApi(Build.VERSION_CODES.S)
+private class BlurredBackdrop(glass: AsterGlassStyle, private val density: Density) {
+    private val scope = CanvasDrawScope()
+    private val layer = RenderNode("aster-glass").apply {
+        val radius = with(density) { glass.blurRadius.toPx() }
+        setRenderEffect(RenderEffect.createColorFilterEffect(
+            ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(glass.saturate) }),
+            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
+        ))
+    }
+
+    fun record(size: Size, direction: LayoutDirection, draw: DrawScope.() -> Unit) {
+        layer.setPosition(0, 0, size.width.toInt(), size.height.toInt())
+        val recording = layer.beginRecording()
+        try {
+            scope.draw(density, direction, ComposeCanvas(recording), size, draw)
+        } finally {
+            layer.endRecording()
+        }
+    }
+
+    fun drawTo(target: android.graphics.Canvas): Boolean {
+        if (!target.isHardwareAccelerated || !layer.hasDisplayList()) return false
+        target.drawRenderNode(layer)
+        return true
+    }
+}
+
 /**
  * 玻璃面板。
  *
@@ -258,15 +291,10 @@ fun Modifier.asterGlass(
     val backdropState = LocalAsterBackdropState.current
     val density = LocalDensity.current
     var rootOffset by remember { mutableStateOf(Offset.Zero) }
-    val renderNode = remember(backdrop, blurEnabled) { if (backdrop && blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) RenderNode("aster-glass") else null }
-    val recordScope = remember { CanvasDrawScope() }
-    val blurEffect = remember(glass, density, backdrop, blurEnabled) {
-        if (!backdrop || !blurEnabled || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@remember null
-        val radiusPx = with(density) { glass.blurRadius.toPx() }
-        RenderEffect.createColorFilterEffect(
-            ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(glass.saturate) }),
-            RenderEffect.createBlurEffect(radiusPx, radiusPx, Shader.TileMode.CLAMP)
-        )
+    val blur = remember(glass, density, backdrop, blurEnabled) {
+        if (backdrop && blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            BlurredBackdrop(glass, density)
+        } else null
     }
 
     // Moving list rows should not register a position callback or allocate blur resources.
@@ -278,31 +306,18 @@ fun Modifier.asterGlass(
         val offset = if (useRoot) rootOffset else Offset.Zero
         // The recorded layer contains only the static background. Text, cursor and child
         // animations can now invalidate this panel without re-recording the grid each frame.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && renderNode != null && blurEffect != null &&
-            size.width >= 1f && size.height >= 1f
-        ) {
-            renderNode.setPosition(0, 0, size.width.toInt(), size.height.toInt())
-            renderNode.setRenderEffect(blurEffect)
-            val recording = renderNode.beginRecording()
-            try {
-                recordScope.draw(density, layoutDirection, ComposeCanvas(recording), size) {
-                    translate(-offset.x, -offset.y) {
-                        drawAsterBackdrop(palette, glass, viewport)
-                    }
-                }
-            } finally {
-                renderNode.endRecording()
+        val hasArea = size.width >= 1f && size.height >= 1f
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blur != null && hasArea) {
+            blur.record(size, layoutDirection) {
+                translate(-offset.x, -offset.y) { drawAsterBackdrop(palette, glass, viewport) }
             }
         }
         onDrawWithContent {
             clipPath(shapePath) {
-                if (backdrop) {
-                    val target = drawContext.canvas.nativeCanvas
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && target.isHardwareAccelerated &&
-                        renderNode != null && renderNode.hasDisplayList()
+                if (backdrop && hasArea) {
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || blur == null ||
+                        !blur.drawTo(drawContext.canvas.nativeCanvas)
                     ) {
-                        target.drawRenderNode(renderNode)
-                    } else {
                         translate(-offset.x, -offset.y) { drawAsterBackdrop(palette, glass, viewport) }
                     }
                 }
