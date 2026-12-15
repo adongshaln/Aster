@@ -9,5 +9,6 @@ class SharedUiTestActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        prepareEditorFocus()
     }
 }

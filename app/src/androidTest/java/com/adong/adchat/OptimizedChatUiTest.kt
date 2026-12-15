@@ -1,6 +1,5 @@
 package com.adong.adchat
 
-import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -31,7 +30,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 @RunWith(AndroidJUnit4::class)
 class OptimizedChatUiTest {
@@ -80,21 +78,6 @@ class OptimizedChatUiTest {
         // Allow SurfaceFlinger to present the frame after Compose semantics have settled.
         android.os.SystemClock.sleep(350)
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-        try {
-            val filename = "optimized-$name.png"
-            val directory = File(rule.activity.getExternalFilesDir(null), "ui-preview").apply { mkdirs() }
-            File(directory, filename).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            // UTP may uninstall the app after tests, so also preserve captures in Downloads.
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, filename)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/aster-ui-preview")
-            }
-            val resolver = rule.activity.contentResolver
-            val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-            requireNotNull(resolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        } finally {
-            bitmap.recycle()
-        }
+        rule.activity.saveAuditPng(bitmap, "optimized-$name.png")
     }
 }

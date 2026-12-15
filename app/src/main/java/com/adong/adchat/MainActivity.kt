@@ -125,6 +125,17 @@ internal data class MediaHistoryOpenRequest(
     val token: Long = System.nanoTime()
 )
 
+internal fun ComponentActivity.prepareEditorFocus() {
+    if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+        // Oreo assigns default focus even in touch mode. Let the non-editable host
+        // receive it instead of expanding the composer or opening a hidden search.
+        findViewById<android.view.ViewGroup>(android.R.id.content).apply {
+            isFocusableInTouchMode = true
+            requestFocus()
+        }
+    }
+}
+
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
     private val updater: UpdateViewModel by viewModels()
@@ -151,14 +162,7 @@ class MainActivity : ComponentActivity() {
         if (viewModel.screenProtected) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         applyIncomingIntent(intent)
         enableEdgeToEdge()
-        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
-            // Oreo assigns default focus even in touch mode. Let the non-editable host
-            // receive it instead of expanding the composer or opening a hidden search.
-            findViewById<android.view.ViewGroup>(android.R.id.content).apply {
-                isFocusableInTouchMode = true
-                requestFocus()
-            }
-        }
+        prepareEditorFocus()
         // The theme sync below starts an enabled service once with its final appearance.
         setContent {
             val protected = viewModel.screenProtected

@@ -1,11 +1,9 @@
 package com.adong.adchat
 
 import android.content.ClipboardManager
-import android.content.ContentValues
 import android.net.Uri
 import java.io.File
 import android.graphics.Bitmap
-import android.provider.MediaStore
 import android.view.KeyEvent
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -363,48 +361,59 @@ class ChatAuditUiTest {
         chat(history = listOf(ChatMessage(role = "assistant", content = "选择下一轮使用的模型。")))
         val first = "switch-model-first"
         val second = "switch-model-second"
-        rule.runOnIdle {
-            val profile = vm.profiles.first { it.id != "chat-audit" }
-            val otherProfile = vm.profiles.first { it.id == "chat-audit" }
-            vm.saveProfile(profile.copy(
-                name = "测试供应商甲",
-                chatModel = first,
-                cachedModels = listOf(ApiModel(first, "甲服务"), ApiModel(second, "甲服务"),
-                    ApiModel("model-alpha"), ApiModel("model-beta"), ApiModel("model-gamma"), ApiModel("model-delta"))
-            ))
-            vm.saveProfile(otherProfile.copy(
-                name = "测试供应商乙",
-                chatModel = second,
-                cachedModels = listOf(ApiModel(second, "乙服务"), ApiModel(first, "乙服务"),
-                    ApiModel("model-epsilon"), ApiModel("model-zeta"), ApiModel("model-eta"))
-            ))
-            vm.selectChatModel(profile.id, first)
-        }
-        rule.onNodeWithTag("conversation-model-selector").performClick()
-        val providerA = rule.onNode(hasText("测试供应商甲") and hasClickAction())
-        val providerB = rule.onNode(hasText("测试供应商乙") and hasClickAction()).assertIsDisplayed()
-
-        rule.mainClock.autoAdvance = false
+        // Keep the two providers next to each other even when a previous run has left
+        // extra fixture profiles. Never repurpose an unrelated connection.
+        val template = rule.runOnIdle { vm.profiles.first { it.id == "chat-audit" } }
+        val profile = template.copy(id = "provider-order-a")
+        val otherProfile = template.copy(id = "provider-order-b")
         try {
-            repeat(3) {
-                for ((provider, order) in listOf(providerB to (second to first), providerA to (first to second))) {
-                    provider.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
-                    rule.mainClock.advanceTimeByFrame()
-                    rule.mainClock.advanceTimeByFrame()
-                    val top = rule.onNodeWithContentDescription(order.first).getUnclippedBoundsInRoot()
-                    val bottom = rule.onNodeWithContentDescription(order.second).getUnclippedBoundsInRoot()
-                    assertTrue("Rows from the selected provider must be laid out in order: $top $bottom",
-                        top.bottom <= bottom.top)
-                }
+            rule.runOnIdle {
+                vm.saveProfile(profile.copy(
+                    name = "走查甲",
+                    chatModel = first,
+                    cachedModels = listOf(ApiModel(first, "甲服务"), ApiModel(second, "甲服务"),
+                        ApiModel("model-alpha"), ApiModel("model-beta"), ApiModel("model-gamma"), ApiModel("model-delta"))
+                ))
+                vm.saveProfile(otherProfile.copy(
+                    name = "走查乙",
+                    chatModel = second,
+                    cachedModels = listOf(ApiModel(second, "乙服务"), ApiModel(first, "乙服务"),
+                        ApiModel("model-epsilon"), ApiModel("model-zeta"), ApiModel("model-eta"))
+                ))
+                vm.selectChatModel(profile.id, first)
             }
+            rule.onNodeWithTag("conversation-model-selector").performClick()
+            val providerA = rule.onNode(hasText("走查甲") and hasClickAction())
+            val providerB = rule.onNode(hasText("走查乙") and hasClickAction()).assertIsDisplayed()
+
+            rule.mainClock.autoAdvance = false
+            try {
+                repeat(3) {
+                    for ((provider, order) in listOf(providerB to (second to first), providerA to (first to second))) {
+                        provider.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+                        rule.mainClock.advanceTimeByFrame()
+                        rule.mainClock.advanceTimeByFrame()
+                        val top = rule.onNodeWithContentDescription(order.first).getUnclippedBoundsInRoot()
+                        val bottom = rule.onNodeWithContentDescription(order.second).getUnclippedBoundsInRoot()
+                        assertTrue("Rows from the selected provider must be laid out in order: $top $bottom",
+                            top.bottom <= bottom.top)
+                    }
+                }
+            } finally {
+                rule.mainClock.autoAdvance = true
+            }
+            providerB.performClick()
+            capture("provider-switch")
+            rule.onNodeWithContentDescription(second).performClick()
+            rule.waitUntil(5_000) { vm.chatProfile.name == "走查乙" && vm.chatProfile.chatModel == second }
+            rule.onNodeWithText("选择对话模型").assertDoesNotExist()
         } finally {
-            rule.mainClock.autoAdvance = true
+            rule.runOnIdle {
+                vm.selectChatModel(template.id, template.chatModel)
+                vm.deleteProfile(otherProfile.id)
+                vm.deleteProfile(profile.id)
+            }
         }
-        providerB.performClick()
-        capture("provider-switch")
-        rule.onNodeWithContentDescription(second).performClick()
-        rule.waitUntil(5_000) { vm.chatProfile.name == "测试供应商乙" && vm.chatProfile.chatModel == second }
-        rule.onNodeWithText("选择对话模型").assertDoesNotExist()
     }
 
     @Test fun unnamedCodeCopiesTheFirstLineAndInlineFormatDoesNotBleedThrough() {
@@ -591,17 +600,6 @@ class ChatAuditUiTest {
         // The native IME and SurfaceFlinger can present a frame after Compose settles.
         android.os.SystemClock.sleep(400)
         val bitmap = requireNotNull(instrumentation.uiAutomation.takeScreenshot())
-        val resolver = rule.activity.contentResolver
-        try {
-            val metadata = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, "$name.png")
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, "Download/chat-audit/$group")
-            }
-            val uri = requireNotNull(resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, metadata))
-            requireNotNull(resolver.openOutputStream(uri)).use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
-        } finally {
-            bitmap.recycle()
-        }
+        rule.activity.saveAuditPng(bitmap, "$name.png", group)
     }
 }

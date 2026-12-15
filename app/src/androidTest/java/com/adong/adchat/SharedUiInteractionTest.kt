@@ -1,6 +1,5 @@
 package com.adong.adchat
 
-import android.graphics.Bitmap
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.activity.compose.setContent
@@ -752,15 +751,8 @@ class SharedUiInteractionTest {
                     assertTrue("PDF must paginate", it.pageCount >= 3)
                 }
             } else assertEquals("PK", bytes.copyOfRange(0, 2).decodeToString())
-            val values = android.content.ContentValues().apply {
-                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
-                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, mime)
-                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/aster-ui-preview")
-            }
-            val resolver = rule.activity.contentResolver
-            val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-            requireNotNull(resolver.openOutputStream(uri)).use { it.write(bytes) }
-            val saved = requireNotNull(resolver.openInputStream(uri)).use { it.readBytes() }
+            val uri = rule.activity.writeAuditFile(name, mime) { it.write(bytes) }
+            val saved = requireNotNull(rule.activity.contentResolver.openInputStream(uri)).use { it.readBytes() }
             assertArrayEquals(bytes, saved)
         }
     }
@@ -776,19 +768,7 @@ class SharedUiInteractionTest {
         rule.waitForIdle()
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
         android.os.SystemClock.sleep(350)
-        val bitmap = InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot()
-        assertNotNull(bitmap)
-        val directory = File(rule.activity.getExternalFilesDir(null), "ui-preview").apply { mkdirs() }
-        val file = File(directory, "shared-$name.png")
-        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        // UTP can uninstall the app after tests. Preserve screenshots outside its data directory.
-        val values = android.content.ContentValues().apply {
-            put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "shared-$name.png")
-            put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
-            put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/aster-ui-preview")
-        }
-        val resolver = rule.activity.contentResolver
-        val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-        requireNotNull(resolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
+        rule.activity.saveAuditPng(bitmap, "shared-$name.png")
     }
 }

@@ -3,6 +3,6 @@
         <activity
             android:name=".SharedUiTestActivity"
             android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
+            android:windowSoftInputMode="stateHidden|adjustResize" />
     </application>
 </manifest>

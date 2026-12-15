@@ -1,6 +1,5 @@
 package com.adong.adchat
 
-import android.graphics.Bitmap
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.SystemBarStyle
@@ -43,7 +42,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import java.io.File
 
 /** Native layout and interaction checks using local fixtures, with no model requests. */
 @RunWith(AndroidJUnit4::class)
@@ -281,19 +279,6 @@ class ExperiencePolishUiTest {
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
         android.os.SystemClock.sleep(350)
         val bitmap = requireNotNull(InstrumentationRegistry.getInstrumentation().uiAutomation.takeScreenshot())
-        val directory = File(rule.activity.getExternalFilesDir(null), "ui-preview").apply { mkdirs() }
-        try {
-            File(directory, "experience-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            if (android.os.Build.VERSION.SDK_INT >= 29) {
-                val values = android.content.ContentValues().apply {
-                    put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "experience-$name.png")
-                    put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                    put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/aster-ui-preview")
-                }
-                val resolver = rule.activity.contentResolver
-                val uri = requireNotNull(resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values))
-                requireNotNull(resolver.openOutputStream(uri)).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
-            }
-        } finally { bitmap.recycle() }
+        rule.activity.saveAuditPng(bitmap, "experience-$name.png")
     }
 }

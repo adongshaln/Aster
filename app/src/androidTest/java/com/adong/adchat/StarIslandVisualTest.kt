@@ -8,7 +8,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.inspector.WindowInspector
+import androidx.test.platform.view.inspector.WindowInspectorCompat
 import android.widget.TextView
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -57,7 +57,7 @@ class StarIslandVisualTest {
             }
             rule.waitUntil(8000) {
                 rule.runOnUiThread {
-                    WindowInspector.getGlobalWindowViews().filterIsInstance<IslandView>().firstOrNull()?.let { island = it }
+                    WindowInspectorCompat.getGlobalWindowViews().filterIsInstance<IslandView>().firstOrNull()?.let { island = it }
                 }
                 runCatching { island.isAttachedToWindow }.getOrDefault(false)
             }
@@ -125,7 +125,11 @@ class StarIslandVisualTest {
                 if (configured) vm.setThemeMode(THEME_MODE_ASTER)
                 IslandPermissions.setEnabled(activity, enabled)
                 if (!enabled) IslandService.stop(activity)
-                if (previousClip != null) clipboard.setPrimaryClip(previousClip) else clipboard.clearPrimaryClip()
+                when {
+                    previousClip != null -> clipboard.setPrimaryClip(previousClip)
+                    android.os.Build.VERSION.SDK_INT >= 28 -> clipboard.clearPrimaryClip()
+                    else -> clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                }
             }
         }
     }
