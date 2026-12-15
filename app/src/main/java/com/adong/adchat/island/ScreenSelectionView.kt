@@ -197,7 +197,7 @@ internal class ScreenSelectionView(
             scaleX = IslandJellyBody.CONTENT_REST_SCALE
             scaleY = IslandJellyBody.CONTENT_REST_SCALE
         }
-        fun button(label: String, primary: Boolean = false, action: () -> Unit) = TextView(context).apply {
+        fun button(label: String, primary: Boolean = false, action: () -> Unit) = islandActionLabel(context, .94f) { animationsEnabled }.apply {
             text = label
             textSize = 14f
             minimumHeight = dp(48)
@@ -215,25 +215,6 @@ internal class ScreenSelectionView(
                     performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     action()
                 }
-            }
-            setOnTouchListener { view, event ->
-                if (!interactive) return@setOnTouchListener true
-                val target = when (event.actionMasked) {
-                    MotionEvent.ACTION_DOWN -> 0.94f
-                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1f
-                    else -> return@setOnTouchListener false
-                }
-                view.animate().cancel()
-                if (!animationsEnabled) {
-                    view.scaleX = 1f
-                    view.scaleY = 1f
-                    return@setOnTouchListener false
-                }
-                view.animate().scaleX(target).scaleY(target)
-                    .setDuration(IslandSpring.BUTTON_MS)
-                    .setInterpolator(SPRING_INTERPOLATOR)
-                    .start()
-                false
             }
         }
         val cancel = button("取消") { dismiss(onCancel) }
@@ -536,9 +517,22 @@ internal class ScreenSelectionView(
         return super.dispatchTouchEvent(event)
     }
 
+    private var unregisterBack: (() -> Unit)? = null
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        unregisterBack = registerOverlayBack { if (!dismissing) dismiss(onCancel) }
+    }
+
+    override fun onDetachedFromWindow() {
+        unregisterBack?.invoke()
+        unregisterBack = null
+        super.onDetachedFromWindow()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP && !dismissing) dismiss(onCancel)
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled && !dismissing) dismiss(onCancel)
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -728,15 +722,8 @@ internal class ScreenSelectionView(
             val scrimSave = canvas.save()
             cornerPath.rewind()
             cornerPath.addRoundRect(shown, boxRadius, boxRadius, Path.Direction.CW)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                canvas.clipOutPath(cornerPath)
-                canvas.drawRect(imageBounds, scrimPaint)
-            } else {
-                canvas.drawRect(imageBounds.left, imageBounds.top, imageBounds.right, shown.top, scrimPaint)
-                canvas.drawRect(imageBounds.left, shown.bottom, imageBounds.right, imageBounds.bottom, scrimPaint)
-                canvas.drawRect(imageBounds.left, shown.top, shown.left, shown.bottom, scrimPaint)
-                canvas.drawRect(shown.right, shown.top, imageBounds.right, shown.bottom, scrimPaint)
-            }
+            canvas.clipOutPath(cornerPath)
+            canvas.drawRect(imageBounds, scrimPaint)
             canvas.restoreToCount(scrimSave)
 
             val ready = isSelectionReady(shown)

@@ -1361,7 +1361,7 @@ private fun ArtworkCard(
     ) {
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val viewport = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp
+                val viewport = asterWindowSize().height
                 Box(
                     Modifier.fillMaxWidth().height(minOf(maxWidth / ratio, (viewport * 0.60f).coerceIn(240.dp, 640.dp)))
                         .clip(RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp))

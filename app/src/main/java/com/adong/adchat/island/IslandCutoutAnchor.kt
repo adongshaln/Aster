@@ -102,7 +102,7 @@ internal object IslandCutoutAnchor {
 
     /** Status bar height in portrait screen space for non-accessibility overlay offsets. */
     fun resolveStatusBarHeightPx(
-        context: Context,
+        anchor: android.view.View,
         windowManager: WindowManager,
         density: Float,
     ): Int {
@@ -115,8 +115,9 @@ internal object IslandCutoutAnchor {
             }.getOrDefault(0)
             if (topInset > 0) return topInset
         }
-        val id = context.resources.getIdentifier("status_bar_height", "dimen", "android")
-        return if (id > 0) context.resources.getDimensionPixelSize(id) else (FALLBACK_STATUS_BAR_DP * density).roundToInt()
+        val measured = androidx.core.view.ViewCompat.getRootWindowInsets(anchor)
+            ?.getInsetsIgnoringVisibility(androidx.core.view.WindowInsetsCompat.Type.statusBars())?.top ?: 0
+        return measured.takeIf { it > 0 } ?: (FALLBACK_STATUS_BAR_DP * density).roundToInt()
     }
 
     private fun displaySpacePortraitCutout(

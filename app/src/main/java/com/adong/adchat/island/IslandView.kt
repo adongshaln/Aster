@@ -1439,17 +1439,36 @@ class IslandView(
     override fun onTouchEvent(event: MotionEvent): Boolean =
         state != State.Hidden || super.onTouchEvent(event)
 
+    private var unregisterBack: (() -> Unit)? = null
+
+    private fun updateScreenBack(enabled: Boolean) {
+        if (!enabled || state !is State.Screen) {
+            unregisterBack?.invoke()
+            unregisterBack = null
+        } else if (unregisterBack == null && isAttachedToWindow) {
+            unregisterBack = registerOverlayBack(::onScreenBack)
+        }
+    }
+
+    private fun onScreenBack() {
+        if (state !is State.Screen) return
+        if (screenKeyboardInset > 0 && !waitingForImeHideAfterBack) {
+            waitingForImeHideAfterBack = true
+            hideKeyboard()
+        } else {
+            waitingForImeHideAfterBack = false
+            collapse()
+        }
+    }
+
+    override fun onDetachedFromWindow() {
+        updateScreenBack(false)
+        super.onDetachedFromWindow()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (state is State.Screen && event.keyCode == KeyEvent.KEYCODE_BACK) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                if (screenKeyboardInset > 0 && !waitingForImeHideAfterBack) {
-                    waitingForImeHideAfterBack = true
-                    hideKeyboard()
-                } else {
-                    waitingForImeHideAfterBack = false
-                    collapse()
-                }
-            }
+            if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) onScreenBack()
             return true
         }
         return super.dispatchKeyEvent(event)
@@ -1516,6 +1535,7 @@ class IslandView(
 
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
+        updateScreenBack(hasWindowFocus)
         if (hasWindowFocus && clipboardReadPending) mainHandler.post(readClipboardRunnable)
     }
 
@@ -1541,6 +1561,7 @@ class IslandView(
     }.getOrNull()
 
     private fun setWindowFocusable(focusable: Boolean) {
+        updateScreenBack(focusable && hasWindowFocus())
         val params = windowParams ?: return
         val flags = if (focusable) params.flags and WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE.inv()
         else params.flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
@@ -2111,7 +2132,7 @@ class IslandView(
     }
 
     private fun statusBarHeight(): Int =
-        IslandCutoutAnchor.resolveStatusBarHeightPx(context, windowManager, density)
+        IslandCutoutAnchor.resolveStatusBarHeightPx(this, windowManager, density)
 
     // ---------- Haptics (not an animation clock) ----------
 

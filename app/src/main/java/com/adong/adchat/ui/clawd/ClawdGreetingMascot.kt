@@ -33,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -196,7 +197,7 @@ internal fun ClawdGreetingMascotStage(
     }
 
     // 同步时段 / 问候语槽位 / 模型状态 / 昵称（仅跨时段或模型可用状态切换时重播开场）
-    var trackedBand by remember { mutableStateOf(band) }
+    var trackedBand by remember { mutableIntStateOf(band) }
     var trackedHasModel by remember { mutableStateOf(hasModel) }
     LaunchedEffect(band, roll, hasModel, userName) {
         val majorContextChanged = trackedBand != band || trackedHasModel != hasModel

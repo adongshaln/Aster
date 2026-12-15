@@ -61,7 +61,7 @@ internal class BackupModel(application: Application) : AndroidViewModel(applicat
         private set
     var counts by mutableStateOf<List<Pair<String, Int>>>(emptyList())
         private set
-    var created by mutableStateOf(0L)
+    var created by mutableLongStateOf(0L)
         private set
     val busy get() = status.isNotEmpty()
     var receipt by mutableStateOf("")

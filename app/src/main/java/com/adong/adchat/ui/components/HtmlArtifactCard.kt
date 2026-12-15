@@ -56,7 +56,7 @@ internal fun HtmlArtifactCard(
     var fullscreen by rememberSaveable { mutableStateOf(false) }
     val canPreview = ready && code.length <= HtmlPreviewDocument.MAX_PREVIEW_CHARS
     var contentHeightDp by remember(heightKey ?: code) {
-        mutableStateOf(heightKey?.let(HtmlHeightCache::get) ?: if (adaptiveHeight) HtmlPreviewDocument.initialHeightDp(code) else 340)
+        mutableIntStateOf(heightKey?.let(HtmlHeightCache::get) ?: if (adaptiveHeight) HtmlPreviewDocument.initialHeightDp(code) else 340)
     }
     val body: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
@@ -334,9 +334,7 @@ private fun HtmlPreview(
     enableZoom: Boolean = false
 ) {
     val context = LocalContext.current
-    val viewportPx = with(androidx.compose.ui.platform.LocalDensity.current) {
-        androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.dp.toPx().toInt()
-    }
+    val viewportPx = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.coerceAtLeast(1)
     val panelBridge = panelActions != null
     val reportHeight = onHeight != null
     val dark = LocalThemeDark.current

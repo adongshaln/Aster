@@ -12,7 +12,6 @@ import android.transition.AutoTransition
 import android.transition.TransitionManager
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
-import android.view.MotionEvent
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -306,7 +305,10 @@ internal class ScreenQuestionPanel(
         onClick: () -> Unit = {},
         primary: Boolean = false,
         compact: Boolean = false,
-    ) = label(value, 13f).apply {
+    ) = islandActionLabel(context, .97f) { animationsEnabled }.apply {
+        text = value
+        textSize = 13f
+        includeFontPadding = false
         gravity = Gravity.CENTER
         typeface = IslandTypefaces.uiMedium
         maxLines = 1
@@ -315,24 +317,6 @@ internal class ScreenQuestionPanel(
         minimumHeight = dp(48)
         val padH = dp(if (compact) 11 else 13)
         setPadding(padH, 0, padH, 0)
-        setOnTouchListener { view, event ->
-            val target = when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> 0.97f
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> 1f
-                else -> return@setOnTouchListener false
-            }
-            view.animate().cancel()
-            if (!animationsEnabled) {
-                view.scaleX = 1f
-                view.scaleY = 1f
-                return@setOnTouchListener false
-            }
-            view.animate().scaleX(target).scaleY(target)
-                .setDuration(IslandSpring.BUTTON_MS)
-                .setInterpolator(SPRING_INTERPOLATOR)
-                .start()
-            false
-        }
         setOnClickListener {
             performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
             onClick()

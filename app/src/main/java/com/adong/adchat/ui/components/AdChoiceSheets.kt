@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -84,7 +83,7 @@ fun AdSelectionSheet(
         val index = if (query.isBlank()) visible.indexOfFirst { it.id == selectedId }.coerceAtLeast(0) else 0
         if (visible.isNotEmpty()) listState.scrollToItem(index)
     }
-    val maximumHeight = LocalConfiguration.current.screenHeightDp.dp * .85f
+    val maximumHeight = asterWindowSize().height * .85f
     ModalBottomSheet(
         onDismissRequest = {
             if (!dismissing) {

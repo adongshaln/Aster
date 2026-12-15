@@ -21,7 +21,6 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -126,7 +125,7 @@ fun QuickModelSwitcher(
             initialFirstVisibleItemIndex = if (query.isBlank()) (configuredIndex - 1).coerceAtLeast(0) else 0
         )
     }
-    val maximumModelListHeight = modelListMaxHeight(LocalConfiguration.current.screenHeightDp.dp)
+    val maximumModelListHeight = modelListMaxHeight(asterWindowSize().height)
     fun updateQuery(value: String) {
         if (query == value) return
         query = value

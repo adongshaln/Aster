@@ -16,7 +16,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +65,7 @@ internal fun TavernPresetConfigurationSheet(
                 filter.matches(script.enabled, script.modified)
         }
     }
-    val maximumHeight = LocalConfiguration.current.screenHeightDp.dp * .93f
+    val maximumHeight = asterWindowSize().height * .93f
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),

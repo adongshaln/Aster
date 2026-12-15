@@ -1743,7 +1743,7 @@ private fun RpToolsSheet(
     }
     AsterOptionsSheet(title = "剧情工具", subtitle = session.title.ifBlank { "当前剧情" }, onDismiss = onDismiss, headerIcon = Icons.Rounded.TheaterComedy) {
         val perRow = if (androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f ||
-            androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 360) 1 else 2
+            asterWindowSize().width < 360.dp) 1 else 2
         AsterSectionLabel("本轮写作")
         FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = perRow,
             horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {

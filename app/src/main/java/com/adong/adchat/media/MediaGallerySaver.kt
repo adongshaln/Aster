@@ -48,6 +48,7 @@ class MediaGallerySaver(context: Context) {
         }
     }
 
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.Q)
     private suspend fun saveScoped(source: File, record: MediaDownloadRecord): MediaGallerySaveResult {
         val resolver = appContext.contentResolver
         val isGif = record.mimeType.equals("image/gif", ignoreCase = true)

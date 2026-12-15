@@ -31,6 +31,21 @@ class IslandAccessibilityTest {
         view.layout(0, 0, w, h)
     }
 
+    @Test fun overlayActionsExposeOneAccessibleButtonAndHonorReducedMotion() {
+        var clicked = 0
+        val control = islandActionLabel(context, .94f) { false }.apply {
+            text = "重选"
+            setOnClickListener { clicked++ }
+        }
+        assertEquals(android.widget.Button::class.java.name, control.accessibilityClassName)
+        control.isPressed = true
+        assertEquals(1f, control.scaleX, .01f)
+        control.isPressed = false
+        assertTrue(control.performAccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK, null))
+        assertEquals(1, clicked)
+        assertEquals(1f, control.scaleY, .01f)
+    }
+
     @Test fun presetsAndResizesStayInBoundsAndPreserveMinimumSize() {
         val bounds = RectF(8f, 4f, 328f, 484f)
         var current = RectF()
