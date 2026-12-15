@@ -62,7 +62,7 @@ internal fun AsterPanel(
                 exit = if (motion) fadeOut(AsterSpring.fadeOutSpec()) +
                     slideOutVertically(tween(150)) { it / 8 } else ExitTransition.None
             ) {
-                Surface(Modifier.padding(top = 16.dp).widthIn(max = 700.dp).heightIn(max = 860.dp).fillMaxSize(),
+                Surface(Modifier.widthIn(max = 700.dp).heightIn(max = 860.dp).fillMaxSize(),
                     shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), color = Canvas,
                     contentColor = Ink, border = BorderStroke(1.dp, Hairline)) {
                     Box(Modifier.navigationBarsPadding()) { content(::finish) }

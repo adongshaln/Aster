@@ -545,6 +545,87 @@ private fun AsterApp(
     }
     val activeHistory = if (page == AppPage.Rp) rpHistory else chatHistory
 
+    fun startWriting() {
+        if (workspace.busy) return vm.showNotice("正在处理其他作品，请稍后再试")
+        workspace.showLibrary(focusProjectId = vm.activeProject?.id)
+        workspace.createNote()
+        navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
+    }
+
+    fun openCards() {
+        if (!rpVm.cardDesk.visible) rpVm.cardDesk.openLibrary()
+        navigate(AppPage.Rp)
+    }
+
+    var findQuery by remember { mutableStateOf<String?>(null) }
+    fun showFind(query: String) {
+        focusManager.clearFocus()
+        findQuery = query
+    }
+    fun openResult(item: FindItem) {
+        val writing = item.group in setOf(FindGroup.Project, FindGroup.Work) ||
+            item.action == QuickAction.NewProject || item.action == QuickAction.Write
+        if (writing && (workspace.busy || workspace.draft != null || workspace.editingProject != null)) {
+            vm.showNotice("请先完成正在编辑的项目或作品")
+            navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
+            return
+        }
+        if (item.group == FindGroup.Chat && (vm.isTemporaryChat || vm.isChatAttachmentLoading)) {
+            vm.showNotice("请先结束临时对话或等待附件读取完成")
+            return
+        }
+        when (item.group) {
+            FindGroup.Chat -> {
+                if (item.message != null) vm.openConversationAtMessage(item.id, item.message)
+                else vm.selectConversation(item.id)
+                if (vm.activeConversationId == item.id) navigate(AppPage.Chat)
+                else vm.showNotice("对话已变更，请重新查找")
+            }
+            FindGroup.Story -> {
+                if (rpVm.cardDesk.visible) {
+                    vm.showNotice("请先关闭角色编辑器")
+                    navigate(AppPage.Rp)
+                    return
+                }
+                val opened = if (item.message != null) rpVm.jumpTo(item.id, item.message)
+                    else rpVm.sessions.any { it.id == item.id } && rpVm.selectSession(item.id)
+                if (opened) navigate(AppPage.Rp) else vm.showNotice(rpVm.error ?: "这段剧情已变更")
+            }
+            FindGroup.Project -> openWorkspace(AppPage.Projects, projectId = item.id)
+            FindGroup.Work -> {
+                workspace.showLibrary()
+                item.work?.let { workspace.openWork(it) }
+                navigate(AppPage.Library)
+            }
+            FindGroup.Card -> {
+                if (rpVm.cardDesk.editor == null && !rpVm.generating) rpVm.cardDesk.edit(item.id)
+                else vm.showNotice("请先结束当前剧情任务或编辑")
+                navigate(AppPage.Rp)
+            }
+            FindGroup.Action -> when (item.action) {
+                QuickAction.NewChat -> {
+                    if (vm.isTemporaryChat) return vm.showNotice("请先结束临时对话")
+                    vm.newConversation()
+                    navigate(AppPage.Chat)
+                }
+                QuickAction.Write -> startWriting()
+                QuickAction.NewProject -> {
+                    workspace.showProjects()
+                    workspace.editingProject = com.adong.adchat.data.WorkspaceProject(name = "")
+                    navigate(AppPage.Projects)
+                }
+                QuickAction.Cards -> openCards()
+                QuickAction.Art -> navigate(AppPage.Draw)
+                QuickAction.Download -> navigate(AppPage.Media)
+                QuickAction.Settings -> navigate(AppPage.Settings)
+                null -> Unit
+            }
+        }
+    }
+    findQuery?.let { query ->
+        QuickFind(query, vm, workspace, rpVm, close = { findQuery = null }, select = ::openResult)
+    }
+
     Box(Modifier.fillMaxSize()) {
         AsterBackdrop()
         ModalNavigationDrawer(
@@ -566,6 +647,7 @@ private fun AsterApp(
                     onConversation = { vm.selectConversation(it); navigate(AppPage.Chat) },
                     onNavigate = { openWorkspace(it) },
                     onWorkspaceSearch = { target, q -> openWorkspace(target, q) },
+                    onGlobalFind = ::showFind,
                     onClose = { focusManager.clearFocus(); scope.launch { drawerState.close() } },
                     onNotify = { msg ->
                         scope.launch {
@@ -745,19 +827,9 @@ private fun AsterApp(
                                             onOpenDrawer = openDrawer,
                                             onOpenSettings = ::openConnectionSetup,
                                             onLibrary = { openWorkspace(AppPage.Library, projectId = vm.activeProject?.id) },
-                                            onWrite = {
-                                                if (workspace.busy) {
-                                                    vm.showNotice("正在处理其他作品，请稍后再试")
-                                                } else {
-                                                    workspace.showLibrary(focusProjectId = vm.activeProject?.id)
-                                                    workspace.createNote()
-                                                    navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
-                                                }
-                                            },
-                                            onCards = {
-                                                if (!rpVm.cardDesk.visible) rpVm.cardDesk.openLibrary()
-                                                navigate(AppPage.Rp)
-                                            },
+                                            onWrite = ::startWriting,
+                                            onCards = ::openCards,
+                                            onGlobalFind = { showFind("") },
                                             onProjects = { openWorkspace(AppPage.Projects, projectId = vm.activeProject?.id) },
                                             activityAction = { ActivityCenter(vm, rpVm, mediaVm, compact = true) { navigate(it) } },
                                             onSaveWork = { message ->
@@ -1269,6 +1341,7 @@ internal fun AppDrawer(
     onClose: () -> Unit,
     onNotify: (String) -> Unit = {},
     onWorkspaceSearch: (AppPage, String) -> Unit = { target, _ -> onNavigate(target) },
+    onGlobalFind: ((String) -> Unit)? = null,
     history: DrawerHistory = remember(vm) { DrawerHistory.chat(vm) },
     activityRow: @Composable () -> Unit = {}
 ) {
@@ -1410,6 +1483,13 @@ internal fun AppDrawer(
                 showClearButton = true,
                 clearContentDescription = "清空搜索",
                 leadingIcon = { Icon(Icons.Rounded.Search, null, Modifier.size(19.dp)) },
+                trailingIcon = if (onGlobalFind == null || query.isNotBlank() || selectionMode) null else {
+                    {
+                        TextButton({ onGlobalFind("") }) {
+                            Text("全局查找", color = AccentInk, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                },
                 shape = AsterShape.content
             )
             AnimatedVisibility(
@@ -1422,8 +1502,10 @@ internal fun AppDrawer(
                     if (isDrawerOpen) activityRow()
                 }
             }
-            if (normalizedQuery.isNotEmpty() && !selectionMode) {
+            AsterReveal(normalizedQuery.isNotEmpty() && !selectionMode, label = "drawer-search-actions") {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onGlobalFind != null) AsterIconButton(Icons.Rounded.TravelExplore, "全局查找",
+                        { onGlobalFind(normalizedQuery) }, tint = AccentInk)
                     AsterPillButton("搜项目", { onWorkspaceSearch(AppPage.Projects, normalizedQuery) },
                         compact = true, icon = Icons.Rounded.FolderOpen, modifier = Modifier.weight(1f))
                     AsterPillButton("搜作品", { onWorkspaceSearch(AppPage.Library, normalizedQuery) },

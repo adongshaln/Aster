@@ -102,6 +102,7 @@ fun ChatScreen(
     vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -> Unit,
     onLibrary: () -> Unit = {}, onProjects: () -> Unit = {}, onSaveWork: (ChatMessage) -> Unit = {},
     onWrite: (() -> Unit)? = null, onCards: (() -> Unit)? = null,
+    onGlobalFind: (() -> Unit)? = null,
     activityAction: @Composable () -> Unit = {}
 ) {
     if (!vm.conversationsLoaded) {
@@ -385,6 +386,7 @@ fun ChatScreen(
                 else if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
             },
             activityAction = activityAction,
+            onGlobalFind = onGlobalFind,
             hasMessages = hasMessages,
             canExportMarkdown = hasMessages && !vm.isViewingGeneration && !vm.isTemporaryChat,
             onLibrary = onLibrary, onProjects = onProjects,
@@ -777,6 +779,7 @@ private fun ChatHeader(
     canExportMarkdown: Boolean,
     onSearch: () -> Unit,
     onExportMarkdown: () -> Unit,
+    onGlobalFind: (() -> Unit)?,
     activityAction: @Composable () -> Unit
 ) {
     var showActions by remember(vm.activeConversationId) { mutableStateOf(false) }
@@ -795,6 +798,9 @@ private fun ChatHeader(
         onOpenDrawer = onOpenDrawer, onModelClick = onSwitchModel
     ) {
         activityAction()
+        if (onGlobalFind != null && !hasMessages && !vm.isTemporaryChat) {
+            AsterIconButton(Icons.Rounded.Search, "全局查找", onGlobalFind)
+        }
         AsterIconButton(Icons.Rounded.MoreHoriz, "对话操作", { showActions = true })
         if (vm.isTemporaryChat) AsterIconButton(Icons.Rounded.Close, "结束临时对话", vm::endTemporaryChat, enabled = !vm.isChatLoading)
         else AsterIconButton(Icons.Outlined.AddComment, "新建对话", { vm.newConversation() }, enabled = !vm.isChatAttachmentLoading)
@@ -803,6 +809,7 @@ private fun ChatHeader(
         title = "对话操作", subtitle = "当前对话",
         actions = buildList {
             if (!vm.isTemporaryChat) {
+                if (onGlobalFind != null) add(AdActionOption("quick-find", "全局查找", "搜索对话、项目、作品、剧情与角色", Icons.Rounded.TravelExplore))
                 add(AdActionOption("projects", "项目", "管理项目资料、指令与对话", Icons.Rounded.FolderOpen))
                 add(AdActionOption("library", "作品库", "查看、编辑和引用已有作品", Icons.Rounded.CollectionsBookmark))
             }
@@ -819,6 +826,7 @@ private fun ChatHeader(
         onAction = {
             showActions = false
             when (it.id) {
+                "quick-find" -> onGlobalFind?.invoke()
                 "projects" -> onProjects()
                 "library" -> onLibrary()
                 "temporary" -> if (vm.isTemporaryChat) vm.endTemporaryChat() else vm.startTemporaryChat()
