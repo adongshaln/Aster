@@ -2,7 +2,7 @@
 
 ## 基线
 
-本次从已发布的 [5.3.1](https://github.com/adongshaln/Aster/releases/tag/v5.3.1) 开始。基线提交为 `0dd85250435abbd587ec6c2e48bea755d0233f34`，包名为 `com.adong.adchat`，版本号为 96。所有研发记录在 `codex/aster-6-release`，不改既有标签。6.0.0 使用 97，内部应急包预留 98，后续正式包请从 99 起递增。
+本次从已发布的 [5.3.1](https://github.com/adongshaln/Aster/releases/tag/v5.3.1) 开始。基线提交为 `0dd85250435abbd587ec6c2e48bea755d0233f34`，包名为 `com.adong.adchat`，版本号为 96。`codex/aster-6-release` 的验收快照为 `93e1300`。应用源码与发布说明纳入 `main`，既有标签不变。6.0.0 使用 97，内部应急包预留 98，后续正式包请从 99 起递增。
 
 | 本地文件 | SHA-256 |
 |---|---|
@@ -19,7 +19,9 @@ git bundle verify "$dir/v5.3.1.bundle"
 git log --reverse --format='%h %s' v5.3.1..HEAD
 ```
 
-## 独立核验安装包
+## 核验发布前的离线归档
+
+以下固定摘要对应本地验收归档。公开版由 GitHub Actions 在独立环境重建，文件摘要可能不同。核对公开版请使用[同次发布](https://github.com/adongshaln/Aster/releases/tag/v6.0.0)的 APK 和签名清单，勿将两套文件混用。
 
 解压离线包后，从含有 `local` 和 `rollback` 目录的那一层运行以下命令。使用可信来源提供的[核验脚本](../tools/verify_6_handoff.py)，需要 Python 3、OpenSSL、JDK 17 和 Android SDK Build Tools 36.0.0。可通过 `ANDROID_HOME` 或 `--tools` 指定 SDK 或构建工具目录。整个核验不需要连接手机或使用签名密钥。
 
@@ -111,7 +113,7 @@ git commit -m "Restore Aster 5.3.1 source after 6.0 evaluation"
 | `8a05346` | 预览工作流使用独立包名，锁定测试设备并在结束时还原模拟器显示设置 | 仅影响预览工具。旧脚本默认使用正式包名，测试结束前会移除部分截图。 |
 | `22acf33` | 旧模拟器根据物理屏幕上限缩放分辨率与密度，保持 360 dp 宽 | 仅涉及测试工具。回退后，小分辨率旧系统可能无法截取预览。 |
 
-表格记录了交付文档汇总之前的 49 次提交。最后一次文档提交不修改应用、构建或测试逻辑，也在离线包的 `commits.tsv`、补丁和逐步回退验证范围内。
+表格列出发布前的 49 次提交。第 50 次提交 `93e1300` 汇总文档，也在离线包的 `commits.tsv`、补丁和逐步回退验证范围内。此后为 `v6.0.0` 同步的首页、更新日志与在线升级指南仅涉及文档。可用 `git log --oneline 93e1300..v6.0.0` 定位，按新到旧撤回。
 
 ### 代码演练与离线档案
 

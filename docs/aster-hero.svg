@@ -58,12 +58,12 @@
     </g>
     <text x="92" y="53" class="serif-hero ink" font-size="58" font-weight="600" letter-spacing="-1.2">Aster</text>
     <rect x="252" y="22" width="76" height="26" rx="13" class="well"/>
-    <text x="290" y="39" text-anchor="middle" class="mono-ui clay-fill" font-size="12" font-weight="600">v4.3.0</text>
+    <text x="290" y="39" text-anchor="middle" class="mono-ui clay-fill" font-size="12" font-weight="600">v6.0.0</text>
   </g>
 
   <!-- Editorial Subtitle -->
   <text x="60" y="212" class="serif-hero ink" font-size="21" letter-spacing="0.3">纸墨质感与解析弹簧驱动的原生 Android 多模型工作台</text>
-  <text x="60" y="241" class="sans-ui muted" font-size="14" letter-spacing="0.2">双协议深度思考对话 · 星岛屏幕框选快问 · 长篇故事记忆库 · 多路绘图与媒体工坊</text>
+  <text x="60" y="241" class="sans-ui muted" font-size="14" letter-spacing="0.2">多模型对话 · 全局查找 · 项目与文稿 · 剧情与角色卡 · 星岛 · 图像与媒体创作</text>
 
   <!-- Bottom Pill Tags -->
   <g transform="translate(60, 282)" class="sans-ui" font-size="12.5" font-weight="500">

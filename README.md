@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-5.3.1%20(build%2096)-D97757?style=flat-square&labelColor=262624" alt="Release 5.3.1 (build 96)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.0.0%20(build%2097)-D97757?style=flat-square&labelColor=262624" alt="Release 6.0.0 (build 97)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -11,13 +11,15 @@
 
 ---
 
-**[下载 Aster 5.3.1 正式版](https://github.com/adongshaln/Aster/releases/download/v5.3.1/Aster-v5.3.1.apk)**　[版本说明](CHANGELOG.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md)
+**[下载 Aster 6.0.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.0.0/Aster-v6.0.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
 
-**6.0 独立版已完成本地签名与验收。** [功能与迁移指南](docs/ASTER_6.md) · [版本回退记录](docs/ASTER_6_ROLLBACK.md) · [验收与已知限制](docs/ASTER_6_ACCEPTANCE.md)。上面的下载地址仍指向已发布的 5.3.1。
+**6.0 · 从想法到作品**　打开应用就能离线写作和试读角色卡。用全局查找定位对话原句、剧情台词或文稿草稿，选取片段导出，也可以给文字资料制作加密备份。
 
-**[5.3 剧情创作指南](docs/ASTER_5_3_RP.md)**　管理角色、编排开场、试读、切换候选与编辑世界书。
+[剧情创作指南](docs/ASTER_5_3_RP.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md) · [验收与已知限制](docs/ASTER_6_ACCEPTANCE.md) · [开发回退记录](docs/ASTER_6_ROLLBACK.md)
 
-使用原签名正式版的用户可直接覆盖安装，请保留原应用。独立预览版使用不同包名，数据与正式版分开保存。
+**从 5.3.1 升级**　保留原应用，先保存正在编辑的内容。在「设置 → 软件更新」依次点「检查更新」「下载更新」「安装更新」，按系统提示确认。独立预览版使用不同包名，数据与正式版分开保存。
+
+自建 HTTPS 服务原有的跳过证书校验选项已停用。受影响的连接请在「设置 → 网络与安全」核对证书。加密文字备份不包含原图、二进制附件或服务凭据。
 
 从 5.2 起，可在「设置 → 软件更新」手动检查正式版。默认在应用回到前台后每天最多自动检查一次，可在同一页面关闭。检查仅向 GitHub Releases 请求更新清单，不附带对话、模型密钥或本地资料。访问 GitHub 受限时可稍后重试。
 
@@ -123,11 +125,11 @@ Aster 的所有界面遵循同一套物理与材质法则，不允许任何生�
 ### 常用命令
 
 ```bash
-# 运行全部 Robolectric 与 JVM 单元测试（640+ 项几何、物理、协议与数据库迁移回归）
+# 运行 Robolectric 与 JVM 单元测试
 ./gradlew testDebugUnitTest
 
-# 构建 Debug 安装包
-./gradlew assembleDebug
+# 构建独立预览包，使用单独的包名和数据目录
+./gradlew -PasterPreview=true assembleDebug
 
 # 构建 Release 安装包（配置 keystore.properties 后自动输出正式签名包）
 ./gradlew assembleRelease
