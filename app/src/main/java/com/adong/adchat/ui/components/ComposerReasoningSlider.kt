@@ -24,6 +24,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
@@ -53,6 +55,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -360,6 +363,39 @@ private class ReasoningPopupPositionProvider(private val margin: Int) : PopupPos
     }
 }
 
+private val ReasoningKnobWidth = 16.dp
+
+// Material handles gesture ownership, taps and accessibility. On a continuous drag it
+// subtracts touch slop, so its raw delta can select the wrong side of a midpoint.
+// Observe, without consuming, only the active touch on the actual track.
+private class ReasoningContact {
+    var level: Float? = null
+}
+
+private fun Modifier.observeReasoningContact(
+    contact: ReasoningContact, lastIndex: Int, rtl: Boolean
+): Modifier = pointerInput(contact, lastIndex, rtl) {
+    val knob = ReasoningKnobWidth.roundToPx()
+    awaitEachGesture {
+        val first = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+        var pointer = first
+        try {
+            while (true) {
+                val x = if (rtl) size.width - pointer.position.x else pointer.position.x
+                val fraction = ((x - knob / 2f) / (size.width - knob).coerceAtLeast(1)).coerceIn(0f, 1f)
+                contact.level = fraction * lastIndex
+                if (!pointer.pressed) break
+                val event = awaitPointerEvent(PointerEventPass.Initial)
+                pointer = event.changes.firstOrNull { it.id == first.id } ?: break
+                if (event.changes.size > 1) break
+            }
+            awaitPointerEvent(PointerEventPass.Final)
+        } finally {
+            contact.level = null
+        }
+    }
+}
+
 /**
  * Authentic port of `Nwflower/dsh-claude-style`'s `.dsh-claude-effort` reasoning slider:
  * - Header row: `"推理等级"` (`13sp` secondary ink) + directional animated value label (tinted along the effort ramp) + compact model/default action.
@@ -386,6 +422,7 @@ fun ComposerReasoningSlider(
     var selection by remember(model) { mutableStateOf(resolved) }
     var previousIndex by remember(model) { mutableIntStateOf(levels.indexOfFirst { it.id == resolved }.coerceAtLeast(0)) }
     var pending by remember(model) { mutableStateOf(false) }
+    val contact = remember(model, enabled) { ReasoningContact() }
     val initialIndex = levels.indexOfFirst { it.id == resolved }.takeIf { it >= 0 } ?: levels.lastIndex / 2
     val range = 0f..levels.lastIndex.coerceAtLeast(1).toFloat()
     var position by remember(model) { mutableFloatStateOf(initialIndex.toFloat()) }
@@ -612,7 +649,7 @@ fun ComposerReasoningSlider(
             value = position,
             onValueChange = { raw ->
                 settleJob?.cancel()
-                val clamped = raw.coerceIn(range)
+                val clamped = (contact.level ?: raw).coerceIn(range)
                 // Subtle magnetic detents (`Y(J)` in dsh-claude-style: U = 0.8 sin attraction toward step centers)
                 val span = levels.lastIndex.coerceAtLeast(1).toFloat()
                 val normalized = (clamped / span).coerceIn(0f, 1f) * span
@@ -626,7 +663,10 @@ fun ComposerReasoningSlider(
                 position = magnetic
                 preview(clamped.roundToInt())
             },
-            onValueChangeFinished = ::commit,
+            onValueChangeFinished = {
+                if (pending) contact.level?.let { preview(it.roundToInt()) }
+                commit()
+            },
             enabled = enabled,
             interactionSource = interactionSource,
             steps = 0,
@@ -635,6 +675,7 @@ fun ComposerReasoningSlider(
                 .fillMaxWidth()
                 .height(36.dp)
                 .testTag("reasoning-slider")
+                .then(if (enabled) Modifier.observeReasoningContact(contact, levels.lastIndex, rtl) else Modifier)
                 .onPreviewKeyEvent { event ->
                     val direction = when (event.key) {
                         Key.DirectionRight -> if (rtl) -1 else 1
@@ -704,7 +745,7 @@ fun ComposerReasoningSlider(
                 }
                 Box(
                     Modifier
-                        .size(width = 16.dp, height = 30.dp)
+                        .size(width = ReasoningKnobWidth, height = 30.dp)
                         .testTag("reasoning-thumb")
                         .graphicsLayer {
                             scaleX = knobScale
@@ -727,7 +768,7 @@ fun ComposerReasoningSlider(
                         .height(26.dp)
                 ) {
                     // Extend track by half knob width (8dp) on both sides so knob sits flush inside the 26dp rounded track
-                    val halfKnob = 8.dp.toPx()
+                    val halfKnob = ReasoningKnobWidth.toPx() / 2f
                     val trackLeft = -halfKnob
                     val trackRight = size.width + halfKnob
                     val trackWidth = trackRight - trackLeft
