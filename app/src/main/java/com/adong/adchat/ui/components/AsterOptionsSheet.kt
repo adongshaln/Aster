@@ -5,6 +5,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -16,6 +18,16 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.launch
+
+private val LocalSheetFinish = compositionLocalOf<((() -> Unit) -> Unit)?> { null }
+
+/** Run a destination change after the sheet has left, including during a gesture. */
+@Composable
+internal fun rememberSheetAction(action: () -> Unit): () -> Unit {
+    val finish = LocalSheetFinish.current
+    val latest by rememberUpdatedState(action)
+    return remember(finish) { { if (finish == null) latest() else finish { latest() } } }
+}
 
 /** A single scrollable options surface for compact screens, large fonts and keyboards. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -31,12 +43,16 @@ fun AsterOptionsSheet(
     val scope = rememberCoroutineScope()
     var dismissing by remember { mutableStateOf(false) }
     val latestOnDismiss by rememberUpdatedState(onDismiss)
-    fun dismissAnimated() {
-        if (dismissing) return
-        dismissing = true
-        scope.launch {
-            runCatching { sheetState.hide() }
-            latestOnDismiss()
+    val motion = LocalAsterMotionEnabled.current
+    val finish: (() -> Unit) -> Unit = remember(sheetState, motion) {
+        { action ->
+            if (!dismissing) {
+                dismissing = true
+                scope.launch {
+                    if (motion) runCatching { sheetState.hide() }
+                    action()
+                }
+            }
         }
     }
     ModalBottomSheet(
@@ -53,7 +69,7 @@ fun AsterOptionsSheet(
         dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
-            AsterSheetHeader(title, subtitle, headerIcon, ::dismissAnimated)
+            AsterSheetHeader(title, subtitle, headerIcon) { finish { latestOnDismiss() } }
         }
         Column(
             Modifier
@@ -66,7 +82,7 @@ fun AsterOptionsSheet(
                 .padding(top = 8.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            content()
+            CompositionLocalProvider(LocalSheetFinish provides finish) { content() }
         }
     }
 }

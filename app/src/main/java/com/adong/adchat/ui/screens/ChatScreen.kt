@@ -37,6 +37,7 @@ import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -115,6 +116,16 @@ fun ChatScreen(
     val composerFocusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val activeConversationId = vm.activeConversationId
+    var promptsOpen by rememberSaveable(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
+    if (promptsOpen && !vm.isTemporaryChat) {
+        PromptDesk(activeConversationId, vm.chatInput, onDismiss = { promptsOpen = false }) { text, wrapped ->
+            if (vm.activeConversationId == activeConversationId && !vm.isTemporaryChat) {
+                vm.updateChatInput(com.adong.adchat.data.promptDraft(vm.chatInput, text, wrapped))
+                composerFocusRequester.requestFocus()
+                keyboard?.show()
+            }
+        }
+    }
     val listState = key(activeConversationId) {
         val initialIndex = remember {
             androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
@@ -427,6 +438,7 @@ fun ChatScreen(
                         userName = vm.appConfig.userName,
                         draftTextProvider = emptyDraftProvider,
                         onProjects = onProjects.takeUnless { vm.isTemporaryChat },
+                        onPrompts = if (vm.isTemporaryChat) null else { { promptsOpen = true } },
                         onWrite = onWrite.takeUnless { vm.isTemporaryChat },
                         onCards = onCards.takeUnless { vm.isTemporaryChat },
                         onLibrary = onLibrary.takeUnless { vm.isTemporaryChat },
@@ -574,6 +586,7 @@ fun ChatScreen(
                 onAutoFollow = ::followNewReply,
                 onShowSwitcher = { if (vm.isTemporaryChat) showSwitcher = true else showTurnSwitcher = true },
                 onLibrary = onLibrary,
+                onPrompts = { promptsOpen = true },
                 onConfigure = if (isUnconfigured) onOpenSettings else null,
                 onShowIllustrationService = { showIllustrationService = true },
                 onShowContextDialog = { showContextDialog = true },
@@ -946,6 +959,7 @@ internal fun EmptyChat(
     projectName: String? = null,
     recent: com.adong.adchat.data.Conversation? = null,
     onContinue: (String) -> Unit = {},
+    onPrompts: (() -> Unit)? = null,
     onWrite: (() -> Unit)? = null,
     onCards: (() -> Unit)? = null,
     temporary: Boolean = false
@@ -1077,7 +1091,7 @@ internal fun EmptyChat(
                     if (hasModel) {
                         Spacer(Modifier.height(20.dp))
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 2) {
+                            verticalArrangement = Arrangement.spacedBy(10.dp), maxItemsInEachRow = 3) {
                             AsterPillButton(
                                 "一起想想",
                                 {
@@ -1096,6 +1110,8 @@ internal fun EmptyChat(
                                 compact = true,
                                 icon = Icons.Rounded.EditNote
                             )
+                            if (onPrompts != null) AsterPillButton("提示词", onPrompts,
+                                compact = true, icon = Icons.Rounded.Bookmarks)
                         }
                         if (onProjects != null && onLibrary != null) {
                             Spacer(Modifier.height(26.dp))

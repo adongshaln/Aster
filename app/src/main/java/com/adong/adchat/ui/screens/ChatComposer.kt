@@ -57,6 +57,7 @@ internal fun ChatBottomOverlay(
     onAutoFollow: () -> Unit,
     onShowSwitcher: () -> Unit,
     onLibrary: () -> Unit,
+    onPrompts: () -> Unit,
     onConfigure: (() -> Unit)?,
     onShowIllustrationService: () -> Unit,
     onShowContextDialog: () -> Unit,
@@ -178,7 +179,7 @@ internal fun ChatBottomOverlay(
                 }
             }
             ChatComposer(
-                vm = vm, onLibrary = onLibrary, onConfigure = onConfigure,
+                vm = vm, onLibrary = onLibrary, onPrompts = onPrompts, onConfigure = onConfigure,
                 skillScope = "adchat-${vm.activeConversationId ?: "new"}",
                 focusRequester = composerFocusRequester,
                 value = vm.chatInput,
@@ -342,6 +343,7 @@ private fun AskUserCard(
 private fun ChatComposer(
     vm: MainViewModel,
     onLibrary: () -> Unit,
+    onPrompts: () -> Unit,
     onConfigure: (() -> Unit)?,
     skillScope: String,
     focusRequester: FocusRequester,
@@ -477,6 +479,7 @@ private fun ChatComposer(
     } else if (showToolsSheet) {
         ChatToolsSheet(
             onTurn = { showToolsSheet = false; showTurn = true },
+            onPrompts = { showToolsSheet = false; onPrompts() },
             onLibrary = { showToolsSheet = false; onLibrary() },
             exclusiveSearch = vm.exclusiveSearch,
             skillScope = skillScope,
@@ -588,6 +591,7 @@ private fun ChatComposer(
 private fun ChatToolsSheet(
     onTurn: () -> Unit,
     onLibrary: () -> Unit,
+    onPrompts: () -> Unit,
     exclusiveSearch: Boolean,
     skillScope: String,
     profileName: String,
@@ -638,7 +642,7 @@ private fun ChatToolsSheet(
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         row.forEach { option ->
                             Column(Modifier.weight(1f).clip(AsterShape.content)
-                                .clickable(enabled = option.enabled, onClick = rememberAsterClick(option.action, option.enabled))
+                                .clickable(enabled = option.enabled, onClick = rememberAsterClick(rememberSheetAction(option.action), option.enabled))
                                 .padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(7.dp)) {
                                 Box(Modifier.size(46.dp).background(if (option.enabled) AccentSoft else SurfaceInset,
@@ -652,11 +656,13 @@ private fun ChatToolsSheet(
                 }
             }
         }
+        ConversationSheetAction(Icons.Rounded.Bookmarks, "提示词", true, rememberSheetAction(onPrompts),
+            Modifier.fillMaxWidth(), "常用模板 · 自定义填空")
         com.adong.adchat.ui.components.AsterSectionLabel("本轮调整")
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            ConversationSheetAction(Icons.Rounded.Hub, "模型", true, onModelClick,
+            ConversationSheetAction(Icons.Rounded.Hub, "模型", true, rememberSheetAction(onModelClick),
                 Modifier.weight(1f), model.ifBlank { "选择模型" })
-            ConversationSheetAction(Icons.Rounded.Psychology, "思考强度", reasoningSupported, onReasoningClick,
+            ConversationSheetAction(Icons.Rounded.Psychology, "思考强度", reasoningSupported, rememberSheetAction(onReasoningClick),
                 Modifier.weight(1f), if (reasoningSupported) "调整思考深度" else "当前模型不支持")
         }
         ComposerToolToggle(Icons.Rounded.TravelExplore, "联网搜索", "仅本次 · 回答时参考网页", webSearchEnabled, onWebSearchToggle)
@@ -666,83 +672,85 @@ private fun ChatToolsSheet(
         var advanced by remember { mutableStateOf(false) }
         AsterPillButton(if (advanced) "收起高级工具" else "高级工具 · 技能、世界书、插图与文风",
             { advanced = !advanced }, Modifier.fillMaxWidth(), icon = if (advanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore)
-        if (advanced) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Box(Modifier.weight(1f)) {
-                    SkillPickerEntry(skillScope, enabled = canPickDocuments)
-                }
-                ConversationSheetAction(
-                    icon = Icons.Rounded.Public,
-                    label = if (worldBookActive) "世界书 · 已挂载" else "世界书",
-                    enabled = true,
-                    onClick = onOpenWorldBook,
-                    modifier = Modifier.weight(1f),
-                    detail = worldBookSummary
-                )
-            }
-            com.adong.adchat.ui.components.AsterSectionLabel("会话插图")
-            ComposerToolToggle(
-                Icons.Rounded.Image, "剧情插图 · 实验", "仅此会话 · 每轮额外提炼一次并绘图一张\n$illustrationChannel · nai-diffusion-5-full",
-                illustrationsEnabled, onIllustrationsToggle
-            )
-            AsterPillButton(
-                text = "配置剧情插图服务",
-                icon = Icons.Rounded.Dns,
-                compact = true,
-                onClick = onConfigureIllustrationService,
-                modifier = Modifier.fillMaxWidth()
-            )
-            com.adong.adchat.ui.components.AsterSectionLabel("全局提示词与文风")
+        AsterReveal(advanced, label = "composer-advanced") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Surface(color = Surface, shape = AsterShape.card, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier
-                            .clickable(onClick = rememberAsterClick(onOpenPromptInjection))
-                            .heightIn(min = 68.dp)
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        val anyInjectionActive = promptInjectionEnabled || narrativeStylePackEnabled
-                        Box(
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) {
+                        SkillPickerEntry(skillScope, enabled = canPickDocuments)
+                    }
+                    ConversationSheetAction(
+                        icon = Icons.Rounded.Public,
+                        label = if (worldBookActive) "世界书 · 已挂载" else "世界书",
+                        enabled = true,
+                        onClick = onOpenWorldBook,
+                        modifier = Modifier.weight(1f),
+                        detail = worldBookSummary
+                    )
+                }
+                com.adong.adchat.ui.components.AsterSectionLabel("会话插图")
+                ComposerToolToggle(
+                    Icons.Rounded.Image, "剧情插图 · 实验", "仅此会话 · 每轮额外提炼一次并绘图一张\n$illustrationChannel · nai-diffusion-5-full",
+                    illustrationsEnabled, onIllustrationsToggle
+                )
+                AsterPillButton(
+                    text = "配置剧情插图服务",
+                    icon = Icons.Rounded.Dns,
+                    compact = true,
+                    onClick = onConfigureIllustrationService,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                com.adong.adchat.ui.components.AsterSectionLabel("全局提示词与文风")
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Surface(color = Surface, shape = AsterShape.card, modifier = Modifier.fillMaxWidth()) {
+                        Row(
                             Modifier
-                                .size(36.dp)
-                                .clip(AsterShape.icon)
-                                .background(if (anyInjectionActive) AccentSoft else SurfaceInset),
-                            contentAlignment = Alignment.Center
+                                .clickable(onClick = rememberAsterClick(onOpenPromptInjection))
+                                .heightIn(min = 68.dp)
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Rounded.AutoAwesome,
-                                null,
-                                Modifier.size(19.dp),
-                                tint = if (anyInjectionActive) AccentInk else MutedInk
-                            )
+                            val anyInjectionActive = promptInjectionEnabled || narrativeStylePackEnabled
+                            Box(
+                                Modifier
+                                    .size(36.dp)
+                                    .clip(AsterShape.icon)
+                                    .background(if (anyInjectionActive) AccentSoft else SurfaceInset),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    Icons.Rounded.AutoAwesome,
+                                    null,
+                                    Modifier.size(19.dp),
+                                    tint = if (anyInjectionActive) AccentInk else MutedInk
+                                )
+                            }
+                            Spacer(Modifier.width(11.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    when {
+                                        promptInjectionEnabled && narrativeStylePackEnabled ->
+                                            "提示词注入 · $promptInjectionStrategy（$promptInjectionCount 项 + 文风包）"
+                                        promptInjectionEnabled ->
+                                            "提示词注入 · $promptInjectionStrategy（$promptInjectionCount 项）"
+                                        narrativeStylePackEnabled ->
+                                            "提示词按需注入 · 核心文风包已独立开启"
+                                        else ->
+                                            "提示词按需注入"
+                                    },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Ink,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "点击配置策略、穿插深度、组装预览与自动容错",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MutedInk,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            AsterSwitch(checked = promptInjectionEnabled, onCheckedChange = onPromptInjectionToggle)
                         }
-                        Spacer(Modifier.width(11.dp))
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                when {
-                                    promptInjectionEnabled && narrativeStylePackEnabled ->
-                                        "提示词注入 · $promptInjectionStrategy（$promptInjectionCount 项 + 文风包）"
-                                    promptInjectionEnabled ->
-                                        "提示词注入 · $promptInjectionStrategy（$promptInjectionCount 项）"
-                                    narrativeStylePackEnabled ->
-                                        "提示词按需注入 · 核心文风包已独立开启"
-                                    else ->
-                                        "提示词按需注入"
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Ink,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            Text(
-                                "点击配置策略、穿插深度、组装预览与自动容错",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MutedInk,
-                                lineHeight = 16.sp
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
-                        AsterSwitch(checked = promptInjectionEnabled, onCheckedChange = onPromptInjectionToggle)
                     }
                 }
             }

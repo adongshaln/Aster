@@ -113,7 +113,7 @@ internal fun HomeStart(
             Text(detail, style = MaterialTheme.typography.bodyMedium, color = MutedInk)
             Spacer(Modifier.height(6.dp))
         }
-        AsterPillButton("开始连接", { guide = false; connect() }, primary = true, modifier = Modifier.fillMaxWidth())
+        AsterPillButton("开始连接", rememberSheetAction { guide = false; connect() }, primary = true, modifier = Modifier.fillMaxWidth())
     }
 }
 
