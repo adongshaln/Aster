@@ -393,16 +393,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         keyReentryWarning = null
     }
 
-    var drawPrompt by mutableStateOf("")
-    var imageSize by mutableStateOf("1024x1024")
-    var imageStyle by mutableStateOf("原始")
+    private val studioLazy = lazy { StudioShelf(application, viewModelScope) }
+    internal val studio: StudioShelf by studioLazy
+    private var translationPrompt by mutableStateOf("")
+    private var translationSize by mutableStateOf("1024x1536")
+    var drawPrompt: String
+        get() = if (imageWorkflow == ImageWorkflow.MangaTranslation) translationPrompt else studio.draft.prompt
+        set(value) {
+            if (imageWorkflow == ImageWorkflow.MangaTranslation) translationPrompt = value
+            else studio.update(studio.draft.copy(prompt = value))
+        }
+    var imageSize: String
+        get() = if (imageWorkflow == ImageWorkflow.MangaTranslation) translationSize else studio.draft.size
+        set(value) {
+            if (imageWorkflow == ImageWorkflow.MangaTranslation) translationSize = value
+            else studio.update(studio.draft.copy(size = value))
+        }
+    var imageStyle: String
+        get() = if (imageWorkflow == ImageWorkflow.MangaTranslation) "原始" else studio.draft.style
+        set(value) {
+            if (imageWorkflow == ImageWorkflow.Standard) studio.update(studio.draft.copy(style = value))
+        }
     var imageWorkflow by mutableStateOf(ImageWorkflow.Standard)
         private set
     var mangaTranslationTarget by mutableStateOf(MangaTranslationTarget.SimplifiedChinese)
         private set
-    val referenceImages = mutableStateListOf<ReferenceImageAttachment>()
-    private val referenceImageInputs = linkedMapOf<String, ReferenceImageInput>()
-    private val referenceAnalysisInputs = linkedMapOf<String, ReferenceImageInput>()
+    private class CanvasReferences {
+        val selected = mutableStateListOf<ReferenceImageAttachment>()
+        val originals = linkedMapOf<String, ReferenceImageInput>()
+        val analysis = linkedMapOf<String, ReferenceImageInput>()
+    }
+    private val drawingReferences = CanvasReferences()
+    private val translationReferences = CanvasReferences()
+    private val currentReferences get() = if (imageWorkflow == ImageWorkflow.Standard) drawingReferences else translationReferences
+    val referenceImages get() = currentReferences.selected
+    private val referenceImageInputs get() = currentReferences.originals
+    private val referenceAnalysisInputs get() = currentReferences.analysis
     var isReferenceLoading by mutableStateOf(false)
         private set
     var generatingConversationId by mutableStateOf<String?>(null)
@@ -523,9 +549,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         get() = MangaTranslationPrompt.build(mangaTranslationTarget)
 
     fun activateMangaTranslation(target: MangaTranslationTarget = mangaTranslationTarget) {
+        if (isReferenceLoading) return
+        if (studioLazy.isInitialized()) studio.flush()
         mangaTranslationTarget = target
         imageWorkflow = ImageWorkflow.MangaTranslation
-        imageStyle = "原始"
         imageSize = referenceImages.firstOrNull()?.let { canvasSizeForReference(it.width, it.height) } ?: "1024x1536"
         drawPrompt = MangaTranslationPrompt.build(target)
         imageError = null
@@ -541,19 +568,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun exitMangaTranslation() {
-        val preset = MangaTranslationPrompt.build(mangaTranslationTarget)
-        if (drawPrompt.trim() == preset.trim()) drawPrompt = ""
-        if (referenceImages.size > MAX_REFERENCE_IMAGES) {
-            referenceImages.drop(MAX_REFERENCE_IMAGES).forEach {
-                referenceImageInputs.remove(it.id)
-                referenceAnalysisInputs.remove(it.id)
-            }
-            while (referenceImages.size > MAX_REFERENCE_IMAGES) referenceImages.removeAt(referenceImages.lastIndex)
-        }
+        if (isReferenceLoading) return
         imageWorkflow = ImageWorkflow.Standard
-        imageStyle = "原始"
         imageError = null
-        notice = "已返回普通绘图"
+        notice = if (studio.draft.prompt.isNotBlank()) "已恢复绘图草稿" else "已返回普通绘图"
+    }
+
+    internal fun useStudioDraft(draft: StudioDraft) {
+        if (isReferenceLoading) return
+        imageWorkflow = ImageWorkflow.Standard
+        studio.update(draft)
+        imageError = null
     }
 
     fun modelsFor(profileId: String): List<ApiModel> = modelCache[profileId] ?: profiles.firstOrNull { it.id == profileId }?.cachedModels.orEmpty()
@@ -2391,6 +2416,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     /** Publishing new rows must leave the selected conversation, unsent input and scroll anchor alone. */
     internal fun acceptRestored(copies: List<Conversation>) {
+        if (studioLazy.isInitialized()) studio.reload(getApplication())
         if (copies.isEmpty()) return
         val existing = conversations.mapTo(hashSetOf()) { it.id }
         val incoming = copies.filter { it.id !in existing }.map { chat ->
@@ -2750,17 +2776,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             imageError = "请先选择已连接的绘图服务和模型"
             return
         }
-        val requestedReferences = retry?.references ?: referenceImages.toList()
-        if (requestedReferences.any { it !in referenceImages || it.id !in referenceImageInputs }) {
+        // A retry belongs to its original canvas even after switching workspaces.
+        val source = if (mangaTranslation) translationReferences else drawingReferences
+        val requestedReferences = retry?.references ?: source.selected.toList()
+        if (requestedReferences.any { it !in source.selected || it.id !in source.originals }) {
             imageError = "原参考图已变更，请检查当前画布后重新提交"
             return
         }
         val selectedPages = requestedReferences.mapNotNull { attachment ->
-            referenceImageInputs[attachment.id]?.let { input ->
+            source.originals[attachment.id]?.let { input ->
                 SelectedReferencePage(
                     attachment = attachment,
                     input = input,
-                    analysisInput = referenceAnalysisInputs[attachment.id] ?: input
+                    analysisInput = source.analysis[attachment.id] ?: input
                 )
             }
         }
@@ -3074,18 +3102,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun reuseImagePrompt(image: GeneratedImage) {
-        imageSize = image.size
-        if (image.style == "漫画翻译") {
-            imageWorkflow = ImageWorkflow.MangaTranslation
-            mangaTranslationTarget = MangaTranslationPrompt.detectTarget(image.prompt)
-            drawPrompt = MangaTranslationPrompt.build(mangaTranslationTarget)
-            imageStyle = "原始"
-        } else {
-            imageWorkflow = ImageWorkflow.Standard
-            drawPrompt = image.prompt
-            imageStyle = image.style
+        if (isReferenceLoading) {
+            notice = "请等待参考图读取完成"
+            return
         }
-        notice = "\u5df2\u8f7d\u5165\u8fd9\u5f20\u4f5c\u54c1\u7684\u521b\u4f5c\u53c2\u6570"
+        if (image.style == "漫画翻译") {
+            activateMangaTranslation(MangaTranslationPrompt.detectTarget(image.prompt))
+        } else {
+            useStudioDraft(StudioDraft(image.prompt, image.size, image.style))
+        }
+        notice = "已载入创作参数，请核对参考图后再提交"
     }
 
     fun fetchArtworkOriginal(image: GeneratedImage) {
@@ -3788,6 +3814,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        if (studioLazy.isInitialized()) studio.flush()
         stashCurrentDraft()
         sessionSaveJob?.cancel()
         if (conversationsLoaded) synchronized(sessionSaveLock) {

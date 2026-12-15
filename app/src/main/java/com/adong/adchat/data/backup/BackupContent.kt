@@ -7,7 +7,7 @@ import java.util.UUID
 
 internal enum class BackupSection(val title: String, val detail: String) {
     Chats("对话记录", "问答、思考、标签、引用与生成的文本文件"),
-    Writing("项目和文稿", "项目资料、文稿历史版本和已存草稿"),
+    Writing("项目和文稿", "项目、文稿版本、写作草稿与创作配方"),
     Roleplay("剧情与角色", "剧情消息、候选回复、已保存的角色卡和世界书"),
     Prompts("提示词", "个人模板和收藏标记")
 }
@@ -24,11 +24,12 @@ internal data class BackupContent(
     val cards: List<RpConfig> = emptyList(),
     val books: List<RpLorebook> = emptyList(),
     val prompts: PromptCollection = PromptCollection(),
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val recipes: List<StudioDraft> = emptyList()
 ) {
     val counts get() = listOf(
         "对话" to chats.size, "项目" to projects.size, "文稿" to works.size,
-        "写作草稿" to drafts.size, "剧情" to sessions.size, "角色卡" to cards.size,
+        "写作草稿" to drafts.size, "创作配方" to recipes.size, "剧情" to sessions.size, "角色卡" to cards.size,
         "世界书" to books.size, "个人提示词" to prompts.mine.size, "提示词收藏" to prompts.pinned.size
     ).filter { it.second > 0 }
 
@@ -37,6 +38,8 @@ internal data class BackupContent(
         fun ids(values: List<String>) = require(values.distinct().size == values.size && values.all {
             it.isNotBlank() && it.length <= 256
         }) { "备份中有重复或无效的记录编号" }
+        require(recipes.size <= 24 && recipes.all { it.prompt.isNotBlank() && it.prompt.length <= 16_000 &&
+            it.style.length <= 64 && it.size.length <= 32 })
         ids(chats.map { it.id })
         ids(projects.map { it.id })
         ids(works.map { it.header.id })

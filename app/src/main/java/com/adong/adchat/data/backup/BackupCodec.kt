@@ -33,6 +33,7 @@ internal class BackupCodec(private val conversations: ConversationStore) {
                     .putOpt("project", h.projectId).put("base", h.baseRevision).put("title", h.title)
                     .put("text", draft.text).put("changed", h.changedAt))
             }
+            snapshot.recipes.forEach { add("recipe", it.encode()) }
             snapshot.cards.forEach { add("card", it.copy(userPersona = "", presetId = null).toJson()) }
             snapshot.books.forEach { add("book", it.toJson()) }
             snapshot.sessions.forEach { add("session", it.portable().toJson()) }
@@ -47,6 +48,7 @@ internal class BackupCodec(private val conversations: ConversationStore) {
         val works = mutableListOf<BackedUpWork>()
         val drafts = mutableListOf<WritingDraft>()
         val cards = mutableListOf<RpConfig>()
+        val recipes = mutableListOf<StudioDraft>()
         val books = mutableListOf<RpLorebook>()
         val sessions = mutableListOf<RpSession>()
         var prompts: PromptCollection? = null
@@ -92,6 +94,7 @@ internal class BackupCodec(private val conversations: ConversationStore) {
                         value.opt("project") as? String, value.getString("title"), text.length, value.getLong("changed"))
                     drafts.add(WritingDraft(header, text))
                 }
+                "recipe" -> recipes.add(StudioDraft.read(value))
                 "card" -> cards.add(RpConfig.fromJson(value))
                 "book" -> {
                     value.getString("id")
@@ -110,6 +113,6 @@ internal class BackupCodec(private val conversations: ConversationStore) {
         }
         require(current == null && created != null && prompts != null) { "备份缺少必要内容" }
         return BackupContent(chats, links, projects, works, drafts, sessions, cards, books,
-            checkNotNull(prompts), checkNotNull(created)).also { it.validate() }
+            checkNotNull(prompts), checkNotNull(created), recipes).also { it.validate() }
     }
 }

@@ -42,6 +42,7 @@ internal class BackupRepository(context: Context, private val roleplay: RpStore)
             chats = selectedChats, links = links, works = works, drafts = drafts,
             projects = if (writing) projects.projects.toList() else emptyList(),
             sessions = sessions,
+            recipes = if (writing) StudioShelf.readSaved(app) else emptyList(),
             cards = if (rp) cards.list().map { checkNotNull(cards.load(it.id)) } else emptyList(),
             books = if (rp) books.list() else emptyList(),
             prompts = if (BackupSection.Prompts in sections) prompts.load() else PromptCollection()
@@ -58,6 +59,9 @@ internal class BackupRepository(context: Context, private val roleplay: RpStore)
     fun restore(snapshot: BackupContent): BackupContent = synchronized(importLock) {
         val items = snapshot.independentCopies()
         val merged = if (items.prompts == PromptCollection()) null else mergePrompts(prompts.load(), items.prompts)
+        val previousRecipes = if (items.recipes.isNotEmpty()) StudioShelf.readSaved(app) else emptyList()
+        val nextRecipes = (items.recipes + previousRecipes).distinct()
+        require(nextRecipes.size <= 24) { "合并后创作配方超过 24 份，请先整理本机配方" }
         if (items.sessions.isNotEmpty()) {
             roleplay.flush()
             check(!roleplay.isClosed && !roleplay.saveFailed.value)
@@ -106,6 +110,10 @@ internal class BackupRepository(context: Context, private val roleplay: RpStore)
                     }
                     conversations.appendCopies(items.chats)
                     undo += { items.chats.forEach { conversations.deleteConversationFile(it.id) } }
+                    if (nextRecipes != previousRecipes) {
+                        undo += { StudioShelf.replaceSaved(app, previousRecipes) }
+                        StudioShelf.replaceSaved(app, nextRecipes)
+                    }
                     if (merged != null) prompts.save(merged)
                 } catch (failure: Exception) {
                     for (remove in undo.asReversed()) {

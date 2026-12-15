@@ -325,7 +325,7 @@ private fun BackupSummary(model: BackupModel, page: TransferStep) {
     }
     Text(when (page) {
         TransferStep.Save -> "文件已加密，选择位置后才会写入。"
-        TransferStep.Review -> "将以下内容作为副本添加。重复恢复会产生多份记录。"
+        TransferStep.Review -> "将以下内容作为副本添加。重复恢复会产生多份记录，相同创作配方只保留一份。"
         else -> model.receipt
     }, style = MaterialTheme.typography.titleMedium, color = Ink)
     Text("备份时间 · $date", color = MutedInk, style = MaterialTheme.typography.bodyMedium)

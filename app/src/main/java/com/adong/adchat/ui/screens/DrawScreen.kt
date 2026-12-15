@@ -85,6 +85,8 @@ import coil.size.Size
 import kotlin.math.abs
 import com.adong.adchat.BuildConfig
 import com.adong.adchat.data.ArtworkCollection
+import com.adong.adchat.data.StudioDraft
+import com.adong.adchat.data.hasValidBaseUrl
 import com.adong.adchat.data.GeneratedImage
 import com.adong.adchat.data.ReferenceImageAttachment
 import com.adong.adchat.data.groupArtworkCollections
@@ -154,6 +156,30 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     val activeTasks = vm.activeImageTasks
     var observedImageCount by remember { mutableIntStateOf(vm.images.size) }
     var promptFocused by remember { mutableStateOf(false) }
+    var showRecipes by rememberSaveable { mutableStateOf(false) }
+    var replacement by remember { mutableStateOf<StudioDraft?>(null) }
+    val animated = LocalAsterMotionEnabled.current
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_STOP) { vm.studio.flush() }
+    DisposableEffect(vm) { onDispose { vm.studio.flush() } }
+    fun revealCanvas() {
+        focus.clearFocus()
+        scope.launch { if (animated) listState.animateScrollToItem(2) else listState.scrollToItem(2) }
+    }
+    fun useDraft(next: StudioDraft) {
+        if (vm.isReferenceLoading) return vm.showNotice("请等待参考图读取完成")
+        val current = vm.studio.draft
+        if (current.prompt.isNotBlank() && current != next) replacement = next
+        else {
+            vm.useStudioDraft(next)
+            revealCanvas()
+        }
+    }
+    fun reuse(image: GeneratedImage) {
+        if (image.style == "漫画翻译") {
+            vm.reuseImagePrompt(image)
+            revealCanvas()
+        } else useDraft(StudioDraft(image.prompt, image.size, image.style))
+    }
     var expandedSeriesIds by rememberSaveable(stateSaver = StringSetSaver) { mutableStateOf(emptySet<String>()) }
     var seriesSaveProgress by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     val allCollections by remember(vm) { derivedStateOf { groupArtworkCollections(vm.images.toList()) } }
@@ -247,7 +273,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                     focus.clearFocus()
                     if (enabled) {
                         vm.activateMangaTranslation()
-                        scope.launch { listState.animateScrollToItem(2) }
+                        revealCanvas()
                     } else {
                         vm.exitMangaTranslation()
                     }
@@ -258,6 +284,8 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             PromptStudio(
                 prompt = vm.drawPrompt,
                 onPrompt = { vm.drawPrompt = it },
+                onIdeas = { focus.clearFocus(); showRecipes = true },
+                onUseDraft = ::useDraft,
                 onPromptFocusChanged = { promptFocused = it },
                 size = vm.imageSize,
                 onSize = { vm.imageSize = it },
@@ -316,10 +344,14 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                 if (!gallerySearch) { galleryQuery = ""; galleryFilter = 0; focus.clearFocus() }
                             })
                     }
-                    if (gallerySearch) {
+                    AsterReveal(gallerySearch, label = "gallery-search") {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         LibrarySearch(galleryQuery, { galleryQuery = it }, "搜索描述、风格或模型",
                             listOf("全部", "绘图", "漫画翻译"), galleryFilter, { galleryFilter = it })
-                        if (galleryCollections.isEmpty()) Text("没有匹配的作品", color = MutedInk)
+                        AsterReveal(galleryCollections.isEmpty(), label = "gallery-empty") {
+                            Text("没有匹配的作品", color = MutedInk)
+                        }
+                        }
                     }
                 }
             }
@@ -360,13 +392,10 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                                     }
                                 }
                             },
-                            onReuse = {
-                                vm.reuseImagePrompt(image)
-                                scope.launch { listState.animateScrollToItem(2) }
-                            },
+                            onReuse = { reuse(image) },
                             onReference = {
                                 vm.addReferenceImage(Uri.parse(image.source))
-                                scope.launch { listState.animateScrollToItem(2) }
+                                revealCanvas()
                             },
                             fetchingOriginal = vm.isFetchingOriginal(image.id),
                             onFetchOriginal = { vm.fetchArtworkOriginal(image) },
@@ -405,9 +434,27 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                 }
             }
             ToolPanes(paneWidth, listState, resultState, editor, results) {
-                DrawGenerateBar(vm, onGenerate = { focus.clearFocus(); vm.generateImage() })
+                DrawGenerateBar(vm, onGenerate = {
+                    focus.clearFocus()
+                    when {
+                        !vm.imageProfile.hasValidBaseUrl() || vm.imageProfile.missingCredential -> onOpenSettings()
+                        vm.imageProfile.imageModel.isBlank() -> showSwitcher = true
+                        vm.imageWorkflow == ImageWorkflow.MangaTranslation && (vm.mangaAnalysisProfile.mangaAnalysisModel.isBlank() ||
+                            vm.mangaAnalysisProfile.missingCredential) -> showAnalysisSwitcher = true
+                        else -> vm.generateImage()
+                    }
+                })
             }
         }
+    }
+    if (showRecipes) StudioRecipes(vm.studio, ::useDraft) { showRecipes = false }
+    replacement?.let { next ->
+        AdConfirmDialog("替换绘图草稿？", "将载入「${next.prompt.take(44)}」的描述、比例与风格。参考图不会改变。",
+            "载入", "保留当前", Icons.Rounded.Palette, {
+                replacement = null
+                vm.useStudioDraft(next)
+                revealCanvas()
+            }, { replacement = null })
     }
     if (showSwitcher) {
         QuickModelSwitcher(
@@ -426,11 +473,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
             originRect = originRect,
             onDismiss = { selectedArtwork = null },
             onSave = { vm.saveImageToGallery(image) },
-            onReuse = {
-                vm.reuseImagePrompt(image)
-                selectedArtwork = null
-                scope.launch { listState.animateScrollToItem(2) }
-            },
+            onReuse = { selectedArtwork = null; reuse(image) },
             onShare = {
                 scope.launch {
                     shareArtworkImage(context, image.source, image.prompt).onFailure {
@@ -503,6 +546,10 @@ private fun DrawGenerateBar(vm: MainViewModel, onGenerate: () -> Unit) {
                 AsterPrimaryButton(
                     text = when {
                         !vm.canStartImageTask -> "并发任务已满"
+                        ready && (!vm.imageProfile.hasValidBaseUrl() || vm.imageProfile.missingCredential) -> "连接绘图服务"
+                        ready && vm.imageProfile.imageModel.isBlank() -> "选择绘图模型"
+                        ready && manga && (vm.mangaAnalysisProfile.mangaAnalysisModel.isBlank() ||
+                            vm.mangaAnalysisProfile.missingCredential) -> "选择剧情分析模型"
                         vm.activeImageTaskCount > 0 -> "提交下一批 · ${vm.activeImageCount}/${vm.maxConcurrentImageCount} 张"
                         manga -> "开始翻译漫画"
                         else -> "开始生成"
@@ -560,6 +607,8 @@ private fun MangaTranslationToggle(
 private fun PromptStudio(
     prompt: String,
     onPrompt: (String) -> Unit,
+    onIdeas: () -> Unit,
+    onUseDraft: (StudioDraft) -> Unit,
     onPromptFocusChanged: (Boolean) -> Unit,
     size: String,
     onSize: (String) -> Unit,
@@ -598,9 +647,10 @@ private fun PromptStudio(
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("描述画面", style = MaterialTheme.typography.titleMedium, color = Ink)
                     Spacer(Modifier.weight(1f))
-                    if (prompt.isNotBlank()) {
-                        Text("${prompt.length} 字", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                    AsterReveal(prompt.isNotBlank(), label = "studio-length") {
+                        Text("${prompt.length} 字符", color = MutedInk, style = MaterialTheme.typography.labelMedium)
                     }
+                    AsterIconButton(Icons.Rounded.Bookmarks, "创作配方", onIdeas, enabled = !referenceLoading, tint = AccentInk)
                 }
                 Spacer(Modifier.height(9.dp))
                 AsterTextField(
@@ -617,10 +667,17 @@ private fun PromptStudio(
                     containerColor = Surface,
                     shape = AsterShape.card
                 )
+                AsterReveal(prompt.isBlank(), label = "studio-ideas") {
+                    Column {
+                        Spacer(Modifier.height(14.dp))
+                        StudioIdeas(onUseDraft)
+                    }
+                }
                 Spacer(Modifier.height(16.dp))
             }
         }
-        if (referenceImages.isNotEmpty()) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        AsterReveal(referenceImages.isNotEmpty(), label = "selected-references") {
+            Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(if (mangaTranslation) "漫画原图" else "参考图 · 可选", color = MutedInk, style = MaterialTheme.typography.labelMedium)
             Spacer(Modifier.weight(1f))
             Text(
@@ -629,7 +686,7 @@ private fun PromptStudio(
                 style = MaterialTheme.typography.labelMedium
             )
         }
-        if (referenceImages.isNotEmpty()) Spacer(Modifier.height(8.dp))
+        }
         Column(
             Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)

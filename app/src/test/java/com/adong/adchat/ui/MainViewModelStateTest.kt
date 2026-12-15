@@ -945,6 +945,34 @@ class MainViewModelStateTest {
         assertEquals("草稿二", drafts.load().drafts[second.id])
     }
 
+    @Test fun drawingAndTranslationHaveSeparateCanvasesAndOnlyRecoverTextOnRestart() {
+        val vm = createViewModel()
+        val drawing = com.adong.adchat.data.StudioDraft("晚霞里的港口", "1536x1024", "电影")
+        vm.useStudioDraft(drawing)
+        val image = com.adong.adchat.data.ReferenceImageAttachment(uri = "content://test/sea", name = "sea", size = 1L)
+        vm.referenceImages.add(image)
+        assertTrue(vm.studio.save())
+        assertFalse(vm.studio.save())
+        vm.activateMangaTranslation()
+        assertTrue(vm.referenceImages.isEmpty())
+        repeat(7) { vm.referenceImages.add(image.copy(id = "manga-$it")) }
+        vm.exitMangaTranslation()
+        assertEquals(listOf(image), vm.referenceImages.toList())
+        assertEquals(drawing.prompt, vm.drawPrompt)
+        assertEquals(drawing.style, vm.imageStyle)
+        assertEquals(drawing.size, vm.imageSize)
+        vm.activateMangaTranslation()
+        assertEquals(7, vm.referenceImages.size)
+        assertEquals("manga-6", vm.referenceImages.last().id)
+        stores.last().clear()
+        val next = createViewModel()
+        assertEquals(drawing, next.studio.draft)
+        assertEquals(listOf(drawing), next.studio.saved)
+        assertTrue(next.referenceImages.isEmpty())
+        next.studio.remove(drawing)
+        assertTrue(next.studio.saved.isEmpty())
+    }
+
     private fun savedConversationWithDraft(): Conversation {
         val conversation = Conversation(
             id = "historical-route", title = "历史会话", profileId = "test", model = "historical-model",
