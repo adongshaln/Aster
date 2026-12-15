@@ -20,7 +20,7 @@ FILES = (
     (96, "5.3.1", "rollback/Aster-v5.3.1.apk",
      "ef149f445d070351884f1b11a03e067d6dc3ee38d7cffccd48f8075035e9cc25"),
     (97, "6.0.0", "local/Aster-v6.0.0.apk",
-     "8d7bb70df976e66808c13db09b8e65131d1b0da91ab0388875cf802986eb669d"),
+     "25bae6830b02499c9dde82c51bdc932b7b9fc24c2ef66f331d95e8fb71cf0697"),
     (98, "5.3.1-recovery.98", "rollback/Aster-recovery-5.3.1-98.apk",
      "65824f28c4f21fda097204822217ec296d3bd17ca4e9473e1c512a83767e9ecc"),
 )
