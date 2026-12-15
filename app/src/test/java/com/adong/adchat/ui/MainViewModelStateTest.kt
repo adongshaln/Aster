@@ -1125,6 +1125,24 @@ class MainViewModelStateTest {
         assertEquals(listOf(doc), state.afterSend().documents)
     }
 
+    @Test fun legacyBillingRowsRetainTheirOriginalUnitThroughDisplayChangesAndRestart() {
+        val prefs = application.getSharedPreferences("adchat_api_config", 0)
+        val old = JSONObject(prefs.getString("appConfigV2", null)!!)
+        old.remove("customBillingCurrency")
+        old.put("billingCurrency", "USD").put("customBillingRows", org.json.JSONArray().put("local|2|1|3"))
+        prefs.edit().putString("appConfigV2", old.toString()).commit()
+        val vm = createViewModel()
+        assertEquals("USD", vm.appConfig.customBillingCurrency)
+        vm.setBillingCurrency("OFF")
+        vm.setBillingCurrency("CNY")
+        val config = ConfigStore(application).load()
+        assertEquals("USD", config.customBillingCurrency)
+        assertEquals("CNY", config.billingCurrency)
+        assertEquals(listOf("local|2|1|3"), config.customBillingRows)
+        vm.setCustomBillingRows(listOf("local|7|2|9"), "CNY")
+        assertEquals("CNY", ConfigStore(application).load().customBillingCurrency)
+    }
+
     @Test fun serviceCertificateDoesNotFollowCopiesImportsOrAddressChanges() {
         val vm = createViewModel()
         val origin = "https://example.org"

@@ -435,8 +435,8 @@ fun ChatScreen(
                         modifier = Modifier.fillMaxSize().testTag("chat-welcome").padding(bottom = composerClearance + clawdExtraClearance)
                     )
                 } else {
-                    val customBillingRows = remember(vm.appConfig.customBillingRows) {
-                        com.adong.adchat.data.CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
+                    val customBillingRows = remember(vm.appConfig.customBillingRows, vm.appConfig.customBillingCurrency) {
+                        com.adong.adchat.data.CustomBillingTable.parseTable(vm.appConfig.customBillingRows, vm.appConfig.customBillingCurrency)
                     }
                     val billingCurrency = vm.appConfig.billingCurrency
                     LinkConfirm {

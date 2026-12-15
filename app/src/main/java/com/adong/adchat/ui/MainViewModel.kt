@@ -959,10 +959,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         persist()
     }
 
-    fun setCustomBillingRows(rows: List<String>) {
+    fun setCustomBillingRows(rows: List<String>, currency: String) {
         val cleaned = rows.map(String::trim).filter(String::isNotBlank).take(CUSTOM_BILLING_ROWS_MAX)
-        if (appConfig.customBillingRows == cleaned) return
-        appConfig = appConfig.copy(customBillingRows = cleaned)
+        val unit = if (currency == BILLING_CURRENCY_USD) BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY
+        if (appConfig.customBillingRows == cleaned && appConfig.customBillingCurrency == unit) return
+        appConfig = appConfig.copy(customBillingRows = cleaned, customBillingCurrency = unit)
         persist()
     }
 

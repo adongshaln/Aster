@@ -93,7 +93,8 @@ data class CustomBillingRow(
     val model: String,
     val input: Double?,
     val cacheRead: Double?,
-    val output: Double?
+    val output: Double?,
+    val currency: String? = null
 )
 
 object CustomBillingTable {
@@ -108,7 +109,7 @@ object CustomBillingTable {
     private fun parseRate(text: String): Double? {
         if (text.isBlank()) return null
         val v = text.toDoubleOrNull() ?: return null
-        return if (v.isFinite() && v >= 0.0) v else null
+        return if (v.isFinite() && v >= 0.0 && (v * Long.MAX_VALUE * 100).isFinite()) v else null
     }
 
     fun parseRow(entry: String): CustomBillingRow? {
@@ -123,8 +124,8 @@ object CustomBillingTable {
         )
     }
 
-    fun parseTable(entries: List<String>): List<CustomBillingRow> =
-        entries.mapNotNull(::parseRow)
+    fun parseTable(entries: List<String>, sourceCurrency: String? = null): List<CustomBillingRow> =
+        entries.mapNotNull { parseRow(it)?.copy(currency = sourceCurrency) }
 
     fun modelKey(modelId: String): String? {
         val raw = modelId.trim().lowercase(Locale.ROOT)
@@ -360,7 +361,9 @@ object OfficialModelPrices {
         customRows: List<CustomBillingRow> = emptyList(),
         customCurrency: String = BILLING_CURRENCY_CNY
     ): UsagePriceEstimate? {
-        val custom = CustomBillingTable.rowFor(customRows, usage.model)
+        val custom = CustomBillingTable.rowFor(customRows, usage.model)?.takeIf {
+            it.input != null || it.output != null || it.cacheRead != null
+        }
         val basePrice = priceFor(usage.model, date)
         if (basePrice == null && custom == null) return null
 
@@ -371,49 +374,29 @@ object OfficialModelPrices {
         val output = usage.outputTokens.coerceAtLeast(0)
         val million = 1_000_000.0
 
-        if (custom != null) {
-            val factorToUsd = if (customCurrency == BILLING_CURRENCY_CNY) 1.0 / USD_TO_CNY else 1.0
-            val factorToCny = if (customCurrency == BILLING_CURRENCY_CNY) 1.0 else USD_TO_CNY
-            val baseIn = basePrice?.inputFor(customCurrency) ?: PriceRange(0.0)
-            val baseCache = basePrice?.cachedInputFor(customCurrency) ?: baseIn
-            val baseWrite = basePrice?.cacheWriteFor(customCurrency) ?: baseIn
-            val baseOut = basePrice?.outputFor(customCurrency) ?: PriceRange(0.0)
-
-            val effIn = custom.input?.let { PriceRange(it) } ?: baseIn
-            val effCache = custom.cacheRead?.let { PriceRange(it) } ?: baseCache
-            val effWrite = custom.input?.let { PriceRange(it) } ?: baseWrite
-            val effOut = custom.output?.let { PriceRange(it) } ?: baseOut
-
-            if (effIn.high == 0.0 && effOut.high == 0.0) return null
-
-            val lowInCustom = (regular * effIn.low + cached * effCache.low + cacheWrite * effWrite.low + output * effOut.low) / million
-            val highInCustom = (regular * effIn.high + cached * effCache.high + cacheWrite * effWrite.high + output * effOut.high) / million
-
-            val resolvedPrice = basePrice ?: OfficialModelPrice(
-                id = custom.model,
-                name = custom.model,
-                input = PriceRange(effIn.low * factorToUsd, effIn.high * factorToUsd),
-                cachedInput = PriceRange(effCache.low * factorToUsd, effCache.high * factorToUsd),
-                cacheWrite = PriceRange(effWrite.low * factorToUsd, effWrite.high * factorToUsd),
-                output = PriceRange(effOut.low * factorToUsd, effOut.high * factorToUsd),
-                inputCny = PriceRange(effIn.low * factorToCny, effIn.high * factorToCny),
-                cachedInputCny = PriceRange(effCache.low * factorToCny, effCache.high * factorToCny),
-                cacheWriteCny = PriceRange(effWrite.low * factorToCny, effWrite.high * factorToCny),
-                outputCny = PriceRange(effOut.low * factorToCny, effOut.high * factorToCny),
-                sourceUrl = ""
-            )
-            return UsagePriceEstimate(
-                lowUsd = lowInCustom * factorToUsd,
-                highUsd = highInCustom * factorToUsd,
-                lowCny = lowInCustom * factorToCny,
-                highCny = highInCustom * factorToCny,
-                price = resolvedPrice,
-                notice = "使用自定义计费表费率",
-                customOverride = true
+        // Convert only the explicit overrides. Missing cells still use the catalog's native
+        // rate in each currency, and the breakdown must show the very same rates we sum.
+        val price = if (custom == null) requireNotNull(basePrice) else {
+            val unit = custom.currency ?: customCurrency
+            fun usd(value: Double?, fallback: PriceRange?) = value?.let {
+                PriceRange(if (unit == BILLING_CURRENCY_CNY) it / USD_TO_CNY else it)
+            } ?: fallback ?: PriceRange(0.0)
+            fun cny(value: Double?, fallback: PriceRange?) = value?.let {
+                PriceRange(if (unit == BILLING_CURRENCY_CNY) it else it * USD_TO_CNY)
+            } ?: fallback
+            OfficialModelPrice(
+                id = basePrice?.id ?: custom.model, name = basePrice?.name ?: custom.model,
+                input = usd(custom.input, basePrice?.input),
+                cachedInput = usd(custom.cacheRead, basePrice?.cachedInput),
+                cacheWrite = usd(custom.input, basePrice?.cacheWrite),
+                output = usd(custom.output, basePrice?.output),
+                inputCny = cny(custom.input, basePrice?.inputCny),
+                cachedInputCny = cny(custom.cacheRead, basePrice?.cachedInputCny),
+                cacheWriteCny = cny(custom.input, basePrice?.cacheWriteCny),
+                outputCny = cny(custom.output, basePrice?.outputCny),
+                sourceUrl = basePrice?.sourceUrl.orEmpty()
             )
         }
-
-        val price = basePrice!!
         val lowUsd = (
             regular * price.input.low + cached * price.cachedInput.low + cacheWrite * price.cacheWrite.low +
                 output * price.output.low
@@ -430,7 +413,7 @@ object OfficialModelPrices {
         val lowCny = (regular * inCny.low + cached * cacheCny.low + cacheWrite * writeCny.low + output * outCny.low) / million
         val highCny = (regular * inCny.high + cached * cacheCny.high + cacheWrite * writeCny.high + output * outCny.high) / million
 
-        val notice = when (price.id) {
+        val notice = if (custom != null) "使用自定义单价 · ${custom.currency ?: customCurrency} / 百万 token" else when (price.id) {
             "deepseek-flash", "deepseek-v4-pro" -> "官方价格随 UTC 时段变化（谷价 1× / 峰价 2×），金额为低峰至高峰区间"
             "gpt-5.6-sol" -> "促销价格目前仅确认至 2026-11-21"
             "gemini-4-argon" -> if (date < LocalDate.parse("2026-12-01")) "2026-12-01 起官方标准价调整为当前的两倍" else null
@@ -445,7 +428,8 @@ object OfficialModelPrices {
             lowCny = lowCny,
             highCny = highCny,
             price = price,
-            notice = notice
+            notice = notice,
+            customOverride = custom != null
         )
     }
 

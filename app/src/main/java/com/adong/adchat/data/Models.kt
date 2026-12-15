@@ -119,14 +119,16 @@ data class AppConfig(
     val systemPrompt: String = DEFAULT_SYSTEM_PROMPT,
     val themeMode: String = THEME_MODE_ASTER,
     val themeFamily: String = THEME_FAMILY_PAPER,
-    /** 用户希望被怎样称呼；空串表示尚未设置（首启弹窗会询问）。 */
+    /** 用户希望被怎样称呼。空串表示尚未设置。 */
     val userName: String = "",
-    /** 询问称呼的首启弹窗是否已完成（跳过或填写都算完成）。 */
+    /** 兼容旧版称呼提示状态。 */
     val userNamePromptDone: Boolean = false,
     /** 计费币种：CNY（人民币 ¥）、USD（美元 $）或 OFF（关闭费用估算）。 */
     val billingCurrency: String = BILLING_CURRENCY_CNY,
     /** 自定义计费表条目：`model|input|cacheRead|output`（每百万 token 单价）。 */
     val customBillingRows: List<String> = emptyList(),
+    /** The saved unit is independent of display currency, including when estimates are hidden. */
+    val customBillingCurrency: String = if (billingCurrency == BILLING_CURRENCY_USD) BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY,
     /** A separate route, initialized once from the drawing route for older installations. */
     val activeChatIllustrationProfileId: String = activeImageProfileId,
     /** 是否启用回车键直接发送消息；关闭时回车换行，点按发送按钮发送。 */
@@ -233,6 +235,7 @@ class ConfigStore(context: Context) {
         if (config.themeFamily !in setOf(THEME_FAMILY_PAPER, THEME_FAMILY_LIQUID)) return false
         if (config.billingCurrency !in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)) return false
         if (config.userName != config.userName.trim().take(24)) return false
+        if (config.customBillingCurrency !in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD)) return false
         if (config.customBillingRows.size > CUSTOM_BILLING_ROWS_MAX) return false
         if (config.customBillingRows.any { it.isBlank() || it != it.trim() }) return false
         val ids = config.profiles.mapTo(hashSetOf()) { it.id }
@@ -304,6 +307,7 @@ class ConfigStore(context: Context) {
         .put("userNamePromptDone", config.userNamePromptDone)
         .put("enterToSend", config.enterToSend)
         .put("billingCurrency", config.billingCurrency)
+        .put("customBillingCurrency", config.customBillingCurrency)
         .put("customBillingRows", JSONArray().apply { config.customBillingRows.take(CUSTOM_BILLING_ROWS_MAX).forEach(::put) })
         .put("profiles", JSONArray().apply {
             config.profiles.forEach { profile ->
@@ -423,6 +427,8 @@ class ConfigStore(context: Context) {
             billingCurrency = root.optString("billingCurrency").takeIf {
                 it in setOf(BILLING_CURRENCY_CNY, BILLING_CURRENCY_USD, BILLING_CURRENCY_OFF)
             } ?: BILLING_CURRENCY_CNY,
+            customBillingCurrency = if (root.optString("customBillingCurrency", root.optString("billingCurrency")) == BILLING_CURRENCY_USD)
+                BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY,
             customBillingRows = buildList {
                 val arr = root.optJSONArray("customBillingRows")
                 if (arr != null) {

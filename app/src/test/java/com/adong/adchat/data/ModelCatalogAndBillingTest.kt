@@ -129,4 +129,24 @@ class ModelCatalogAndBillingTest {
         // 0.5M regular * 10 + 0.5M cached * 1 + 1M output * 30 = 5 + 0.5 + 30 = 35.5 CNY
         assertEquals(35.5, estimateCny.lowIn(BILLING_CURRENCY_CNY), 0.001)
     }
+
+    @Test fun changingDisplayCurrencyNeverRelabelsSavedRatesOrTheBreakdown() {
+        val rows = CustomBillingTable.parseTable(listOf("my-model|7.2|0.72|14.4"), BILLING_CURRENCY_CNY)
+        val request = ModelUsageTotal("my-model", requests = 1, reportedRequests = 1, inputTokens = 1_000_000)
+        val displayedUsd = OfficialModelPrices.estimate(request, customRows = rows, customCurrency = BILLING_CURRENCY_USD)!!
+        val displayedCny = OfficialModelPrices.estimate(request, customRows = rows, customCurrency = BILLING_CURRENCY_CNY)!!
+        assertEquals(displayedUsd, displayedCny)
+        assertEquals(1.0, displayedUsd.lowUsd, .00001)
+        assertEquals(7.2, displayedUsd.lowCny, .00001)
+        assertEquals(1.0, displayedUsd.price.input.low, .00001)
+        val known = CustomBillingTable.parseTable(listOf("deepseek-flash|0.9||"), BILLING_CURRENCY_USD)
+        val request2 = request.copy(model = "deepseek-flash")
+        val result = OfficialModelPrices.estimate(request2, customRows = known)!!
+        assertEquals(.9, result.price.inputFor(BILLING_CURRENCY_USD).low, .00001)
+        assertEquals(.9 * OfficialModelPrices.USD_TO_CNY, result.price.inputFor(BILLING_CURRENCY_CNY).low, .00001)
+        assertEquals(OfficialModelPrices.estimate(request2)!!.price.outputFor(BILLING_CURRENCY_CNY),
+            result.price.outputFor(BILLING_CURRENCY_CNY))
+        val free = CustomBillingTable.parseTable(listOf("my-model|0|0|0"), BILLING_CURRENCY_USD)
+        assertEquals(0.0, OfficialModelPrices.estimate(request, customRows = free)!!.lowCny, .00001)
+    }
 }

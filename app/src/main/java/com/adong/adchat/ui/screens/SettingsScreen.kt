@@ -158,7 +158,7 @@ internal fun isValidBillingRateInput(text: String): Boolean {
     val trimmed = text.trim()
     if (trimmed.isEmpty()) return true
     val parsed = trimmed.toDoubleOrNull() ?: return false
-    return parsed.isFinite() && parsed >= 0.0
+    return parsed.isFinite() && parsed >= 0.0 && (parsed * Long.MAX_VALUE * 100).isFinite()
 }
 
 internal fun ApiProfile.needsChatSetup(): Boolean =
@@ -360,7 +360,7 @@ private fun SettingsHome(
     var modeIndex by rememberSaveable { mutableIntStateOf(0) }
     var byService by rememberSaveable { mutableStateOf(false) }
     val exportUsage = rememberUsageExport(vm::showNotice)
-    var report by remember(period, modeIndex) { mutableStateOf(UsageReport()) }
+    var report by remember { mutableStateOf(UsageReport()) }
     var certificateProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     val usageRows = report.totals
     val pageStates = rememberSaveableStateHolder()
@@ -384,11 +384,11 @@ private fun SettingsHome(
     val totalUsageTokens = remember(usageRows) {
         usageRows.sumOf { (it.inputTokens + it.outputTokens).coerceAtLeast(0L) }
     }
-    val customBillingRowsParsed = remember(vm.appConfig.customBillingRows) {
-        CustomBillingTable.parseTable(vm.appConfig.customBillingRows)
+    val customBillingRowsParsed = remember(vm.appConfig.customBillingRows, vm.appConfig.customBillingCurrency) {
+        CustomBillingTable.parseTable(vm.appConfig.customBillingRows, vm.appConfig.customBillingCurrency)
     }
     val unpricedModels = remember(usageRows, customBillingRowsParsed, vm.appConfig.billingCurrency) {
-        usageRows.map { it.model }.filter { model ->
+        usageRows.filter { it.reportedRequests > 0 }.map { it.model }.filter { model ->
             OfficialModelPrices.estimate(
                 ModelUsageTotal(model = model, inputTokens = 1000, outputTokens = 1000),
                 customRows = customBillingRowsParsed,
@@ -663,9 +663,15 @@ private fun SettingsHome(
                                                 )
                                             }
                                         }
-                                        val timeline = report.timeline
-                                        if (timeline != null && usageRows.isNotEmpty()) {
-                                            item(key = "usage-trend") { UsageTrend(timeline, exportUsage) }
+                                        item(key = "usage-trend") {
+                                            val timeline = report.timeline?.takeIf { usageRows.isNotEmpty() }
+                                            AsterScene(timeline, "usage-intervals", Modifier.fillMaxWidth(),
+                                                identity = { it?.let { t -> t.period to t.mode } }) { series ->
+                                                if (series != null) UsageTrend(series) { snapshot ->
+                                                    if (snapshot.period == period && snapshot.mode == listOf(null, "chat", "rp")[modeIndex])
+                                                        exportUsage(snapshot)
+                                                }
+                                            }
                                         }
                                         item {
                                             UsageOverview(
@@ -897,7 +903,7 @@ private fun settingsSummary(destination: SettingsDestination, vm: MainViewModel,
     SettingsDestination.Island -> "文字处理、网页阅读与媒体下载"
     SettingsDestination.Skills -> "安装与管理助手技能"
     SettingsDestination.Usage -> {
-        "按日期、场景、模型与服务查看用量和预估费用"
+        "趋势、计费表与本地报表"
     }
     SettingsDestination.Privacy -> if (vm.screenProtected) "屏幕保护已开启" else "屏幕保护、数据去向与本机存储"
     SettingsDestination.Transfer -> "加密备份、恢复资料与服务配置"
@@ -914,9 +920,9 @@ private fun UsageOverview(
     unpricedModels: List<String>,
     rawCustomEntries: List<String>,
     onBillingCurrencyChange: (String) -> Unit,
-    onSaveCustomBillingRows: (List<String>) -> Unit
+    onSaveCustomBillingRows: (List<String>, String) -> Unit
 ) {
-    var showBillingEditor by remember { mutableStateOf(false) }
+    var showBillingEditor by rememberSaveable { mutableStateOf(false) }
     val activeCurrency = if (billingCurrency == BILLING_CURRENCY_USD) BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY
     val billingOff = billingCurrency == BILLING_CURRENCY_OFF
     val estimates = rows.filter { it.reportedRequests > 0 }.mapNotNull {
@@ -929,13 +935,14 @@ private fun UsageOverview(
     val peakState = if (!billingOff && rows.any { it.model.contains("deepseek", ignoreCase = true) })
         ModelCatalogCopy.peakRateBadgeFor("deepseek-flash") else null
 
+    val tableCurrency = customRows.firstOrNull()?.currency ?: activeCurrency
     if (showBillingEditor) {
         CustomBillingEditorDialog(
             entries = rawCustomEntries,
             unpricedModels = unpricedModels,
-            currency = activeCurrency,
-            onSave = {
-                onSaveCustomBillingRows(it)
+            currency = tableCurrency,
+            onSave = { values, unit ->
+                onSaveCustomBillingRows(values, unit)
                 showBillingEditor = false
             },
             onDismiss = { showBillingEditor = false }
@@ -963,9 +970,13 @@ private fun UsageOverview(
                         style = MaterialTheme.typography.labelSmall
                     )
                 }
-                if (!billingOff) {
+                AsterReveal(!billingOff, label = "cost-amount") {
                     Text(
-                        if (estimates.isEmpty()) "暂无可计价用量" else OfficialModelPrices.formatCost(low, high, activeCurrency),
+                        when {
+                            rows.isNotEmpty() && knownRequests == 0L -> "服务未上报用量"
+                            estimates.isEmpty() -> "暂无可计价用量"
+                            else -> OfficialModelPrices.formatCost(low, high, activeCurrency)
+                        },
                         style = MaterialTheme.typography.headlineSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = AccentInk
@@ -977,7 +988,7 @@ private fun UsageOverview(
                     style = MaterialTheme.typography.bodySmall
                 )
                 Spacer(Modifier.height(2.dp))
-                Text("计费币种", style = MaterialTheme.typography.labelLarge, color = Ink)
+                Text("费用显示币种", style = MaterialTheme.typography.labelLarge, color = Ink)
                 val currencyOptions = listOf(
                     BILLING_CURRENCY_CNY to "人民币 ¥",
                     BILLING_CURRENCY_USD to "美元 $",
@@ -994,9 +1005,9 @@ private fun UsageOverview(
                         Text("自定义计费表", style = MaterialTheme.typography.titleSmall)
                         Text(
                             if (unpricedModels.isNotEmpty()) {
-                                "${customRows.size} 条 · ${unpricedModels.size} 个模型尚未计价"
+                                "${customRows.size} 条 · $tableCurrency · ${unpricedModels.size} 个模型尚未计价"
                             } else {
-                                "已配置 ${customRows.size} 条 · 单位：每百万 token"
+                                "已配置 ${customRows.size} 条 · $tableCurrency / 百万 token"
                             },
                             color = MutedInk,
                             style = MaterialTheme.typography.bodySmall
@@ -1033,7 +1044,7 @@ private fun UsageOverview(
                     }
                 }
                 Text(
-                    "按本地价格表与自定义单价估算，仅计入已上报且有价格的用量。实际费用以服务商账单为准。价格表日期 ${OfficialModelPrices.CHECKED_ON}。",
+                    "仅估算已上报且有单价的用量。内置价格表更新于 ${OfficialModelPrices.CHECKED_ON}，需要换算时按 1 USD ≈ ${OfficialModelPrices.USD_TO_CNY} CNY 计算。实际费用以服务商账单为准。",
                     color = MutedInk,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -1086,7 +1097,9 @@ private fun UsageModelRow(
     val description = remember(row.model) { ModelCatalogCopy.descriptionFor(row.model) }
     val peakState = remember(row.model) { ModelCatalogCopy.peakRateBadgeFor(row.model) }
     val uriHandler = LocalUriHandler.current
-    val usageSummary = buildString {
+    val usageSummary = if (row.reportedRequests == 0L) {
+        "${row.requests} 次请求 · 服务未上报 token 用量"
+    } else buildString {
         append("${row.requests} 条记录 · 输入 ${formatUsageTokens(row.inputTokens)}")
         if (row.cachedTokens > 0 || row.cacheWriteTokens > 0) {
             append("（缓存 ${formatUsageTokens(row.cachedTokens)} · 写入 ${formatUsageTokens(row.cacheWriteTokens)}）")
@@ -1178,8 +1191,8 @@ private fun UsageModelRow(
                         modifier = Modifier.padding(top = 2.dp)
                     )
                 }
-            } else if (price == null && !billingOff) {
-                Text("已保留 Token 统计；可在上方「自定义计费表」中为此模型填写单价。", color = MutedInk, style = MaterialTheme.typography.labelSmall)
+            } else if (price == null && !billingOff && row.reportedRequests > 0L) {
+                Text("用量已记录。可以在上方的「自定义计费表」里补充单价。", color = MutedInk, style = MaterialTheme.typography.labelSmall)
             }
         }
     }
@@ -1192,10 +1205,12 @@ private data class EditableBillingRow(
     val input: String = "",
     val output: String = ""
 ) {
+    val hasRate: Boolean get() = input.isNotBlank() || output.isNotBlank() || cacheRead.isNotBlank()
     val inputValid: Boolean get() = isValidBillingRateInput(input)
     val outputValid: Boolean get() = isValidBillingRateInput(output)
     val cacheReadValid: Boolean get() = isValidBillingRateInput(cacheRead)
-    val isValid: Boolean get() = inputValid && outputValid && cacheReadValid
+    val isValid: Boolean get() = inputValid && outputValid && cacheReadValid && '|' !in model &&
+        (model.isNotBlank() || (input.isBlank() && output.isBlank() && cacheRead.isBlank()))
 }
 
 /**
@@ -1207,9 +1222,10 @@ private fun CustomBillingEditorDialog(
     entries: List<String>,
     unpricedModels: List<String>,
     currency: String,
-    onSave: (List<String>) -> Unit,
+    onSave: (List<String>, String) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var unit by rememberSaveable { mutableStateOf(currency) }
     val initialRows = remember(entries, unpricedModels) {
         val parsed = CustomBillingTable.parseTable(entries).map { row ->
             EditableBillingRow(
@@ -1219,22 +1235,34 @@ private fun CustomBillingEditorDialog(
                 output = row.output?.let { java.math.BigDecimal.valueOf(it).stripTrailingZeros().toPlainString() }.orEmpty()
             )
         }.toMutableList()
-        val knownKeys = parsed.mapNotNull { CustomBillingTable.modelKey(it.model) }.toSet()
+        val knownKeys = parsed.mapNotNull { CustomBillingTable.modelKey(it.model) }.toMutableSet()
         unpricedModels.forEach { model ->
             val key = CustomBillingTable.modelKey(model)
-            if (key != null && key !in knownKeys && parsed.size < CUSTOM_BILLING_ROWS_MAX) {
+            if (key != null && knownKeys.add(key) && parsed.size < CUSTOM_BILLING_ROWS_MAX) {
                 parsed.add(EditableBillingRow(model = model))
             }
         }
         if (parsed.isEmpty()) parsed.add(EditableBillingRow())
         parsed
     }
-    var rows by remember { mutableStateOf(initialRows.toList()) }
+    val rowSaver = remember {
+        androidx.compose.runtime.saveable.listSaver<List<EditableBillingRow>, String>(
+            save = { list -> list.flatMap { listOf(it.id, it.model, it.cacheRead, it.input, it.output) } },
+            restore = { list -> list.chunked(5).map { (id, model, cache, input, output) ->
+                EditableBillingRow(id, model, cache, input, output)
+            } }
+        )
+    }
+    var rows by rememberSaveable(stateSaver = rowSaver) { mutableStateOf(initialRows.toList()) }
     val allRatesValid = remember(rows) { rows.all { it.isValid } }
+    val duplicate = remember(rows) {
+        val keys = rows.mapNotNull { CustomBillingTable.modelKey(it.model) }
+        keys.size != keys.distinct().size
+    }
 
     AdModalDialog(
         title = "自定义计费表",
-        subtitle = "为价格表里没有的模型填单价，或覆盖基础价格；单位：$currency / 百万 token",
+        subtitle = "按每百万 token 填单价。这里的币种独立于费用显示设置。",
         icon = Icons.Rounded.DataUsage,
         onDismiss = onDismiss,
         content = {
@@ -1242,6 +1270,15 @@ private fun CustomBillingEditorDialog(
                 Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                AsterSegmentedControl(listOf("人民币 ¥", "美元 $"), if (unit == BILLING_CURRENCY_USD) 1 else 0,
+                    { unit = if (it == 1) BILLING_CURRENCY_USD else BILLING_CURRENCY_CNY })
+                AsterReveal(unit != currency && entries.isNotEmpty()) {
+                    Text("保存后将按 $unit 解读整张表，原数字保持不变。请核对各行单价。", color = Danger,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                AsterReveal(duplicate) {
+                    Text("有重复的模型 ID，请合并后保存。", color = Danger, style = MaterialTheme.typography.bodySmall)
+                }
                 rows.forEach { row ->
                     key(row.id) {
                         val rowId = row.id
@@ -1262,7 +1299,8 @@ private fun CustomBillingEditorDialog(
                                         modifier = Modifier.weight(1f),
                                         singleLine = true,
                                         label = "模型 ID",
-                                        placeholder = "例如：deepseek-v4-flash",
+                                        isError = '|' in row.model || (row.model.isBlank() && !row.isValid),
+                                        placeholder = "例如 deepseek-v4-flash",
                                         containerColor = Canvas
                                     )
                                     Spacer(Modifier.width(4.dp))
@@ -1329,7 +1367,7 @@ private fun CustomBillingEditorDialog(
                     Text("最多 $CUSTOM_BILLING_ROWS_MAX 条", color = MutedInk, style = MaterialTheme.typography.labelSmall)
                 }
                 Text(
-                    "模型名大小写与 provider/ 前缀都不影响匹配；留空的项沿用官方表，同名以这里的为准。",
+                    "匹配时忽略大小写和 provider/ 前缀。留空的单价沿用内置表，自定义模型需要填写单价。",
                     color = MutedInk,
                     style = MaterialTheme.typography.bodySmall
                 )
@@ -1339,9 +1377,9 @@ private fun CustomBillingEditorDialog(
             val animatedDismiss = rememberAdDialogDismissAction(onDismiss)
             val animatedSave = rememberAdDialogDismissAction {
                 val saved = rows
-                    .filter { it.model.isNotBlank() && it.isValid }
+                    .filter { it.model.isNotBlank() && it.isValid && it.hasRate }
                     .map { CustomBillingTable.formatEntry(it.model, it.input, it.cacheRead, it.output) }
-                onSave(saved)
+                onSave(saved, unit)
             }
             AsterPillButton(
                 text = "取消",
@@ -1351,7 +1389,7 @@ private fun CustomBillingEditorDialog(
             AsterPillButton(
                 text = "保存",
                 primary = true,
-                enabled = allRatesValid,
+                enabled = allRatesValid && !duplicate,
                 onClick = animatedSave,
                 modifier = Modifier.weight(1f).height(48.dp)
             )

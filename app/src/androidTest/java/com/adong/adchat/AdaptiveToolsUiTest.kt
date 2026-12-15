@@ -76,4 +76,33 @@ class AdaptiveToolsUiTest {
         rule.onNodeWithText("外观与阅读").performScrollTo().performClick()
         rule.onNodeWithText("减弱动态效果").performScrollTo().assertIsDisplayed()
     }
+
+    @Test fun changingDisplayedCostsDoesNotChangeThePriceEditorUnit() {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        val original = rule.runOnIdle { vm.appConfig }
+        try {
+            rule.runOnIdle {
+                vm.setCustomBillingRows(listOf("demo-test|1|0.5|2"), "USD")
+                vm.setBillingCurrency("CNY")
+            }
+            layout(940f) { SettingsScreen(vm, {}) }
+            rule.onNodeWithText("用量与成本").performScrollTo().performClick()
+            rule.onNodeWithText("编辑").performScrollTo().performClick()
+            val editor = hasAnyAncestor(isDialog())
+            rule.onNode(hasText("美元 $") and editor).assertIsSelected()
+            rule.onNode(hasText("人民币 ¥") and editor).performClick()
+            rule.onNodeWithText("保存后将按 CNY", substring = true).assertIsDisplayed()
+            rule.onNodeWithText("取消").performClick()
+            rule.runOnIdle {
+                org.junit.Assert.assertEquals("USD", vm.appConfig.customBillingCurrency)
+                org.junit.Assert.assertEquals("CNY", vm.appConfig.billingCurrency)
+                org.junit.Assert.assertEquals(listOf("demo-test|1|0.5|2"), vm.appConfig.customBillingRows)
+            }
+        } finally {
+            rule.runOnUiThread {
+                vm.setCustomBillingRows(original.customBillingRows, original.customBillingCurrency)
+                vm.setBillingCurrency(original.billingCurrency)
+            }
+        }
+    }
 }
