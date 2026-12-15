@@ -128,7 +128,7 @@ internal fun PromptDesk(
     onDismiss: () -> Unit, onInsert: (String, String?) -> Unit
 ) {
     val session: PromptSession = viewModel()
-    val activity = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    val activity = androidx.activity.compose.LocalActivity.current
     LaunchedEffect(chat) { session.prepare(chat) }
     DisposableEffect(session, chat) {
         onDispose { if (activity?.isChangingConfigurations != true && !session.busy) session.clear() }

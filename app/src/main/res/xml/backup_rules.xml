@@ -1,15 +1,5 @@
 <full-backup-content>
-        <!-- Allow only presentation preferences. New content stores stay local by default. -->
-        <include domain="sharedpref" path="aster_motion.xml" />
-        <include domain="sharedpref" path="clawd_display.xml" />
-        <exclude domain="sharedpref" path="adchat_api_config.xml" />
-        <exclude domain="sharedpref" path="aster_updates.xml" />
-        <exclude domain="sharedpref" path="adchat_bilibili_tv_auth.xml" />
-        <exclude domain="sharedpref" path="aster_turn_drafts.xml" />
-        <exclude domain="sharedpref" path="adchat_chat_session.xml" />
-        <exclude domain="sharedpref" path="aster_workspace_v1.xml" />
-        <exclude domain="database" path="aster_works.db" />
-        <exclude domain="file" path="request-usage-v1.jsonl" />
-        <exclude domain="file" path="rp/cards" />
-        <exclude domain="file" path="rp/card-drafts" />
+    <!-- Allow only presentation preferences. New content stores stay local by default. -->
+    <include domain="sharedpref" path="aster_motion.xml" />
+    <include domain="sharedpref" path="clawd_display.xml" />
 </full-backup-content>
