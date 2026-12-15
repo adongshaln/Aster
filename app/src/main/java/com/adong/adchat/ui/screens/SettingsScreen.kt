@@ -359,7 +359,8 @@ private fun SettingsHome(
     var period by rememberSaveable { mutableStateOf(UsagePeriod.All) }
     var modeIndex by rememberSaveable { mutableIntStateOf(0) }
     var byService by rememberSaveable { mutableStateOf(false) }
-    var report by remember { mutableStateOf(UsageReport()) }
+    val exportUsage = rememberUsageExport(vm::showNotice)
+    var report by remember(period, modeIndex) { mutableStateOf(UsageReport()) }
     var certificateProfileId by rememberSaveable { mutableStateOf<String?>(null) }
     val usageRows = report.totals
     val pageStates = rememberSaveableStateHolder()
@@ -662,6 +663,10 @@ private fun SettingsHome(
                                                 )
                                             }
                                         }
+                                        val timeline = report.timeline
+                                        if (timeline != null && usageRows.isNotEmpty()) {
+                                            item(key = "usage-trend") { UsageTrend(timeline, exportUsage) }
+                                        }
                                         item {
                                             UsageOverview(
                                                 rows = usageRows,
@@ -921,7 +926,8 @@ private fun UsageOverview(
     val high = estimates.sumOf { it.highIn(activeCurrency) }
     val knownRequests = rows.sumOf { it.reportedRequests }
     val unknownRequests = rows.sumOf { it.unknownRequests }
-    val peakState = remember { ModelCatalogCopy.peakRateBadgeFor("deepseek-flash") }
+    val peakState = if (!billingOff && rows.any { it.model.contains("deepseek", ignoreCase = true) })
+        ModelCatalogCopy.peakRateBadgeFor("deepseek-flash") else null
 
     if (showBillingEditor) {
         CustomBillingEditorDialog(
@@ -1353,7 +1359,7 @@ private fun CustomBillingEditorDialog(
     )
 }
 
-private fun formatUsageTokens(tokens: Long): String = when {
+internal fun formatUsageTokens(tokens: Long): String = when {
     tokens >= 1_000_000 -> "%.2fM".format(java.util.Locale.US, tokens / 1_000_000.0)
     tokens >= 1_000 -> "%.1fK".format(java.util.Locale.US, tokens / 1_000.0)
     else -> tokens.toString()

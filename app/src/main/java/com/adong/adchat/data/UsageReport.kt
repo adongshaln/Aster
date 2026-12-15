@@ -10,7 +10,8 @@ internal enum class UsagePeriod(val label: String) {
 internal data class UsageReport(
     val totals: List<ModelUsageTotal> = emptyList(),
     val services: Map<String, List<ModelUsageTotal>> = emptyMap(),
-    val hasApproximateDates: Boolean = false
+    val hasApproximateDates: Boolean = false,
+    val timeline: UsageTimeline? = null
 )
 
 /** Group within a service first so differently priced models are always priced independently. */
@@ -21,13 +22,9 @@ internal fun usageReport(
     today: LocalDate = LocalDate.now(),
     zoneId: ZoneId = ZoneId.systemDefault()
 ): UsageReport {
-    val start = when (period) {
-        UsagePeriod.Today -> today
-        UsagePeriod.Week -> today.minusDays(6)
-        UsagePeriod.Month -> today.withDayOfMonth(1)
-        UsagePeriod.All -> null
-    }?.atStartOfDay(zoneId)?.toInstant()?.toEpochMilli() ?: Long.MIN_VALUE
-    val end = today.plusDays(1).atStartOfDay(zoneId).toInstant().toEpochMilli()
+    val timeline = UsageTimelineBuilder(period, mode, today, zoneId)
+    val start = timeline.start
+    val end = timeline.end
     val byService = linkedMapOf<String, MutableMap<String, ModelUsageTotal>>()
     var approximate = false
     records.forEach { record ->
@@ -37,6 +34,7 @@ internal fun usageReport(
         val model = record.model.trim().ifBlank { "模型未记录" }
         val current = models[model] ?: ModelUsageTotal(model)
         val usage = record.usage.takeIf { it.providerUsageReported }
+        timeline.add(record, usage)
         models[model] = current.copy(
             requests = current.requests + 1,
             reportedRequests = current.reportedRequests + if (usage != null) 1 else 0,
@@ -47,5 +45,5 @@ internal fun usageReport(
         )
     }
     val services = byService.mapValues { (_, rows) -> mergeUsageTotals(rows.values.toList(), emptyList()) }
-    return UsageReport(mergeUsageTotals(services.values.flatten(), emptyList()), services, approximate)
+    return UsageReport(mergeUsageTotals(services.values.flatten(), emptyList()), services, approximate, timeline.finish())
 }

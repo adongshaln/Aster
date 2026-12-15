@@ -39,4 +39,44 @@ class UsageReportTest {
         assertEquals(17L, onlyRp.totals.single().inputTokens)
         assertFalse(usageReport(rows, UsagePeriod.Today, null, today, zone).hasApproximateDates)
     }
+
+    @Test fun chartAndExportReconcileAndNeverIncludeNamesIdsOrUnreportedTokens() {
+        val rows = listOf(
+            record(0, service = "=neverUseMe()").copy(id = "secret", conversationId = "private", model = "hidden"),
+            record(1, reported = false), record(2, mode = "rp"), record(9), record(385)
+        )
+        for (period in UsagePeriod.entries) for (mode in listOf(null, "rp", "chat")) {
+            val report = usageReport(rows, period, mode, today, zone)
+            val buckets = report.timeline!!.intervals
+            assertEquals(report.totals.sumOf { it.requests }, buckets.sumOf { it.requests })
+            assertEquals(report.totals.sumOf { it.reportedRequests }, buckets.sumOf { it.reported })
+            assertEquals(report.totals.sumOf { it.inputTokens + it.outputTokens }, buckets.sumOf { it.tokens })
+            assertTrue(buckets.zipWithNext().all { it.first.until == it.second.from })
+            val csv = report.timeline.csv()
+            assertTrue(csv.startsWith("\uFEFF范围"))
+            for (forbidden in listOf("neverUseMe", "secret", "private", "hidden", "demo-test")) {
+                assertFalse(csv.contains(forbidden))
+            }
+            assertEquals(buckets.size + 1, csv.trimEnd().lines().size)
+        }
+        val week = usageReport(rows, UsagePeriod.Week, null, today, zone).timeline!!
+        assertEquals(0L, week.intervals[5].tokens)
+        assertTrue(week.csv().lines()[6].endsWith(",1,0,1,,,1"))
+        assertEquals(1L, usageReport(rows, UsagePeriod.All, null, today, zone).timeline!!.intervals.first().requests)
+        assertEquals(3, usageReport(rows, UsagePeriod.Month, null, today, zone).timeline!!.intervals.size)
+    }
+
+    @Test fun dayBoundariesFollowDaylightSavingAndUseHalfOpenIntervals() {
+        val ny = ZoneId.of("America/New_York")
+        for ((day, hours) in listOf(LocalDate.of(2026, 3, 8) to 23, LocalDate.of(2026, 11, 1) to 25)) {
+            val start = day.atStartOfDay(ny).toInstant().toEpochMilli()
+            val end = day.plusDays(1).atStartOfDay(ny).toInstant().toEpochMilli()
+            val rows = listOf(start - 1, start, day.atTime(4, 0).atZone(ny).toInstant().toEpochMilli(), end - 1, end)
+                .map { record(0).copy(createdAt = it) }
+            val slots = usageReport(rows, UsagePeriod.Today, null, day, ny).timeline!!.intervals
+            assertEquals(6, slots.size)
+            assertEquals(hours * 3_600_000L, slots.sumOf { it.until - it.from })
+            assertEquals(listOf(1L, 1L, 0L, 0L, 0L, 1L), slots.map { it.requests })
+        }
+    }
 }
