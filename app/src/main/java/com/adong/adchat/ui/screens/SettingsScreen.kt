@@ -200,6 +200,7 @@ fun SettingsScreen(
     onIslandSettingsConsumed: () -> Unit = {},
     openConnectionSetup: Boolean = false,
     onConnectionSetupConsumed: () -> Unit = {},
+    onStoryConnectionSaved: ((ApiProfile) -> Unit)? = null,
     onConnectionReady: () -> Unit = {}
 ) {
     val drafts: ProfileDrafts = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -218,7 +219,8 @@ fun SettingsScreen(
     LaunchedEffect(openConnectionSetup) {
         if (openConnectionSetup) {
             if (!openIslandSettings && vm.pendingIllustrationServiceEdit == null) {
-                val profile = vm.profiles.firstOrNull { it.id == vm.turnProfile.id } ?: vm.defaultChatProfile
+                val profile = if (onStoryConnectionSaved != null) vm.defaultChatProfile
+                    else vm.profiles.firstOrNull { it.id == vm.turnProfile.id } ?: vm.defaultChatProfile
                 editingIsNew = false
                 editingIllustrationService = false
                 editingProfileId = profile.id
@@ -276,6 +278,7 @@ fun SettingsScreen(
                 keyNeedsReentry = profile.id in vm.profilesWithUndecryptableKeys,
                 illustrationOnly = editingIllustrationService,
                 onboarding = onboarding,
+                storySetup = onboarding && onStoryConnectionSaved != null,
                 onNewService = {
                     drafts.discard(profile.id)
                     vm.discardProfileDraft(profile.id)
@@ -299,8 +302,11 @@ fun SettingsScreen(
                     drafts.discard(profile.id)
                     if (editingIllustrationService) vm.selectChatIllustrationProfile(it.id)
                     if (onboarding) {
-                        if (vm.turn.profileId != null) vm.selectTurnModel(it.id, it.chatModel)
-                        else vm.selectChatModel(it.id, it.chatModel)
+                        when {
+                            onStoryConnectionSaved != null -> onStoryConnectionSaved(it)
+                            vm.turn.profileId != null -> vm.selectTurnModel(it.id, it.chatModel)
+                            else -> vm.selectChatModel(it.id, it.chatModel)
+                        }
                         onboarding = false
                         onConnectionReady()
                     }
@@ -2269,6 +2275,7 @@ private fun ProfileEditor(
     onSave: (ApiProfile) -> Unit,
     illustrationOnly: Boolean = false,
     onboarding: Boolean = false,
+    storySetup: Boolean = false,
     onNewService: () -> Unit = {}
 ) {
     var draft by rememberSaveable(initial.id, stateSaver = drafts.profileSaver) { mutableStateOf(initial) }
@@ -2363,8 +2370,8 @@ private fun ProfileEditor(
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 AsterIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", { if (isDirty) confirmDiscard = true else onBack() })
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
-                    Text(if (onboarding) "连接对话服务" else if (illustrationOnly) "剧情插图服务" else if (isNew) "添加 API" else "编辑 API", style = MaterialTheme.typography.titleLarge)
-                    Text(if (illustrationOnly) "配置绘图地址与密钥" else "连接服务，选择默认模型", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                    Text(if (storySetup) "连接剧情服务" else if (onboarding) "连接对话服务" else if (illustrationOnly) "剧情插图服务" else if (isNew) "添加 API" else "编辑 API", style = MaterialTheme.typography.titleLarge)
+                    Text(if (storySetup) "保存后返回剧情，草稿不会自动发送" else if (illustrationOnly) "配置绘图地址与密钥" else "连接服务，选择默认模型", color = MutedInk, style = MaterialTheme.typography.labelMedium)
                 }
                 AsterReveal(isDirty && !onboarding, label = "profile-changed") {
                     StatusBadge("未保存", AccentSoft, OnAccentSoft)

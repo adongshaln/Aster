@@ -353,6 +353,7 @@ private fun AsterApp(
     val focusManager = LocalFocusManager.current
     val snackbarHostState = remember { SnackbarHostState() }
     var requestConnectionSetup by rememberSaveable { mutableStateOf(false) }
+    var setupStoryId by rememberSaveable { mutableStateOf<String?>(null) }
     var mediaLoadedOnce by remember { mutableStateOf(false) }
 
     val isDrawerOpen by remember(drawerState, drawerMotion) {
@@ -411,6 +412,7 @@ private fun AsterApp(
     }
     fun openConnectionSetup() {
         requestConnectionSetup = vm.pendingIllustrationServiceEdit == null && vm.turnProfile.needsChatSetup()
+        setupStoryId = if (requestConnectionSetup && page == AppPage.Rp) rpVm.activeSessionId else null
         navigate(AppPage.Settings)
     }
 
@@ -972,7 +974,20 @@ private fun AsterApp(
                                         onIslandSettingsConsumed = onIslandSettingsConsumed,
                                         openConnectionSetup = requestConnectionSetup,
                                         onConnectionSetupConsumed = { requestConnectionSetup = false },
-                                        onConnectionReady = { navigate(AppPage.Chat) }
+                                        onStoryConnectionSaved = setupStoryId?.let { storyId ->
+                                            { profile ->
+                                                if (rpVm.activeSessionId == storyId && !rpVm.generating) {
+                                                    rpVm.setActiveProfileModel(profile.id, profile.chatModel)
+                                                } else {
+                                                    vm.showNotice("服务已保存，请回到原剧情选择模型")
+                                                }
+                                            }
+                                        },
+                                        onConnectionReady = {
+                                            val destination = if (setupStoryId != null) AppPage.Rp else AppPage.Chat
+                                            setupStoryId = null
+                                            navigate(destination)
+                                        }
                                     )
                                 }
                             }
@@ -1413,12 +1428,12 @@ internal fun AppDrawer(
     }
     if (!mounted) SideEffect { mounted = true }
     var arranging by remember { mutableStateOf(false) }
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by rememberSaveable(history.page) { mutableStateOf("") }
     var deleteCandidate by remember { mutableStateOf<Conversation?>(null) }
     var renameCandidate by remember { mutableStateOf<Conversation?>(null) }
     var tagsCandidate by remember { mutableStateOf<Conversation?>(null) }
     var renameText by remember { mutableStateOf("") }
-    var conversationFilter by rememberSaveable { mutableStateOf("all") }
+    var conversationFilter by rememberSaveable(history.page) { mutableStateOf("all") }
     var selectionMode by remember(history.page) { mutableStateOf(false) }
     var selectedIds by remember(history.page) { mutableStateOf(emptySet<String>()) }
     var confirmBatchDelete by remember(history.page) { mutableStateOf(false) }

@@ -60,6 +60,41 @@ class FirstRunUiTest {
         }
     }
 
+    @Test fun leavingSetupReturnsToTheStoryAndLeavesItsDraftUnsent() {
+        val rp = rule.runOnIdle {
+            ViewModelProvider(rule.activity)[com.adong.adchat.ui.rp.RpViewModel::class.java]
+        }
+        val story = rule.runOnIdle {
+            rp.createSession(com.adong.adchat.data.rp.RpConfig(opening = "夜晚的潮声"), "missing-fixture", "fixture")
+            rp.draft = "这封信寄给谁？"
+            requireNotNull(rp.activeSession)
+        }
+        try {
+            rule.onNodeWithContentDescription("打开侧栏").performClick()
+            rule.onNodeWithText("剧情").performClick()
+            rule.onNodeWithContentDescription("连接模型").performClick()
+            // Other instrumentation scenarios may have created valid local providers.
+            rule.waitUntil(8_000) {
+                rule.onAllNodesWithTag("connection-guide").fetchSemanticsNodes().isNotEmpty() ||
+                    rule.onAllNodesWithText("管理 API 与模型").fetchSemanticsNodes().isNotEmpty()
+            }
+            if (rule.onAllNodesWithText("管理 API 与模型").fetchSemanticsNodes().isNotEmpty()) {
+                rule.onNodeWithText("管理 API 与模型").performClick()
+            }
+            rule.onNodeWithText("连接剧情服务").assertIsDisplayed()
+            rule.onNodeWithContentDescription("返回").performClick()
+            rule.onNodeWithTag("rp-input").assertTextContains("这封信寄给谁？")
+            rule.runOnIdle {
+                assertEquals(story.id, rp.activeSessionId)
+                assertEquals(story.messages, rp.activeSession!!.messages)
+                assertFalse(rp.generating)
+                assertTrue(vm.messages.isEmpty())
+            }
+        } finally {
+            rule.runOnIdle { rp.deleteSession(story.id) }
+        }
+    }
+
     @Test fun offlineWritingIsOneTapAway() {
         rule.onNodeWithText("写一份文稿").performScrollTo().performClick()
         rule.onNodeWithTag("work-body").assertIsDisplayed()
