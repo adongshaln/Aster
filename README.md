@@ -13,6 +13,8 @@
 
 **[下载 Aster 5.3.1 正式版](https://github.com/adongshaln/Aster/releases/download/v5.3.1/Aster-v5.3.1.apk)**　[版本说明](CHANGELOG.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md)
 
+**6.0 独立版正在本地验收。** [功能与迁移指南](docs/ASTER_6.md) · [版本回退记录](docs/ASTER_6_ROLLBACK.md)。上面的下载地址仍指向已发布的 5.3.1。
+
 **[5.3 剧情创作指南](docs/ASTER_5_3_RP.md)**　管理角色、编排开场、试读、切换候选与编辑世界书。
 
 使用原签名正式版的用户可直接覆盖安装，请保留原应用。独立预览版使用不同包名，数据与正式版分开保存。

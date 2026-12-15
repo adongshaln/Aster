@@ -66,6 +66,32 @@ git commit -m "Restore Aster 5.3.1 source after 6.0 evaluation"
 | `909cb3a` | 系统备份只允许显示偏好、提示词编辑生命周期 | 只让系统处理动效和伙伴显示偏好。用户指定位置的加密备份独立于系统备份。 |
 | `21640f7` | 临时对话切换前确认 | 不写入临时内容。直接结束或终止进程会清除临时数据。 |
 | `4ce4f81` | 自建 HTTPS 服务改用单独选定的公开证书 | 旧的关闭校验开关停止生效。旧版不认识新证书配置，回退时请改用系统已信任的有效证书，避免再次关闭校验。地址变更、复制、导出均不传递证书授权。 |
+| `827f064` | 分屏尺寸、星岛系统返回和无障碍按钮 | 不修改原有授权与内容。旧版仍支持实体返回键。 |
+| `b18c2c2` | 项目和文稿模板 | 产生普通项目与草稿，未保存的项目仍需先完成编辑。 |
+| `5666f0e` | 草稿正文检索与直接续写 | 在本地原表检索，无新索引或正文副本。 |
+| `e8910a2` | 时段趋势和 CSV 汇总导出 | 仅读取原用量账本。外部 CSV 不含消息、模型或服务名。 |
+| `038e4bb` | 自定义计费币种与明细 | 新增 `customBillingCurrency`。旧版会用显示币种解读表中数字，回退前请记下实际录入单位，切回对应显示币种。 |
+
+### 代码演练与离线档案
+
+执行 [tools/verify_6_rollback.sh](../tools/verify_6_rollback.sh) 会从指定提交逐步逆向应用补丁，并比对每一步的父提交。它只操作独立的临时 Git 索引，保留当前分支、工作区和暂存区。基线文件树必须为 `1e66d0b9c4524776972a8a5b5dfb66264d5cfef2`。脚本限定在以 5.3.1 为起点的线性提交序列。
+
+```sh
+tools/verify_6_rollback.sh 038e4bb
+```
+
+本地交付目录 `artifacts/aster-6.0.0/rollback/` 还包含完整提交列表、分步补丁、脚本、回退演练输出和 `aster-6.bundle` 增量归档。该归档依赖上面的 5.3.1 基线，两个 bundle 请一并保留。需要离线提取源码时，可在独立的空目录执行以下命令。把 `dir` 改成归档所在的绝对路径。
+
+```sh
+dir=/绝对路径/rollback
+git clone -b v5.3.1 "$dir/v5.3.1.bundle" aster-rehearsal
+cd aster-rehearsal
+git bundle verify "$dir/aster-6.bundle"
+git fetch "$dir/aster-6.bundle" refs/heads/codex/aster-6-release:refs/heads/codex/inspect-6
+git switch codex/inspect-6
+tools/verify_6_rollback.sh
+```
+
 
 ### 基线构建核验
 
