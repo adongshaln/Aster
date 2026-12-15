@@ -27,6 +27,7 @@ fun ConversationHeader(
     onModelClick: () -> Unit,
     modelUnavailable: Boolean = false,
     oneTurn: Boolean = false,
+    needsConnection: Boolean = false,
     actions: @Composable RowScope.() -> Unit
 ) {
     Row(
@@ -65,7 +66,12 @@ fun ConversationHeader(
                         .padding(end = 6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!modelUnavailable && model.isNotBlank()) {
+                    if (needsConnection) {
+                        Icon(Icons.Rounded.AddLink, null, Modifier.size(16.dp), tint = AccentInk)
+                        Spacer(Modifier.width(4.dp))
+                        Text(model, modifier = Modifier.weight(1f, fill = false), color = AccentInk,
+                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    } else if (!modelUnavailable && model.isNotBlank()) {
                         AsterModelCombineLabel(
                             modelId = model,
                             textColor = if (oneTurn) AccentInk else MutedInk,
@@ -86,7 +92,7 @@ fun ConversationHeader(
                     Spacer(Modifier.width(2.dp))
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "切换模型",
+                        contentDescription = if (needsConnection) "连接模型" else "切换模型",
                         modifier = Modifier.size(15.dp),
                         tint = if (modelUnavailable) Danger else MutedInk.copy(alpha = 0.75f)
                     )

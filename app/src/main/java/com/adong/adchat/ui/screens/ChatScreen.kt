@@ -100,6 +100,7 @@ import kotlinx.coroutines.launch
 fun ChatScreen(
     vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -> Unit,
     onLibrary: () -> Unit = {}, onProjects: () -> Unit = {}, onSaveWork: (ChatMessage) -> Unit = {},
+    onWrite: (() -> Unit)? = null, onCards: (() -> Unit)? = null,
     activityAction: @Composable () -> Unit = {}
 ) {
     if (!vm.conversationsLoaded) {
@@ -369,7 +370,8 @@ fun ChatScreen(
     Column(Modifier.fillMaxSize().background(asterPageBackgroundColor()).statusBarsPadding()) {
         ChatHeader(
             vm, onOpenDrawer, onSwitchModel = {
-                if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
+                if (isUnconfigured && vm.profiles.none { !it.needsChatSetup() }) onOpenSettings()
+                else if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
             },
             activityAction = activityAction,
             hasMessages = hasMessages,
@@ -425,6 +427,8 @@ fun ChatScreen(
                         userName = vm.appConfig.userName,
                         draftTextProvider = emptyDraftProvider,
                         onProjects = onProjects.takeUnless { vm.isTemporaryChat },
+                        onWrite = onWrite.takeUnless { vm.isTemporaryChat },
+                        onCards = onCards.takeUnless { vm.isTemporaryChat },
                         onLibrary = onLibrary.takeUnless { vm.isTemporaryChat },
                         projectName = vm.activeProject?.name,
                         recent = if (vm.isTemporaryChat || vm.activeProject != null) null else vm.conversations.firstOrNull {
@@ -772,7 +776,8 @@ private fun ChatHeader(
     }
     ConversationHeader(
         title = headerTitle,
-        model = vm.turnProfile.chatModel.ifBlank { "选择对话模型" },
+        model = if (vm.turnProfile.needsChatSetup()) "未连接模型" else vm.turnProfile.chatModel,
+        needsConnection = vm.turnProfile.needsChatSetup(),
         oneTurn = vm.turn.profileId != null,
         onOpenDrawer = onOpenDrawer, onModelClick = onSwitchModel
     ) {
@@ -941,6 +946,8 @@ internal fun EmptyChat(
     projectName: String? = null,
     recent: com.adong.adchat.data.Conversation? = null,
     onContinue: (String) -> Unit = {},
+    onWrite: (() -> Unit)? = null,
+    onCards: (() -> Unit)? = null,
     temporary: Boolean = false
 ) {
     // 迎宾大 Clawd + 时段语境开场白；轻点大 Clawd 或问候语可切换同语境开场，长按/轻抚触发顺毛比心。
@@ -964,19 +971,20 @@ internal fun EmptyChat(
     val greetingText = when {
         temporary -> "这次想聊什么？"
         projectName != null -> "接着这个项目聊聊"
+        !hasModel -> if (userName.isBlank()) "欢迎来到 Aster" else "欢迎回来，$userName"
         else -> emptyChatGreeting(hourOfDay, roll)
     }
     val clawd = rememberClawdMode()
     val caption = when {
         temporary -> "退出后本机不保留聊天记录。发送的内容仍会提供给模型服务商。"
-        !hasModel -> "添加模型服务后，就可以在这里提问、写作和处理文件。"
+        !hasModel -> "连接你常用的 AI 服务，或先在本机写点东西。"
         projectName != null -> "已应用项目设置。发送前可在「本轮资料」中调整引用。"
         !clawd.showGreeting -> "从一个问题开始，或接着上次的作品继续。"
         else -> subtitle
     }
 
     val topInset by androidx.compose.animation.core.animateDpAsState(
-        if (compact) 14.dp else 38.dp,
+        if (compact) 14.dp else if (hasModel) 32.dp else 22.dp,
         AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "welcome-inset"
     )
@@ -991,24 +999,22 @@ internal fun EmptyChat(
                 .padding(start = 24.dp, end = 24.dp, top = topInset, bottom = 16.dp),
             horizontalAlignment = Alignment.Start
         ) {
-            if (clawd.showGreeting && !temporary && projectName == null && !compact) ClawdGreetingMascotStage(
-                band = band,
-                roll = roll,
-                hasModel = hasModel,
-                compact = compact,
-                userName = userName,
-                draftTextProvider = draftTextProvider,
-                controller = greetingController,
-                onCycleGreeting = { roll = if (roll == Int.MAX_VALUE) 0 else roll + 1 },
-                onSubtitleChanged = { subtitle = it },
-                modifier = Modifier.fillMaxWidth()
-            )
-            if (!compact && (temporary || projectName != null || !clawd.showGreeting)) {
-                Icon(when {
-                    temporary -> Icons.Rounded.HistoryToggleOff
-                    projectName != null -> Icons.Rounded.FolderOpen
-                    else -> Icons.Rounded.AutoAwesome
-                }, null, Modifier.size(30.dp), tint = AccentInk)
+            AsterReveal(!compact, label = "home-identity") {
+                if (clawd.showGreeting && !temporary && projectName == null) ClawdGreetingMascotStage(
+                    band = band,
+                    roll = roll,
+                    hasModel = hasModel,
+                    compact = compact,
+                    userName = userName,
+                    draftTextProvider = draftTextProvider,
+                    controller = greetingController,
+                    onCycleGreeting = { roll = if (roll == Int.MAX_VALUE) 0 else roll + 1 },
+                    onSubtitleChanged = { subtitle = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                else if (!temporary && projectName == null) AsterMark(Modifier.size(42.dp))
+                else Icon(if (temporary) Icons.Rounded.HistoryToggleOff else Icons.Rounded.FolderOpen,
+                    null, Modifier.size(32.dp), tint = AccentInk)
             }
             Spacer(Modifier.height(stageGap))
             Box(
@@ -1016,7 +1022,7 @@ internal fun EmptyChat(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     role = Role.Button,
-                    enabled = !temporary && projectName == null,
+                    enabled = hasModel && !temporary && projectName == null,
                     onClickLabel = "换一句问候语",
                     onClick = rememberAsterClick({
                         roll = if (roll == Int.MAX_VALUE) 0 else roll + 1
@@ -1093,19 +1099,13 @@ internal fun EmptyChat(
                         }
                         if (onProjects != null && onLibrary != null) {
                             Spacer(Modifier.height(26.dp))
-                            HomeWorkspaceLinks(projectName, recent, onProjects, onLibrary, onContinue)
+                            HomeWorkspaceLinks(projectName, recent, onProjects, onLibrary, onContinue, onWrite, onCards)
                         }
                     }
                 }
             }
-            if (!hasModel) {
-                Spacer(Modifier.height(20.dp))
-                AsterPillButton(
-                    text = "连接第一个模型",
-                    icon = Icons.Rounded.Hub,
-                    primary = true,
-                    onClick = onConfigure
-                )
+            AsterReveal(!hasModel, label = "home-connect") {
+                HomeStart(onConfigure, onWrite, onCards, onLibrary, compact || temporary || projectName != null)
             }
         }
     }

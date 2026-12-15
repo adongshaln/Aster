@@ -157,9 +157,7 @@ internal fun isValidBillingRateInput(text: String): Boolean {
 }
 
 internal fun ApiProfile.needsChatSetup(): Boolean =
-    chatModel.isBlank() || !hasValidBaseUrl() ||
-        (baseUrl.trim().trimEnd('/').equals("https://api.openai.com", ignoreCase = true) &&
-            apiKey.isBlank() && extraHeaders.isBlank())
+    chatModel.isBlank() || !hasValidBaseUrl() || missingCredential
 
 /**
  * Android persists saved state outside the app. Keep API keys, request headers and endpoints
@@ -219,7 +217,10 @@ fun SettingsScreen(
                 editingIsNew = false
                 editingIllustrationService = false
                 editingProfileId = profile.id
-                editingInitialSnapshot = profile
+                editingInitialSnapshot = if (profile.id == "default" && profile.missingCredential &&
+                    profile.chatModel == "gpt-4.1-mini" && profile.cachedModels.isEmpty()) {
+                    profile.copy(chatModel = "")
+                } else profile
                 onboarding = true
             }
             onConnectionSetupConsumed()
@@ -279,6 +280,7 @@ fun SettingsScreen(
                     editingInitialSnapshot = next
                 },
                 onBack = {
+                    if (onboarding) onConnectionReady()
                     onboarding = false
                     drafts.discard(profile.id)
                     vm.discardProfileDraft(profile.id)
@@ -292,7 +294,8 @@ fun SettingsScreen(
                     drafts.discard(profile.id)
                     if (editingIllustrationService) vm.selectChatIllustrationProfile(it.id)
                     if (onboarding) {
-                        if (editingIsNew || vm.defaultChatProfile.id == it.id) vm.selectDefaultChatProfile(it.id)
+                        if (vm.turn.profileId != null) vm.selectTurnModel(it.id, it.chatModel)
+                        else vm.selectChatModel(it.id, it.chatModel)
                         onboarding = false
                         onConnectionReady()
                     }
@@ -2206,6 +2209,24 @@ private fun ProfileEditor(
 ) {
     var draft by rememberSaveable(initial.id, stateSaver = drafts.profileSaver) { mutableStateOf(initial) }
     var keyVisible by remember { mutableStateOf(false) }
+    var showFullAddress by rememberSaveable(initial.id) { mutableStateOf(false) }
+    val quickConnection = onboarding && ConnectionPreset.forUrl(draft.baseUrl) != ConnectionPreset.Custom
+    val addressVisible = showFullAddress || !quickConnection
+    val destinations = remember(initial, draft) { draft.newCredentialDestinations(initial) }
+    var approval by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var approvedDestinations by remember { mutableStateOf(emptySet<String>()) }
+    fun reviewDestination(action: () -> Unit) {
+        if (destinations.isEmpty() || approvedDestinations.containsAll(destinations)) action()
+        else approval = action
+    }
+    approval?.let { action ->
+        AdConfirmDialog("确认服务地址", "以下地址会收到当前凭据，请核对后再继续。\n" +
+            destinations.joinToString("\n"), "确认地址", "取消", Icons.Rounded.Link, {
+                approval = null
+                approvedDestinations = destinations
+                action()
+            }, { approval = null })
+    }
     var confirmDiscard by remember { mutableStateOf(false) }
     var contextEditor by remember { mutableStateOf(false) }
     val normalizedDraft = draft.normalized()
@@ -2221,6 +2242,7 @@ private fun ProfileEditor(
     val valid = draft.name.isNotBlank() && validBaseUrl && invalidHeaders.isEmpty()
     val testDisabledReason = when {
         !validBaseUrl -> "请先填写完整的 Base URL"
+        draft.missingCredential -> "请先填写 API Key"
         invalidHeaders.isNotEmpty() -> "请先修正额外请求头格式"
         else -> null
     }
@@ -2280,7 +2302,7 @@ private fun ProfileEditor(
                     Text(if (onboarding) "连接对话服务" else if (illustrationOnly) "剧情插图服务" else if (isNew) "添加 API" else "编辑 API", style = MaterialTheme.typography.titleLarge)
                     Text(if (illustrationOnly) "配置绘图地址与密钥" else "连接服务，选择默认模型", color = MutedInk, style = MaterialTheme.typography.labelMedium)
                 }
-                AnimatedVisibility(isDirty) {
+                AsterReveal(isDirty && !onboarding, label = "profile-changed") {
                     StatusBadge("未保存", AccentSoft, OnAccentSoft)
                 }
                 Spacer(Modifier.width(8.dp))
@@ -2289,7 +2311,7 @@ private fun ProfileEditor(
                     primary = true,
                     compact = true,
                     enabled = valid && (!onboarding || !draft.needsChatSetup()),
-                    onClick = { onSave(normalizedDraft) }
+                    onClick = { reviewDestination { onSave(normalizedDraft) } }
                 )
                 Spacer(Modifier.width(4.dp))
             }
@@ -2298,34 +2320,39 @@ private fun ProfileEditor(
                 contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                if (onboarding) item {
-                    SettingsContentCard {
-                        Text("确认服务地址与密钥，再测试连接并选择对话模型。保存后返回对话。",
-                            color = Ink, style = MaterialTheme.typography.bodyMedium)
-                        if (!isNew && !isDirty) AsterPillButton(
-                            "另加一个服务", icon = Icons.Rounded.Add, compact = true, onClick = onNewService
-                        )
+                if (onboarding || isNew && !illustrationOnly) item {
+                    ConnectionGuide(draft, onboarding && !isNew && !isDirty, onNewService) { preset ->
+                        keyVisible = false
+                        showFullAddress = false
+                        draft = preset
                     }
                 }
                 item {
-                    EditorSection("连接信息", "填写服务商提供的地址和密钥") {
-                        EditorField(
-                            label = "配置名称",
-                            value = draft.name,
-                            onValue = { draft = draft.copy(name = it) },
-                            placeholder = if (illustrationOnly) "例如：剧情插图服务" else "例如：主对话 API",
-                            icon = Icons.Outlined.Badge
-                        )
-                        EditorField(
-                            label = "Base URL",
-                            value = draft.baseUrl,
-                            onValue = { draft = draft.copy(baseUrl = it, allowInsecureCertificates = false, cachedModels = emptyList(), lastLatencyMs = null) },
-                            placeholder = "https://api.example.com",
-                            icon = Icons.Outlined.Language,
-                            supporting = if (validBaseUrl) "保存时会自动移除末尾 /" else "必须是包含完整主机的 http:// 或 https:// 地址",
-                            isError = draft.baseUrl.isNotBlank() && !validBaseUrl,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-                        )
+                    EditorSection("连接信息", if (draft.baseUrl.trim().startsWith("http://", true))
+                        "当前服务使用明文 HTTP，请仅在可信的本地网络使用。"
+                        else if (quickConnection) draft.publicOrigin().orEmpty()
+                        else "填写服务商提供的地址和密钥") {
+                        AsterReveal(addressVisible, label = "profile-address") {
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                EditorField(
+                                    label = "配置名称",
+                                    value = draft.name,
+                                    onValue = { draft = draft.copy(name = it) },
+                                    placeholder = if (illustrationOnly) "例如：剧情插图服务" else "例如：主对话 API",
+                                    icon = Icons.Outlined.Badge
+                                )
+                                EditorField(
+                                    label = "Base URL",
+                                    value = draft.baseUrl,
+                                    onValue = { draft = draft.copy(baseUrl = it, allowInsecureCertificates = false, cachedModels = emptyList(), lastLatencyMs = null) },
+                                    placeholder = "https://api.example.com",
+                                    icon = Icons.Outlined.Language,
+                                    supporting = if (validBaseUrl) "保存时会自动移除末尾 /" else "必须是包含完整主机的 http:// 或 https:// 地址",
+                                    isError = draft.baseUrl.isNotBlank() && !validBaseUrl,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                                )
+                            }
+                        }
                         Column {
                             Text("API Key", style = MaterialTheme.typography.labelLarge)
                             Spacer(Modifier.height(7.dp))
@@ -2334,7 +2361,12 @@ private fun ProfileEditor(
                                 value = draft.apiKey,
                                 onValueChange = { draft = draft.copy(apiKey = it, cachedModels = emptyList(), lastLatencyMs = null) },
                                 modifier = Modifier.fillMaxWidth(),
-                                placeholder = if (keyNeedsReentry) "密钥已丢失，请重新填写" else if (illustrationOnly) "填写绘图服务的密钥" else "可留空用于本地服务",
+                                placeholder = when {
+                                    keyNeedsReentry -> "请核对原凭据"
+                                    illustrationOnly -> "填写绘图服务的密钥"
+                                    quickConnection -> "填写服务商提供的密钥"
+                                    else -> "可留空用于本地服务"
+                                },
                                 leadingIcon = { Icon(Icons.Outlined.Key, null, Modifier.size(19.dp)) },
                                 trailingIcon = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -2372,26 +2404,33 @@ private fun ProfileEditor(
                                 )
                             }
                         }
-                        if (!illustrationOnly) {
-                            Text("接口格式", style = MaterialTheme.typography.labelLarge)
-                            AsterSegmentedControl(
-                                labels = listOf("OpenAI", "Anthropic"),
-                                selectedIndex = if (draft.apiFormat == API_FORMAT_ANTHROPIC) 1 else 0,
-                                onSelect = { idx ->
-                                    val next = if (idx == 1) API_FORMAT_ANTHROPIC else API_FORMAT_OPENAI
-                                    if (next != draft.apiFormat) {
-                                        draft = draft.copy(apiFormat = next, cachedModels = emptyList(), lastLatencyMs = null)
+                        if (quickConnection) {
+                            TextButton(onClick = { showFullAddress = !showFullAddress }) {
+                                Text(if (showFullAddress) "收起连接详情" else "编辑地址与协议", color = AccentInk)
+                            }
+                        }
+                        if (!illustrationOnly) AsterReveal(addressVisible, label = "profile-format") {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("接口格式", style = MaterialTheme.typography.labelLarge)
+                                AsterSegmentedControl(
+                                    labels = listOf("OpenAI", "Anthropic"),
+                                    selectedIndex = if (draft.apiFormat == API_FORMAT_ANTHROPIC) 1 else 0,
+                                    onSelect = { idx ->
+                                        val next = if (idx == 1) API_FORMAT_ANTHROPIC else API_FORMAT_OPENAI
+                                        if (next != draft.apiFormat) {
+                                            draft = draft.copy(apiFormat = next, cachedModels = emptyList(), lastLatencyMs = null)
+                                        }
                                     }
-                                }
-                            )
-                            Text(
-                                if (draft.apiFormat == API_FORMAT_ANTHROPIC) {
-                                    "非 GPT/Grok 模型使用 Messages；GPT/Grok 仍使用 Responses。"
-                                } else {
-                                    "GPT/Grok 使用 Responses，其他模型使用 Chat Completions。"
-                                },
-                                color = MutedInk, style = MaterialTheme.typography.bodySmall
-                            )
+                                )
+                                Text(
+                                    if (draft.apiFormat == API_FORMAT_ANTHROPIC) {
+                                        "非 GPT/Grok 模型使用 Messages；GPT/Grok 仍使用 Responses。"
+                                    } else {
+                                        "GPT/Grok 使用 Responses，其他模型使用 Chat Completions。"
+                                    },
+                                    color = MutedInk, style = MaterialTheme.typography.bodySmall
+                                )
+                            }
                         } else Text("使用支持 NAI 模型的 OpenAI Images 兼容服务。", color = MutedInk, style = MaterialTheme.typography.bodySmall)
                     }
                 }
@@ -2400,18 +2439,20 @@ private fun ProfileEditor(
                         state = visibleState, canTest = testDisabledReason == null,
                         disabledReason = testDisabledReason,
                         onTest = {
-                            val tested = draft.normalized()
-                            testedConnection = tested
-                            onTest(tested) { updated ->
-                                // A slow connection test must not overwrite edits made while it ran.
-                                if (draft.normalized().hasSameConnection(tested)) {
-                                    draft = draft.copy(
-                                        cachedModels = updated.cachedModels,
-                                        lastLatencyMs = updated.lastLatencyMs,
-                                        chatModel = if (draft.chatModel == tested.chatModel) updated.chatModel else draft.chatModel,
-                                        imageModel = if (draft.imageModel == tested.imageModel) updated.imageModel else draft.imageModel,
-                                        mangaAnalysisModel = if (draft.mangaAnalysisModel == tested.mangaAnalysisModel) updated.mangaAnalysisModel else draft.mangaAnalysisModel
-                                    )
+                            reviewDestination {
+                                val tested = draft.normalized()
+                                testedConnection = tested
+                                onTest(tested) { updated ->
+                                    // A slow connection test must not overwrite edits made while it ran.
+                                    if (draft.normalized().hasSameConnection(tested)) {
+                                        draft = draft.copy(
+                                            cachedModels = updated.cachedModels,
+                                            lastLatencyMs = updated.lastLatencyMs,
+                                            chatModel = if (draft.chatModel == tested.chatModel) updated.chatModel else draft.chatModel,
+                                            imageModel = if (draft.imageModel == tested.imageModel) updated.imageModel else draft.imageModel,
+                                            mangaAnalysisModel = if (draft.mangaAnalysisModel == tested.mangaAnalysisModel) updated.mangaAnalysisModel else draft.mangaAnalysisModel
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2434,20 +2475,22 @@ private fun ProfileEditor(
                                 },
                                 color = MutedInk, style = MaterialTheme.typography.labelMedium)
                             EditorModelField("对话模型", draft.chatModel, availableModels.filterNot { isImageLikeModel(it.id) }.ifEmpty { availableModels }, { draft = draft.copy(chatModel = it) }, Icons.Outlined.Forum)
-                            val limits = draft.modelContexts[draft.chatModel.trim()]
-                            AsterPillButton(
-                                text = limits?.let { "上下文 ${it.windowTokens} · 输出 ${it.outputTokens} Token" } ?: "设置此模型的上下文长度",
-                                icon = Icons.Outlined.Tune,
-                                enabled = draft.chatModel.isNotBlank(),
-                                onClick = { contextEditor = true },
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text("按模型独立保存，普通对话与剧情共用。切换上方模型可编辑其他模型。", color = MutedInk, style = MaterialTheme.typography.labelMedium)
-                            EditorModelField("绘图模型（可选）", draft.imageModel, availableModels.filter { isImageLikeModel(it.id) }.ifEmpty { availableModels }, { draft = draft.copy(imageModel = it) }, Icons.Outlined.Palette)
+                            if (!onboarding) {
+                                val limits = draft.modelContexts[draft.chatModel.trim()]
+                                AsterPillButton(
+                                    text = limits?.let { "上下文 ${it.windowTokens} · 输出 ${it.outputTokens} Token" } ?: "设置此模型的上下文长度",
+                                    icon = Icons.Outlined.Tune,
+                                    enabled = draft.chatModel.isNotBlank(),
+                                    onClick = { contextEditor = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                                Text("按模型独立保存，普通对话与剧情共用。切换上方模型可编辑其他模型。", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                                EditorModelField("绘图模型（可选）", draft.imageModel, availableModels.filter { isImageLikeModel(it.id) }.ifEmpty { availableModels }, { draft = draft.copy(imageModel = it) }, Icons.Outlined.Palette)
+                            }
                         }
                     }
                 }
-                if (!illustrationOnly) {
+                if (!illustrationOnly && !onboarding) {
                     item {
                         SettingsDisclosure("连接与恢复", "断线续传与缓存兼容", Icons.Rounded.NetworkCheck) {
                             SettingSwitch(
@@ -2556,7 +2599,7 @@ private fun ProfileEditor(
                             { draft = draft.copy(extraHeaders = it, cachedModels = emptyList(), lastLatencyMs = null) },
                             "X-Header: value",
                             Icons.Outlined.DataObject,
-                            supporting = invalidHeaders.firstOrNull()?.let { "格式错误：$it" }
+                            supporting = invalidHeaders.firstOrNull()?.let { "请求头格式错误，请检查名称和值" }
                                 ?: "每行一个 Header: value，空行会自动移除",
                             isError = invalidHeaders.isNotEmpty(),
                             minLines = 3
@@ -2591,9 +2634,11 @@ private fun ConnectionEditorCard(
     val tone = if (state.phase == ConnectionPhase.Error) Danger else MutedInk
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text(state.title, color = tone, style = MaterialTheme.typography.labelLarge)
-                Text(disabledReason ?: state.detail, color = tone, style = MaterialTheme.typography.bodySmall)
+            AsterScene(state.title to (disabledReason ?: state.detail), "connection-state", Modifier.weight(1f)) { copy ->
+                Column(Modifier.fillMaxWidth()) {
+                    Text(copy.first, color = tone, style = MaterialTheme.typography.labelLarge)
+                    Text(copy.second, color = tone, style = MaterialTheme.typography.bodySmall)
+                }
             }
             Spacer(Modifier.width(8.dp))
             AsterPillButton(

@@ -71,7 +71,7 @@ class ApiRepository internal constructor(
         validateProfile(profile)
         val url = resolveUrl(profile.baseUrl, profile.modelsPath)
         val started = System.nanoTime()
-        val request = requestBuilder(profile, url).get().build()
+        val request = requestBuilder(profile, url, anthropic = profile.apiFormat == API_FORMAT_ANTHROPIC).get().build()
         client.apiCall(profile, request).withCancellableResponse { response ->
             val text = response.body?.string().orEmpty()
             ensureSuccess(response, text)
@@ -3012,10 +3012,10 @@ $query"""
 
     private fun requestBuilder(profile: ApiProfile, url: String, anthropic: Boolean = false): Request.Builder {
         val builder = Request.Builder().url(url).header("Accept", "application/json")
+        if (anthropic) builder.header(AnthropicMessages.VERSION_HEADER, AnthropicMessages.VERSION)
         if (profile.apiKey.isNotBlank()) {
             if (anthropic) {
                 builder.header("x-api-key", profile.apiKey.trim())
-                builder.header(AnthropicMessages.VERSION_HEADER, AnthropicMessages.VERSION)
             } else {
                 builder.header("Authorization", "Bearer ${profile.apiKey.trim()}")
             }

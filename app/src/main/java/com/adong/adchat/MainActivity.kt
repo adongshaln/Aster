@@ -292,14 +292,7 @@ private fun AsterApp(
     onIslandChatHandoffConsumed: () -> Unit = {},
 ) {
     var page by rememberSaveable { mutableStateOf(AppPage.Chat) }
-    if (!vm.appConfig.userNamePromptDone) {
-        UserNamePromptDialog(
-            mode = UserNamePromptMode.Onboarding,
-            currentName = vm.appConfig.userName,
-            onConfirm = vm::setUserName,
-            onSkip = vm::skipUserNamePrompt
-        )
-    }
+    // Naming is an optional preference. Never interrupt a launch, share intent or restore with a form.
     val pageStates = rememberSaveableStateHolder()
     val mediaVm: MediaDownloadViewModel = viewModel()
     val workspace: WorkspaceViewModel = viewModel()
@@ -741,6 +734,19 @@ private fun AsterApp(
                                             onOpenDrawer = openDrawer,
                                             onOpenSettings = ::openConnectionSetup,
                                             onLibrary = { openWorkspace(AppPage.Library, projectId = vm.activeProject?.id) },
+                                            onWrite = {
+                                                if (workspace.busy) {
+                                                    vm.showNotice("正在处理其他作品，请稍后再试")
+                                                } else {
+                                                    workspace.showLibrary(focusProjectId = vm.activeProject?.id)
+                                                    workspace.createNote()
+                                                    navigate(if (workspace.library) AppPage.Library else AppPage.Projects)
+                                                }
+                                            },
+                                            onCards = {
+                                                if (!rpVm.cardDesk.visible) rpVm.cardDesk.openLibrary()
+                                                navigate(AppPage.Rp)
+                                            },
                                             onProjects = { openWorkspace(AppPage.Projects, projectId = vm.activeProject?.id) },
                                             activityAction = { ActivityCenter(vm, rpVm, mediaVm, compact = true) { navigate(it) } },
                                             onSaveWork = { message ->
