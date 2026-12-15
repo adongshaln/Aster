@@ -42,9 +42,26 @@ if [[ "$is_emulator" != 1 && "${ANDROID_SERIAL:-}" != "$serial" ]]; then
 fi
 export ANDROID_SERIAL="$serial"
 if [[ "$is_emulator" == 1 ]]; then
-  old_size=$(preview_adb shell wm size | tr -d '\r' | sed -n 's/^Override size: //p') || exit 1
+  dimensions=$(preview_adb shell wm size | tr -d '\r') || exit 1
+  old_size=$(printf '%s\n' "$dimensions" | sed -n 's/^Override size: //p')
   old_density=$(preview_adb shell wm density | tr -d '\r' | sed -n 's/^Override density: //p') || exit 1
   old_ime=$(preview_adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r') || exit 1
+  # Oreo's SurfaceFlinger refuses captures larger than the physical display.
+  # Scale both pixel dimensions and density to retain the exact 360 x 800 dp layout.
+  preview_density=480
+  sdk=$(preview_adb shell getprop ro.build.version.sdk | tr -d '\r') || exit 1
+  [[ "$sdk" =~ ^[0-9]+$ ]] || exit 1
+  if (( sdk < 29 )); then
+    physical=$(printf '%s\n' "$dimensions" | sed -n 's/^Physical size: //p')
+    [[ "$physical" =~ ^([0-9]+)x([0-9]+)$ ]] || exit 1
+    max_width_density=$(( BASH_REMATCH[1] * 4 / 9 ))
+    max_height_density=$(( BASH_REMATCH[2] / 5 ))
+    if (( max_width_density < preview_density )); then preview_density=$max_width_density; fi
+    if (( max_height_density < preview_density )); then preview_density=$max_height_density; fi
+    preview_density=$(( preview_density / 4 * 4 ))
+    (( preview_density >= 72 )) || exit 1
+  fi
+  preview_size="$(( preview_density * 9 / 4 ))x$(( preview_density * 5 ))"
   restore_preview_display() {
     preview_adb shell wm size "${old_size:-reset}"
     preview_adb shell wm density "${old_density:-reset}"
@@ -59,8 +76,8 @@ if [[ "$is_emulator" == 1 ]]; then
   if [[ "${GITHUB_ACTIONS:-}" == true ]]; then
     preview_adb shell am force-stop com.google.android.apps.nexuslauncher
   fi
-  preview_adb shell wm size 1080x2400 || exit 1
-  preview_adb shell wm density 480 || exit 1
+  preview_adb shell wm size "$preview_size" || exit 1
+  preview_adb shell wm density "$preview_density" || exit 1
   preview_adb shell settings put secure show_ime_with_hard_keyboard 1 || exit 1
 fi
 # Keep the test-only package. Uninstalling it also removes private screenshots
