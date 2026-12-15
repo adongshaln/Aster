@@ -174,12 +174,7 @@ fun WorkspaceScreen(
                                 pane.project != null -> key(pane.project.id) {
                                     ProjectContents(workspace, pane.project, chats, catalog, ::back, onNewChat, onConversation, contentState)
                                 }
-                                else -> AsterEmptyState(
-                                    if (libraryPage) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
-                                    if (libraryPage) "选择一件作品" else "选择一个项目",
-                                    if (libraryPage) "在这里预览、编辑或引用作品。" else "在这里查看项目对话、资料和作品。",
-                                    Modifier.align(Alignment.Center)
-                                )
+                                else -> WorkspaceStarts(workspace, libraryPage)
                             }
                         }
                     }
@@ -233,6 +228,8 @@ private fun WorkspaceIndex(
     val visibleWorks = remember(results, kind, library) {
         if (!library) emptyList() else results.filter { kind == 0 || it.kind == labels[kind] }
     }
+    var choosingStarter by rememberSaveable(library) { mutableStateOf(false) }
+    if (choosingStarter) WorkspaceStarts(workspace, library) { choosingStarter = false }
     var deleteDraft by remember { mutableStateOf<WritingDraftHeader?>(null) }
     deleteDraft?.let { item ->
         AdConfirmDialog("删除草稿？", "只删除「${item.title.ifBlank { "未命名文稿" }}」的这份草稿，历史版本会保留。",
@@ -263,9 +260,11 @@ private fun WorkspaceIndex(
                         color = if (chosen) Ink else MutedInk)
                 }
             }
+            AsterIconButton(Icons.Rounded.DashboardCustomize, if (library) "文稿模板" else "项目模板",
+                { focus.clearFocus(); choosingStarter = true }, enabled = !workspace.busy)
             AsterIconButton(Icons.Rounded.Add, if (library) "新建文稿" else "新建项目", create, enabled = !workspace.busy)
         }
-        WorkspaceSearch(workspace.query, if (library) "搜索作品名称和正文" else "搜索项目、资料和对话") { workspace.query = it }
+        WorkspaceSearch(workspace.query, if (library) "搜索作品名称和正文" else "搜项目、资料、对话") { workspace.query = it }
         if (library && scope != null) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.FolderOpen, null, tint = AccentInk, modifier = Modifier.size(18.dp))
@@ -321,7 +320,7 @@ private fun WorkspaceIndex(
                             filtered -> "试试其他关键词，或清除筛选。"
                             scoped -> "可以先写一份文稿，或切换到全部项目引用已有作品。"
                             library -> "对话中保存的回答、文件和绘图会出现在这里。"
-                            else -> "把相关对话、参考资料和写作要求放在一起，用同一组偏好开始下一次对话。"
+                            else -> "把对话、资料和写作要求放在一起，下次从这里继续。"
                         }
                     )
                     AsterPillButton(

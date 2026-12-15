@@ -19,6 +19,8 @@ import com.adong.adchat.ui.theme.AsterTheme
 import com.adong.adchat.ui.theme.Canvas
 import com.adong.adchat.ui.workspace.WorkspaceScreen
 import com.adong.adchat.ui.workspace.WorkspaceViewModel
+import com.adong.adchat.ui.workspace.WorkspaceStart
+import com.adong.adchat.ui.workspace.startFrom
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Before
@@ -68,6 +70,38 @@ class WorkspaceUiTest {
             main.conversations.removeAll { it.id == chat.id }
         }
         WorkArchive(rule.activity).use { it.delete("message:${chat.id}:${message.id}") }
+    }
+
+    @Test fun templatesOnlyFillEditorsAndStayInTheChosenProject() {
+        val count = rule.runOnIdle { workspace.store.projects.size }
+        rule.onNodeWithContentDescription("项目模板").performClick()
+        rule.onNodeWithText("专题研读").performClick()
+        rule.onNodeWithText("专题研读").assertIsDisplayed()
+        rule.runOnIdle {
+            assertEquals(WorkspaceStart.Study.content, workspace.editingProject?.instructions)
+            workspace.startFrom(WorkspaceStart.Design)
+            assertEquals(WorkspaceStart.Study.title, workspace.editingProject?.name)
+            assertEquals(count, workspace.store.projects.size)
+        }
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithText("放弃修改").performClick()
+        rule.runOnIdle { workspace.showLibrary(focusProjectId = project.id) }
+        rule.onNodeWithContentDescription("文稿模板").performClick()
+        rule.onNodeWithText("会议纪要").performClick()
+        rule.onNodeWithTag("work-title").assertTextContains("会议纪要")
+        rule.onNodeWithTag("work-body").assertTextContains("后续行动", substring = true)
+        rule.runOnIdle {
+            assertEquals(project.id, workspace.detail?.entry?.header?.projectId)
+            workspace.startFrom(WorkspaceStart.Scene)
+            assertEquals(WorkspaceStart.Minutes.content, workspace.draft?.text)
+            assertEquals(0, workspace.detail?.version?.number)
+        }
+        rule.onNodeWithContentDescription("预览文稿").performClick()
+        rule.onNodeWithText("负责人", substring = true).performScrollTo().assertIsDisplayed()
+        rule.onNodeWithContentDescription("返回").performClick()
+        rule.onNodeWithText("放弃修改").performClick()
+        rule.waitUntil(8_000) { workspace.draft == null && !workspace.busy }
+        rule.runOnIdle { assertEquals(count, workspace.store.projects.size) }
     }
 
     @Test fun writingDraftCanBePreviewedKeptAndRecoveredAsACopyAfterSourceChanges() {
