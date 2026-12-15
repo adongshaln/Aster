@@ -320,8 +320,8 @@ fun AdToggleCard(
     subtitle: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
-    enabled: Boolean = true,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     dark: Boolean = false,
     warning: Boolean = false
 ) {

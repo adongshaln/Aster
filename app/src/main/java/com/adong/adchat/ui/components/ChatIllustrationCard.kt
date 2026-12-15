@@ -58,8 +58,8 @@ fun ChatIllustrationCard(
     onCancel: () -> Unit,
     onRetry: () -> Unit,
     onSave: () -> Unit,
-    onLayoutChanged: () -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onLayoutChanged: () -> Unit = {}
 ) {
     val motionEnabled = LocalAsterMotionEnabled.current
     var preview by remember(image.id) { mutableStateOf(false) }

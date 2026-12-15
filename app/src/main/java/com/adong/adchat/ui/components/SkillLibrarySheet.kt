@@ -36,7 +36,7 @@ import java.io.ByteArrayOutputStream
 
 /** The same library/selection surface is used by ordinary chat and Settings. */
 @Composable
-fun SkillPickerEntry(conversationScope: String?, enabled: Boolean = true, modifier: Modifier = Modifier) {
+fun SkillPickerEntry(conversationScope: String?, modifier: Modifier = Modifier, enabled: Boolean = true) {
     var open by remember { mutableStateOf(false) }
     ConversationSheetAction(Icons.Rounded.AutoAwesome, "技能", enabled, { open = true }, modifier.fillMaxWidth(),
         if (conversationScope == null) "安装、查看与管理技能" else "选择此对话可用的技能")

@@ -1136,12 +1136,12 @@ private fun DownloadHistoryItem(
 @Composable
 private fun MediaThumbnail(
     url: String,
+    modifier: Modifier = Modifier,
     fallbackUrl: String = "",
     referer: String,
     userAgent: String,
     cookieHeader: String,
-    videoSource: String = "",
-    modifier: Modifier = Modifier
+    videoSource: String = ""
 ) {
     val context = LocalContext.current
     val candidates = remember(url, fallbackUrl) {

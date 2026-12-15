@@ -58,8 +58,8 @@ fun ClawdHost(
     lastText: String,
     formAnchor: Rect?,
     chatAnchor: Rect?,
-    scrollTick: Int = 0,
     modifier: Modifier = Modifier,
+    scrollTick: Int = 0,
     lastTextProvider: (() -> String)? = null,
     generationOutcome: String = "done",
 ) {

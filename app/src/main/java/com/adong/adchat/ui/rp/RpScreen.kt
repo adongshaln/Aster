@@ -1157,8 +1157,8 @@ private fun RpMessageItem(
     revision: Int,
     templates: Boolean,
     worldKey: String,
-    highlighted: Boolean = false,
     modifier: Modifier = Modifier,
+    highlighted: Boolean = false,
     buildPresentation: (String, String) -> com.adong.adchat.data.character.ProsePresentation
 ) {
     val user = message.isUser

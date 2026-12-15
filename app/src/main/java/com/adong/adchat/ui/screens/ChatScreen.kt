@@ -1139,6 +1139,7 @@ private fun ChatMessageItem(
     canRetry: Boolean,
     canEdit: Boolean,
     canFork: Boolean,
+    modifier: Modifier = Modifier,
     highlighted: Boolean = false,
     billingCurrency: String = com.adong.adchat.data.BILLING_CURRENCY_CNY,
     customBillingRows: List<com.adong.adchat.data.CustomBillingRow> = emptyList(),
@@ -1156,8 +1157,7 @@ private fun ChatMessageItem(
     onQuoteReply: () -> Unit = {},
     onCancelIllustration: () -> Unit = {},
     onRetryIllustration: () -> Unit = {},
-    onSaveIllustration: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onSaveIllustration: () -> Unit = {}
 ) {
     val user = message.role == "user"
     if (message.isContinuation) {

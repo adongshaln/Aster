@@ -157,7 +157,7 @@ fun AsterPageHeader(
 }
 
 @Composable
-fun AsterSectionHeading(title: String, detail: String? = null, modifier: Modifier = Modifier) {
+fun AsterSectionHeading(title: String, modifier: Modifier = Modifier, detail: String? = null) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
         detail?.let { Text(it, color = MutedInk, style = MaterialTheme.typography.labelMedium) }
@@ -863,10 +863,10 @@ fun AsterPillButton(
 @Composable
 fun AsterPaperSnackbar(
     message: String,
+    modifier: Modifier = Modifier,
     actionLabel: String? = null,
     onAction: () -> Unit = {},
-    onDismiss: () -> Unit = {},
-    modifier: Modifier = Modifier
+    onDismiss: () -> Unit = {}
 ) {
     val dismissInteraction = remember { MutableInteractionSource() }
     Surface(

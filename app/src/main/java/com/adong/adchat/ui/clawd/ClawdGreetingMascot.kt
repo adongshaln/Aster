@@ -131,12 +131,12 @@ internal fun ClawdGreetingMascotStage(
     roll: Int,
     hasModel: Boolean,
     compact: Boolean,
+    modifier: Modifier = Modifier,
     userName: String = "",
     draftTextProvider: () -> String = { "" },
     controller: ClawdGreetingController = rememberClawdGreetingController(),
     onCycleGreeting: () -> Unit = {},
     onSubtitleChanged: (String) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val night = LocalThemeDark.current

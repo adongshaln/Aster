@@ -357,6 +357,7 @@ private fun ChatComposer(
     attachmentLoading: Boolean,
     reasoningEffort: String,
     apiMode: String,
+    modifier: Modifier = Modifier,
     customSystemPrompt: String = "",
     historyHasAttachments: Boolean = false,
     webSearchEnabled: Boolean,
@@ -405,8 +406,7 @@ private fun ChatComposer(
     contextUsage: ContextUsage,
     onSelectContextWindow: (Int) -> Unit,
     onCustomizeContext: () -> Unit,
-    onResetContext: () -> Unit,
-    modifier: Modifier = Modifier
+    onResetContext: () -> Unit
 ) {
     val focus = LocalFocusManager.current
     val scope = rememberCoroutineScope()

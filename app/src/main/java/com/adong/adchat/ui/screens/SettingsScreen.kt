@@ -1443,8 +1443,8 @@ private fun SettingsActionRow(
     title: String,
     summary: String,
     icon: ImageVector,
-    grouped: Boolean = false,
     modifier: Modifier = Modifier,
+    grouped: Boolean = false,
     onClick: () -> Unit
 ) {
     val interaction = remember { MutableInteractionSource() }
