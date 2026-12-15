@@ -6,6 +6,8 @@ import androidx.compose.ui.node.ModifierNodeElement
 import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.Conversation
 import com.adong.adchat.drawerEdgeExclusionRect
+import com.adong.adchat.matchSnippet
+import com.adong.adchat.searchExcerpt
 import com.adong.adchat.filterDrawerConversations
 import com.adong.adchat.findDrawerMessageMatch
 import com.adong.adchat.ui.theme.AsterSpring
@@ -17,6 +19,33 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DrawerShellHelpersTest {
+    @Test fun shortAndLongRowsKeepLateHitsInViewAndDoNotHighlightEllipses() {
+        val term = "River14"
+        for (sentence in listOf("邮戳上的日期。$term", "潮汐".repeat(28) + term,
+                "长段落".repeat(80) + term + "身后".repeat(80))) {
+            val row = requireNotNull(matchSnippet(1L, "assistant", sentence, term))
+            assertTrue(row.matchStart <= 9)
+            assertEquals(term, row.snippet.substring(row.matchStart, row.matchEndExclusive))
+            assertTrue(row.snippet.length <= 64)
+        }
+        val long = "长关键词".repeat(16)
+        val result = requireNotNull(matchSnippet(1L, "user", "前言" + long, long, 12))
+        assertEquals("…长关键词长关键词长关…", result.snippet)
+        assertEquals("长关键词长关键词长关", result.snippet.substring(result.matchStart, result.matchEndExclusive))
+    }
+
+    @Test fun emojiAtEitherCutPointRemainWellFormed() {
+        for (n in 1..64) {
+            val text = "🌊".repeat(n) + "船".repeat(5) + "目标" + "⚓🌙".repeat(n)
+            for (limit in 8..70) {
+                val row = requireNotNull(text.searchExcerpt("目标", limit))
+                assertEquals(row.text, row.text.toByteArray().decodeToString())
+                assertTrue(row.text.length <= limit)
+                assertEquals("目标", row.text.substring(row.markStart, row.markEnd))
+            }
+        }
+    }
+
     @Test fun drawerSkipsPresentationMarksAndHighlightsTheVisiblePhrase() {
         val raw = "## 雨后的街道\n\n<n>沈青</n>沿着河岸走。\n\n> 在桥头停下。"
         val message = ChatMessage(role = "assistant", content = raw)

@@ -1283,41 +1283,8 @@ internal fun findDrawerMessageMatch(
 }
 
 internal fun matchSnippet(messageId: Long, role: String, normalized: String, needle: String, maxChars: Int = 64): DrawerMessageMatch? {
-    val hitIndex = normalized.indexOf(needle, ignoreCase = true)
-    if (hitIndex < 0) return null
-
-    val leadingBudget = ((maxChars - needle.length).coerceAtLeast(0)) / 3
-    val rawStart = (hitIndex - leadingBudget).coerceAtLeast(0)
-    val windowStart = if (rawStart > 0 && rawStart + maxChars > normalized.length) {
-        (normalized.length - maxChars).coerceAtLeast(0)
-    } else {
-        rawStart
-    }
-    val hasLeadingEllipsis = windowStart > 0
-    val contentBudget = (maxChars - if (hasLeadingEllipsis) 1 else 0).coerceAtLeast(1)
-    val rawEnd = (windowStart + contentBudget).coerceAtMost(normalized.length)
-    val hasTrailingEllipsis = rawEnd < normalized.length
-    val sliceEnd = if (hasTrailingEllipsis && rawEnd - windowStart > 1) {
-        (rawEnd - 1).coerceAtLeast(windowStart + 1)
-    } else {
-        rawEnd
-    }
-
-    val core = normalized.substring(windowStart, sliceEnd)
-    val prefix = if (hasLeadingEllipsis) "…" else ""
-    val suffix = if (hasTrailingEllipsis) "…" else ""
-    val snippet = "$prefix$core$suffix"
-
-    val highlightStart = (prefix.length + (hitIndex - windowStart)).coerceIn(0, snippet.length)
-    val highlightEnd = (highlightStart + needle.length).coerceIn(highlightStart, snippet.length)
-
-    return DrawerMessageMatch(
-        messageId = messageId,
-        snippet = snippet,
-        matchStart = highlightStart,
-        matchEndExclusive = highlightEnd,
-        role = role
-    )
+    val excerpt = normalized.searchExcerpt(needle, maxChars) ?: return null
+    return DrawerMessageMatch(messageId, excerpt.text, excerpt.markStart, excerpt.markEnd, role)
 }
 
 internal fun filterDrawerConversations(
@@ -2182,7 +2149,7 @@ private fun ConversationRow(
                 if (highlightedSnippet != null) {
                     Text(
                         text = highlightedSnippet,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         color = MutedInk,
                         style = MaterialTheme.typography.labelMedium

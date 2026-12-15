@@ -272,7 +272,7 @@ internal fun QuickFind(
 }
 
 @Composable
-private fun highlightFind(text: String, query: String): androidx.compose.ui.text.AnnotatedString {
+internal fun highlightFind(text: String, query: String): androidx.compose.ui.text.AnnotatedString {
     val key = query.trim()
     val accent = AccentInk
     val background = AccentSoft

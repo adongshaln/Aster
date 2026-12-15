@@ -25,6 +25,8 @@ import com.adong.adchat.data.rp.RpReadingContext
 import com.adong.adchat.data.rp.RpReadingNames
 import com.adong.adchat.data.rp.RpSession
 import com.adong.adchat.drawerReadingText
+import com.adong.adchat.highlightFind
+import com.adong.adchat.searchExcerpt
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.theme.*
 import kotlinx.coroutines.*
@@ -82,13 +84,11 @@ internal fun List<RpIndexEntry>.matchReview(query: String, filter: ReviewFilter)
 }
 
 internal fun String.excerptFor(term: String, limit: Int = 110): String {
+    searchExcerpt(term.trim(), limit)?.let { return it.text }
     if (length <= limit) return this
-    val position = indexOf(term.trim(), ignoreCase = true).coerceAtLeast(0)
-    var start = (position - limit / 4).coerceIn(0, length - limit)
-    if (this[start].isLowSurrogate() && start > 0) start--
-    var end = (start + limit).coerceAtMost(length)
-    if (end < length && this[end - 1].isHighSurrogate()) end--
-    return (if (start > 0) "…" else "") + substring(start, end) + if (end < length) "…" else ""
+    var end = limit.coerceAtLeast(1) - 1
+    if (end > 0 && this[end - 1].isHighSurrogate()) end--
+    return take(end) + "…"
 }
 
 @Composable
@@ -151,7 +151,8 @@ internal fun RpReview(vm: RpViewModel, session: RpSession, onClose: () -> Unit) 
                             val suffix = if (entry.hidden) " · 已隐藏" else ""
                             Text("第 ${entry.number} 条 · ${entry.name}$suffix", style = MaterialTheme.typography.labelLarge,
                                 color = if (entry.user) MutedInk else AccentInk, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(entry.body.excerptFor(query).ifBlank { "仅含状态栏或折叠内容" }, color = Ink,
+                            val excerpt = entry.body.excerptFor(query).ifBlank { "仅含状态栏或折叠内容" }
+                            Text(highlightFind(excerpt, query), color = Ink,
                                 style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                         }
                         AsterIconButton(if (entry.bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
