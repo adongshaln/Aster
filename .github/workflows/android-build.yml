@@ -41,6 +41,16 @@ jobs:
         with:
           cache-read-only: ${{ github.ref_type == 'tag' }}
 
+      # Robolectric fetches its instrumented runtime outside Gradle's cache at test time.
+      - name: Cache Android test runtimes
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ runner.os }}-${{ hashFiles('tools/robolectric.sha512') }}
+
+      - name: Verify and prepare pinned Robolectric runtimes
+        run: python3 tools/prepare_robolectric.py
+
       - name: Test and build without signing credentials
         run: |
           test ! -e keystore.properties
