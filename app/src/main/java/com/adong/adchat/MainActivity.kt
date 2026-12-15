@@ -644,7 +644,8 @@ private fun AsterApp(
             FindGroup.Project -> openWorkspace(AppPage.Projects, projectId = item.id)
             FindGroup.Work -> {
                 workspace.showLibrary()
-                item.work?.let { workspace.openWork(it) }
+                if (item.draftId != null) workspace.resumeWriting(item.draftId, listOfNotNull(item.work))
+                else item.work?.let { workspace.openWork(it) }
                 navigate(AppPage.Library)
             }
             FindGroup.Card -> {

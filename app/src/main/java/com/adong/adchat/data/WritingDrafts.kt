@@ -41,6 +41,14 @@ internal class WritingDrafts(context: Context) : SQLiteOpenHelper(
         buildList { while (cursor.moveToNext()) add(cursor.header()) }
     }
 
+    /** Match directly in SQLite, without copying full unsent documents into the search surface. */
+    fun bodyMatches(query: String): Set<String> {
+        if (query.isBlank()) return emptySet()
+        return readableDatabase.rawQuery(
+            "SELECT id FROM drafts WHERE instr(lower(body), lower(?)) > 0", arrayOf(query)
+        ).use { cursor -> buildSet { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+    }
+
     fun read(id: String): WritingDraft? = readableDatabase.rawQuery(
         "SELECT id,work,base,project,title,characters,changed,body FROM drafts WHERE id=?", arrayOf(id)
     ).use { cursor ->

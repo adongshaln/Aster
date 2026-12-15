@@ -190,6 +190,20 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    internal suspend fun searchDrafts(
+        index: List<WritingDraftHeader>, query: String
+    ): List<WritingDraftHeader> {
+        if (query.isBlank() || index.isEmpty()) return index
+        return withContext(Dispatchers.IO) {
+            val matches = try {
+                drafts.bodyMatches(query)
+            } catch (_: android.database.sqlite.SQLiteException) {
+                emptySet()
+            }
+            index.filter { it.title.contains(query, true) || it.id in matches }
+        }
+    }
+
     internal suspend fun searchWorks(items: List<WorkEntry>, query: String): List<WorkEntry> {
         if (query.isBlank() || items.isEmpty()) return items
         return withContext(Dispatchers.IO) {

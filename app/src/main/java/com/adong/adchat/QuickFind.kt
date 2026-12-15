@@ -62,7 +62,8 @@ internal data class FindItem(
     val detail: String,
     val message: Long? = null,
     val work: WorkEntry? = null,
-    val action: QuickAction? = null
+    val action: QuickAction? = null,
+    val draftId: String? = null
 ) {
     val key get() = "${group.name}:$id"
 }
@@ -164,7 +165,8 @@ internal fun QuickFind(
     val catalog by produceState(emptyList<WorkEntry>(), chats, images, saved) {
         value = withContext(Dispatchers.Default) { workCatalog(chats, images, saved) }
     }
-    LaunchedEffect(query, filter, catalog, projects, stories, cards, chats) {
+    val draftIndex = workspace.draftIndex
+    LaunchedEffect(query, filter, catalog, projects, stories, cards, chats, draftIndex) {
         val scope = filter
         val term = query.trim()
         searching = true
@@ -172,7 +174,17 @@ internal fun QuickFind(
         if (term.isNotEmpty()) delay(130L)
         try {
             val works = if (scope == null || scope == FindGroup.Work) workspace.searchWorks(catalog, term) else emptyList()
-            results = withContext(Dispatchers.Default) { findLocalItems(term, scope, chats, projects, works, stories, cards) }
+            val drafts = if (scope == FindGroup.Work || scope == null && term.isNotBlank())
+                workspace.searchDrafts(draftIndex, term) else emptyList()
+            results = withContext(Dispatchers.Default) {
+                val existing = findLocalItems(term, scope, chats, projects, works, stories, cards)
+                if (drafts.isEmpty()) return@withContext existing
+                val sources = catalog.associateBy { it.id }
+                existing + drafts.map { header ->
+                    FindItem(FindGroup.Work, "draft:${header.id}", header.title.ifBlank { "未命名文稿" },
+                        header.summary(), work = sources[header.workId], draftId = header.id)
+                }
+            }
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {

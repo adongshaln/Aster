@@ -21,6 +21,19 @@ class WritingDraftsTest {
         context.deleteDatabase(context.noBackupFilesDir.resolve("aster-writing.db").absolutePath)
     }
 
+    @Test fun bodyOnlySearchTreatsSqlCharactersAsLiteralAndForgetsRemovedText() {
+        WritingDrafts(context).use {
+            it.save(draft("first", "海岸 %_ Paper's edge"))
+            it.save(draft("other", "海边 03"))
+            assertEquals(setOf("first"), it.bodyMatches("海岸"))
+            assertEquals(setOf("first"), it.bodyMatches("%_"))
+            assertEquals(setOf("first"), it.bodyMatches("PAPER'S"))
+            assertEquals(emptySet<String>(), it.bodyMatches(" "))
+            it.remove("first")
+            assertEquals(emptySet<String>(), it.bodyMatches("海岸"))
+        }
+    }
+
     @Test fun separateEditingSessionsSurviveCloseWithoutChangingRevisions() {
         val locked = draft("one", "这次不覆盖旧版本。")
         val other = draft("two", "上次写到这里 ✨", 300)

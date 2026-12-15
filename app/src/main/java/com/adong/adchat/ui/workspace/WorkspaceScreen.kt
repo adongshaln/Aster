@@ -187,6 +187,13 @@ fun WorkspaceScreen(
     }
 }
 
+private val draftTime = java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+internal fun WritingDraftHeader.summary(): String {
+    val local = java.time.Instant.ofEpochMilli(changedAt).atZone(java.time.ZoneId.systemDefault())
+    return "草稿 · $characters 字符 · ${local.format(draftTime)}"
+}
+
 @Composable
 private fun WorkspaceIndex(
     workspace: WorkspaceViewModel,
@@ -236,9 +243,16 @@ private fun WorkspaceIndex(
             "删除草稿", "取消", Icons.Rounded.DeleteOutline,
             { deleteDraft = null; workspace.deleteDraft(item.id) }, { deleteDraft = null }, destructive = true)
     }
-    val drafts = if (library && kind <= 1) workspace.draftIndex.filter {
-        (!scoped || it.projectId == scope?.id) && (query.isEmpty() || it.title.contains(query, true))
-    } else emptyList()
+    val draftIndex = if (library && kind <= 1) workspace.draftIndex else emptyList()
+    val drafts by key(query, draftIndex) {
+        produceState<List<WritingDraftHeader>?>(if (query.isEmpty() || draftIndex.isEmpty()) draftIndex else null) {
+            if (value == null) {
+                delay(120)
+                value = workspace.searchDrafts(draftIndex, query)
+            }
+        }
+    }
+    val visibleDrafts = if (scoped) drafts.orEmpty().filter { it.projectId == scope?.id } else drafts.orEmpty()
     val create = {
         focus.clearFocus()
         if (library) workspace.createNote() else workspace.editingProject = WorkspaceProject(name = "")
@@ -287,15 +301,15 @@ private fun WorkspaceIndex(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (drafts.isNotEmpty()) {
+            if (visibleDrafts.isNotEmpty()) {
                 item(key = "drafts-title") {
-                    Text("继续写作 · ${drafts.size} 份草稿", color = AccentInk, style = MaterialTheme.typography.labelLarge,
+                    Text("继续写作 · ${visibleDrafts.size} 份草稿", color = AccentInk, style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
                 }
-                items(drafts, key = { "draft:${it.id}" }) { item ->
+                items(visibleDrafts, key = { "draft:${it.id}" }) { item ->
                     Box(if (LocalAsterMotionEnabled.current) Modifier.animateItem() else Modifier) {
                         WorkspaceRow(Icons.Rounded.EditNote, item.title.ifBlank { "未命名文稿" },
-                            "草稿 · ${item.characters} 字符", {
+                            item.summary(), {
                                 focus.clearFocus()
                                 workspace.resumeWriting(item.id, catalog)
                             }, trailing = {
@@ -305,8 +319,9 @@ private fun WorkspaceIndex(
                 }
                 item(key = "drafts-divider") { HorizontalDivider(color = Hairline) }
             }
-            if (if (library) visibleWorks.isEmpty() && drafts.isEmpty() else visibleProjects.isEmpty()) {
+            if (if (library) visibleWorks.isEmpty() && visibleDrafts.isEmpty() else visibleProjects.isEmpty()) {
                 item {
+                    if (drafts == null) return@item
                     val filtered = query.isNotEmpty() || library && kind != 0
                     AsterEmptyState(
                         if (filtered) Icons.Rounded.Search else if (library) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,

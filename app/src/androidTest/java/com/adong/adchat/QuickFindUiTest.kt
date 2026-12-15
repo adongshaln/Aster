@@ -57,6 +57,45 @@ class QuickFindUiTest {
         }
     }
 
+    @Test fun draftBodySearchOpensTheUnsavedTextWithoutCreatingAVersion() {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        val workspace = rule.runOnIdle { ViewModelProvider(rule.activity)[WorkspaceViewModel::class.java] }
+        rule.waitUntil(15_000) { vm.conversationsLoaded && !workspace.busy }
+        val marker = "苏打水里有薄荷叶${System.nanoTime()}"
+        val title = "还没写完${System.nanoTime()}"
+        rule.runOnIdle {
+            vm.newConversation()
+            workspace.showLibrary()
+            workspace.createNote()
+            workspace.editWriting(workspace.draft!!.copy(title = title, text = marker))
+            workspace.stopWriting(keep = true)
+        }
+        rule.waitUntil(10_000) { !workspace.busy && workspace.draftIndex.any { it.title == title } }
+        val id = workspace.draftIndex.first { it.title == title }.id
+        try {
+            rule.onNodeWithContentDescription("全局查找").performClick()
+            rule.onNodeWithTag("global-query").performTextReplacement(marker)
+            val hit = "find-Work:draft:$id"
+            rule.waitUntil(8_000) { rule.onAllNodesWithTag(hit).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithTag(hit).performScrollTo().performClick()
+            rule.waitUntil(10_000) { workspace.draft != null }
+            rule.onNodeWithTag("work-body").assertTextContains(marker)
+            rule.runOnIdle {
+                assertEquals(0, workspace.detail?.version?.number)
+                assertEquals(title, workspace.draft?.title)
+            }
+            rule.onNodeWithContentDescription("返回").performClick()
+            rule.onNodeWithText("保留草稿").performClick()
+            rule.waitUntil(10_000) { !workspace.busy && workspace.draft == null }
+            rule.onNodeWithTag("workspace-search").performTextReplacement(marker)
+            rule.waitUntil(8_000) { rule.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty() }
+            rule.onNodeWithText(title).performScrollTo().assertIsDisplayed()
+        } finally {
+            rule.runOnUiThread { if (workspace.draft != null) workspace.stopWriting(false) else workspace.deleteDraft(id) }
+            rule.waitUntil(8_000) { !workspace.busy }
+        }
+    }
+
     @Test fun globalResultsLinkToEarlyMessageAndProjectFromItsMaterials() {
         val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
         val workspace = rule.runOnIdle { ViewModelProvider(rule.activity)[WorkspaceViewModel::class.java] }
