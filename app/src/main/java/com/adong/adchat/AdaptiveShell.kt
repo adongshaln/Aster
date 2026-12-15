@@ -16,7 +16,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -66,12 +65,7 @@ internal fun AdaptiveShell(
     content: @Composable BoxScope.(wide: Boolean) -> Unit
 ) {
     val motion = LocalAsterMotionEnabled.current
-    BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { key ->
-        if (key.key == Key.K && (key.isCtrlPressed || key.isMetaPressed) && key.type == KeyEventType.KeyDown) {
-            onFind()
-            true
-        } else false
-    }) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
         // A density change can leave pixel constraints unchanged (display zoom and multi-window).
         val railWidth = with(LocalDensity.current) {
             workspaceRailWidth(constraints.maxWidth.toDp(), constraints.maxHeight.toDp(), fontScale)

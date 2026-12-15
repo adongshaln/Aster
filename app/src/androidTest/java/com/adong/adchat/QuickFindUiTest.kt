@@ -1,5 +1,6 @@
 package com.adong.adchat
 
+import android.view.KeyEvent
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.ViewModelProvider
@@ -15,6 +16,26 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class QuickFindUiTest {
     @get:Rule val rule = createAndroidComposeRule<MainActivity>()
+
+    @Test fun keyboardShortcutWorksBeforeAnyTouchAndLeavesPlainTypingAlone() {
+        val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }
+        rule.waitUntil(12_000) { vm.conversationsLoaded }
+        fun shortcut(modifier: Int) = rule.runOnIdle {
+            val now = android.os.SystemClock.uptimeMillis()
+            val event = KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_K, 0, modifier)
+            rule.activity.dispatchKeyEvent(event)
+            rule.activity.dispatchKeyEvent(KeyEvent.changeAction(event, KeyEvent.ACTION_UP))
+        }
+        shortcut(KeyEvent.META_CTRL_ON or KeyEvent.META_ALT_ON)
+        rule.onNodeWithTag("global-query").assertDoesNotExist()
+        shortcut(KeyEvent.META_CTRL_ON)
+        rule.onNodeWithTag("global-query").assertIsDisplayed()
+        rule.onNodeWithContentDescription("关闭全局查找").performClick()
+        rule.onNodeWithTag("global-query").assertDoesNotExist()
+        rule.onNodeWithTag("chat-input").performClick()
+        shortcut(KeyEvent.META_META_ON)
+        rule.onNodeWithTag("global-query").assertIsDisplayed()
+    }
 
     @Test fun switchingFromATemporaryDraftCanBeCancelledThenConfirmed() {
         val vm = rule.runOnIdle { ViewModelProvider(rule.activity)[MainViewModel::class.java] }

@@ -131,8 +131,20 @@ class MainActivity : ComponentActivity() {
     private var pendingStream by mutableStateOf<Pair<Uri, String>?>(null)
     private var pendingMediaHistory by mutableStateOf<MediaHistoryOpenRequest?>(null)
     private var pendingIslandSettings by mutableStateOf(false)
+    private var pendingFind by mutableStateOf(false)
     private val islandQueue: com.adong.adchat.island.IslandTransferQueue by viewModels()
     private val pendingIslandChats get() = islandQueue.items
+
+    // A newly opened page may have no focused Compose node. Dispatch from the activity
+    // so the shortcut also works before the first touch, without focusing a text field.
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (event.keyCode == android.view.KeyEvent.KEYCODE_K &&
+            (event.isCtrlPressed || event.isMetaPressed) && !event.isAltPressed && !event.isShiftPressed) {
+            if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) pendingFind = true
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -185,6 +197,8 @@ class MainActivity : ComponentActivity() {
                             pendingMediaHistory = null
                             clearMediaHistoryIntent(intent)
                         },
+                        findRequested = pendingFind,
+                        onFindConsumed = { pendingFind = false },
                         openIslandSettings = pendingIslandSettings,
                         onIslandSettingsConsumed = {
                             pendingIslandSettings = false
@@ -295,6 +309,8 @@ private fun AsterApp(
     onMediaTextConsumed: () -> Unit,
     mediaHistoryRequest: MediaHistoryOpenRequest? = null,
     onMediaHistoryConsumed: () -> Unit = {},
+    findRequested: Boolean,
+    onFindConsumed: () -> Unit,
     openIslandSettings: Boolean,
     onIslandSettingsConsumed: () -> Unit,
     islandChatHandoff: IslandChatHandoff? = null,
@@ -620,6 +636,12 @@ private fun AsterApp(
     fun showFind(query: String) {
         focusManager.clearFocus()
         findQuery = query
+    }
+    LaunchedEffect(findRequested) {
+        if (findRequested) {
+            showFind("")
+            onFindConsumed()
+        }
     }
     fun openResult(item: FindItem) {
         val writing = item.group in setOf(FindGroup.Project, FindGroup.Work) ||
