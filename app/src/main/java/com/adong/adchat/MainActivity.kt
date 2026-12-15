@@ -491,18 +491,22 @@ private fun AsterApp(
         }
     }
 
-    LaunchedEffect(vm.notice) {
-        val message = vm.notice ?: return@LaunchedEffect
-        // 删除会话走长时长 + 撤销动作；其余提示保持短时长。
-        val action = if (message == "已删除对话" && vm.recentlyDeletedConversation != null) "撤销" else null
+    val receipt = vm.deleteReceipt
+    val feedback = receipt?.message ?: vm.notice
+    LaunchedEffect(feedback, receipt?.token) {
+        val message = feedback ?: return@LaunchedEffect
+        val action = if (receipt != null) "撤销" else null
         snackbarHostState.currentSnackbarData?.dismiss()
         val result = snackbarHostState.showSnackbar(
             message = message,
             actionLabel = action,
             duration = if (action != null) SnackbarDuration.Long else SnackbarDuration.Short
         )
-        if (result == SnackbarResult.ActionPerformed) vm.undoDeleteConversation()
         if (vm.notice == message) vm.dismissNotice()
+        if (receipt != null) {
+            if (result == SnackbarResult.ActionPerformed) vm.undoDeleteConversation(receipt.token)
+            else vm.forgetDeletion(receipt.token)
+        }
     }
 
     // A transient receipt belongs to its source. Keep undo and credential warnings actionable.
@@ -1349,12 +1353,11 @@ internal fun AppDrawer(
     val batchPinTarget = remember(selectedConversations) {
         selectedConversations.any { !it.pinned }
     }
-    val deletableSelectedIds = remember(selectedIds, history, isDrawerOpen) {
+    val activeBusyId = if (history.page == AppPage.Chat) vm.generatingConversationId else if (history.busy()) history.activeId() else null
+    val loadingId = if (history.page == AppPage.Chat && vm.isChatAttachmentLoading) vm.activeConversationId else null
+    val deletableSelectedIds = remember(selectedIds, activeBusyId, loadingId, isDrawerOpen) {
         if (!isDrawerOpen || selectedIds.isEmpty()) emptyList()
-        else {
-            val activeBusyId = if (history.page == AppPage.Chat) vm.generatingConversationId else if (history.busy()) history.activeId() else null
-            selectedIds.filterNot { it == activeBusyId }
-        }
+        else selectedIds.filterNot { it == activeBusyId || it == loadingId }
     }
 
     ModalDrawerSheet(
@@ -1677,30 +1680,35 @@ internal fun AppDrawer(
     if (confirmBatchDelete) {
         val count = deletableSelectedIds.size
         val skippedBusy = selectedIds.size - count
-        val singleUndoable = history.supportsUndoDelete && count == 1
-        val title = if (singleUndoable) "删除这段对话？" else "永久删除所选 $count 条${history.itemNoun}？"
+        val undoable = history.supportsUndoDelete
+        val title = when {
+            !undoable -> "永久删除所选 $count 条${history.itemNoun}？"
+            count == 1 -> "删除这段对话？"
+            else -> "删除所选 $count 段对话？"
+        }
         val message = buildString {
-            if (singleUndoable) {
-                append("所选对话及其中的全部消息将被删除，删除后顶部会出现一次撤销机会。")
+            if (undoable) {
+                append("所选对话及其中的消息和草稿将被删除。可在提示消失前一次撤销全部删除。")
             } else {
                 append("所选 $count 条${history.itemNoun}及其中的全部内容将被永久删除，此操作无法撤销。")
             }
             if (skippedBusy > 0) {
-                append("\n正在生成的 $skippedBusy 条将自动保留。")
+                append("\n有 $skippedBusy 条正在处理，将自动保留。")
             }
         }
         AdConfirmDialog(
             title = title,
             message = message,
-            confirmLabel = if (singleUndoable) "删除" else "永久删除",
+            confirmLabel = if (undoable) "删除" else "永久删除",
             dismissLabel = "取消",
             icon = Icons.Rounded.DeleteOutline,
             destructive = true,
             onConfirm = {
                 val targets = deletableSelectedIds.toList()
-                targets.forEach(history.delete)
+                if (history.page == AppPage.Chat) vm.deleteConversations(targets)
+                else targets.forEach(history.delete)
                 exitSelectionMode()
-                if (!singleUndoable) {
+                if (!undoable) {
                     onNotify("已删除 ${targets.size} 条${history.itemNoun}")
                 }
             },
@@ -1713,7 +1721,7 @@ internal fun AppDrawer(
         AdConfirmDialog(
             title = if (canUndo) "删除这段对话？" else "永久删除这段剧情？",
             message = if (canUndo) {
-                "“${conversation.title}”及其中的全部消息将被删除，删除后顶部会出现一次撤销机会。"
+                "“${conversation.title}”及其中的全部消息将被删除，可在提示消失前撤销。"
             } else {
                 "“${conversation.title}”及其中的全部剧情、记忆和存档数据将被永久删除，此操作无法撤销。"
             },
@@ -2041,7 +2049,7 @@ private fun ConversationRow(
                     deleteLabel,
                     when {
                         generating -> "请先停止当前生成"
-                        supportsUndoDelete -> "删除后可在顶部提示中撤销"
+                        supportsUndoDelete -> "可在提示消失前撤销"
                         else -> "永久删除全部存档内容，无法撤销"
                     },
                     Icons.Rounded.DeleteOutline,

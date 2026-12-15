@@ -915,6 +915,36 @@ class MainViewModelStateTest {
         assertEquals("仅本轮", restored.model)
     }
 
+    @Test fun batchDeletionUndoesEveryChatAndDraftOnceAndIgnoresAnOlderReceipt() {
+        val first = savedConversationWithDraft()
+        val second = first.copy(id = "second", title = "另一个会话", messages = listOf(ChatMessage(role = "user", content = "第二问")))
+        val kept = first.copy(id = "kept", title = "保留这个", messages = emptyList())
+        ConversationStore(application).save(listOf(first, second, kept))
+        val drafts = ChatSessionStore(application)
+        val photo = ChatImageAttachment(uri = "content://test/one", name = "one.jpg")
+        drafts.saveDraftImages(second.id, listOf(photo))
+        drafts.save(mapOf(first.id to "草稿一", second.id to "草稿二"), first.id)
+        val vm = createViewModel()
+        vm.selectTurnModel("test", "once-only")
+        vm.deleteConversations(listOf(second.id, first.id, second.id, "not-here"))
+        val receipt = requireNotNull(vm.deleteReceipt)
+        assertEquals("已删除 2 段对话", receipt.message)
+        assertEquals(kept.id, vm.conversations.single().id)
+        vm.undoDeleteConversation(receipt.token)
+        vm.undoDeleteConversation(receipt.token)
+        assertEquals(3, vm.conversations.size)
+        assertEquals("once-only", TurnDrafts(application)[first.id].model)
+        assertEquals(listOf(photo), drafts.draftImages(second.id))
+        vm.deleteConversation(kept.id)
+        vm.undoDeleteConversation(receipt.token)
+        assertEquals(2, vm.conversations.size)
+        vm.undoDeleteConversation()
+        stores.last().clear()
+        assertEquals(setOf(first.id, second.id, kept.id), ConversationStore(application).load().map { it.id }.toSet())
+        assertEquals("草稿一", drafts.load().drafts[first.id])
+        assertEquals("草稿二", drafts.load().drafts[second.id])
+    }
+
     private fun savedConversationWithDraft(): Conversation {
         val conversation = Conversation(
             id = "historical-route", title = "历史会话", profileId = "test", model = "historical-model",

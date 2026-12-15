@@ -2202,7 +2202,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 // The active conversation's stored snapshot still contains the removed messages.
                 if (conversation.id != activeConversationId) yieldAll(conversation.messages)
             }
-            recentlyDeletedConversation?.first?.let { yieldAll(it.messages) }
+            deletedChats.forEach { yieldAll(it.chat.messages) }
         }.mapNotNull { it.illustration?.source }.toSet()
         discardedImages.forEach { image ->
             illustrationJobs.remove(image.id)?.job?.cancel()
@@ -2579,29 +2579,53 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         pendingScrollToMessageId = messageId
     }
 
-    fun deleteConversation(id: String) {
-        if (id == generatingConversationId) {
-            notice = "\u5f53\u524d\u4efb\u52a1\u6b63\u5728\u751f\u6210\uff0c\u8bf7\u5148\u505c\u6b62\u540e\u518d\u5220\u9664"
+    private data class DeletedChat(
+        val chat: Conversation, val position: Int, val draft: String, val turn: TurnContext,
+        val images: List<ChatImageAttachment>
+    )
+
+    internal data class DeleteReceipt(val token: Long, val message: String)
+    internal var deleteReceipt by mutableStateOf<DeleteReceipt?>(null)
+        private set
+    private var deletedChats = emptyList<DeletedChat>()
+    private var receiptNumber = 0L
+
+    fun deleteConversation(id: String) = deleteConversations(listOf(id))
+
+    /** One batch, one consistent snapshot, one undo operation. Never cancel an in-flight answer. */
+    fun deleteConversations(ids: List<String>) {
+        val targets = ids.toSet()
+        val selected = conversations.mapIndexedNotNull { index, original ->
+            val id = original.id
+            if (id !in targets || id == generatingConversationId ||
+                id == activeConversationId && isChatAttachmentLoading) return@mapIndexedNotNull null
+            titleSummaryJobs.remove(id)?.cancel()
+            val stable = original.copy(messages = original.messages.map { message ->
+                val image = message.illustration
+                if (image?.isRunning == true) {
+                    illustrationJobs.remove(image.id)?.job?.cancel()
+                    message.copy(illustration = image.copy(status = IllustrationStatus.Cancelled))
+                } else message
+            })
+            DeletedChat(stable, index, chatDrafts[id].orEmpty(), turnDrafts[id],
+                if (id == activeConversationId) chatAttachments.toList() else chatSessionStore.draftImages(id))
+        }
+        if (selected.isEmpty()) {
+            if (targets.any { it == generatingConversationId || it == activeConversationId && isChatAttachmentLoading }) {
+                notice = "当前任务尚未完成，请稍后再删除"
+            }
             return
         }
-        val index = conversations.indexOfFirst { it.id == id }
-        if (index < 0) return
-        titleSummaryJobs.remove(id)?.cancel()
-        // Keep completed files available for Undo, but stop paid work on a deleted conversation.
-        conversations[index] = conversations[index].copy(messages = conversations[index].messages.map { message ->
-            val image = message.illustration
-            if (image?.isRunning == true) {
-                illustrationJobs.remove(image.id)?.job?.cancel()
-                message.copy(illustration = image.copy(status = IllustrationStatus.Cancelled))
-            } else message
-        })
-        recentlyDeletedDraft = chatDrafts[id].orEmpty()
-        recentlyDeletedTurn = turnDrafts[id]
-        recentlyDeletedImages = if (id == activeConversationId) chatAttachments.toList() else chatSessionStore.draftImages(id)
-        chatSessionStore.saveDraftImages(id, emptyList())
-        recentlyDeletedConversation = conversations.removeAt(index) to index
-        chatDrafts.remove(id)
-        if (activeConversationId == id) {
+        deletedChats = selected
+        val removed = selected.mapTo(hashSetOf()) { it.chat.id }
+        conversations.removeAll { it.id in removed }
+        for (id in removed) {
+            chatSessionStore.saveDraftImages(id, emptyList())
+            chatDrafts.remove(id)
+            pendingDeletedIds.add(id)
+            cleanupTurn(id)
+        }
+        if (activeConversationId in removed) {
             activeConversationId = null
             lastActiveChatKey = ChatSessionStore.NEW_CONVERSATION_KEY
             pendingScrollToMessageId = null
@@ -2611,34 +2635,36 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             chatInput = chatDrafts[lastActiveChatKey].orEmpty()
             clearInputSuggestion()
         }
-        pendingDeletedIds.add(id)
-        cleanupTurn(id)
         scheduleConversationSave(conversations.toList())
         scheduleSessionSave(immediate = true)
-        notice = "已删除对话"
+        val text = if (removed.size == 1) "已删除对话" else "已删除 ${removed.size} 段对话"
+        deleteReceipt = DeleteReceipt(++receiptNumber, text)
+        notice = text
     }
 
-    /** 最近一次删除的会话与其在列表中的位置，供 Snackbar 撤销；再次删除会覆盖之前的。 */
-    var recentlyDeletedConversation by mutableStateOf<Pair<Conversation, Int>?>(null)
-        private set
-    private var recentlyDeletedDraft: String = ""
-    private var recentlyDeletedTurn: TurnContext = TurnContext()
-    private var recentlyDeletedImages: List<ChatImageAttachment> = emptyList()
+    internal fun forgetDeletion(token: Long) {
+        if (deleteReceipt?.token != token) return
+        deletedChats = emptyList()
+        deleteReceipt = null
+    }
 
-    fun undoDeleteConversation() {
-        val (conversation, index) = recentlyDeletedConversation ?: return
-        recentlyDeletedConversation = null
-        pendingDeletedIds.remove(conversation.id)
-        conversations.add(index.coerceAtMost(conversations.size), conversation)
-        if (recentlyDeletedDraft.isNotBlank()) chatDrafts[conversation.id] = recentlyDeletedDraft
-        recentlyDeletedDraft = ""
-        turnDrafts[conversation.id] = recentlyDeletedTurn
-        recentlyDeletedTurn = TurnContext()
-        chatSessionStore.saveDraftImages(conversation.id, recentlyDeletedImages)
-        recentlyDeletedImages = emptyList()
+    fun undoDeleteConversation(token: Long? = deleteReceipt?.token) {
+        if (token == null || token != deleteReceipt?.token) return
+        val batch = deletedChats
+        forgetDeletion(token)
+        val existing = conversations.mapTo(hashSetOf()) { it.id }
+        for (entry in batch) {
+            val id = entry.chat.id
+            if (!existing.add(id)) continue
+            pendingDeletedIds.remove(id)
+            conversations.add(entry.position.coerceAtMost(conversations.size), entry.chat)
+            if (entry.draft.isNotBlank()) chatDrafts[id] = entry.draft
+            turnDrafts[id] = entry.turn
+            chatSessionStore.saveDraftImages(id, entry.images)
+        }
         scheduleConversationSave(conversations.toList())
         scheduleSessionSave(immediate = true)
-        notice = "已恢复对话"
+        notice = if (batch.size == 1) "已恢复对话" else "已恢复 ${batch.size} 段对话"
     }
 
     fun renameConversation(id: String, title: String) {
