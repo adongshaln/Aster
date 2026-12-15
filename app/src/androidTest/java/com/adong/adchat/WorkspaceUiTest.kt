@@ -13,6 +13,7 @@ import com.adong.adchat.data.ChatMessage
 import com.adong.adchat.data.Conversation
 import com.adong.adchat.data.WorkArchive
 import com.adong.adchat.data.WorkspaceProject
+import com.adong.adchat.data.WritingDrafts
 import com.adong.adchat.ui.MainViewModel
 import com.adong.adchat.ui.theme.AsterTheme
 import com.adong.adchat.ui.theme.Canvas
@@ -67,6 +68,41 @@ class WorkspaceUiTest {
             main.conversations.removeAll { it.id == chat.id }
         }
         WorkArchive(rule.activity).use { it.delete("message:${chat.id}:${message.id}") }
+    }
+
+    @Test fun writingDraftCanBePreviewedKeptAndRecoveredAsACopyAfterSourceChanges() {
+        val title = "待续 · ${project.id.take(6)}"
+        val body = "## 城市散步\n沿河慢走，穿过两座石桥。"
+        val workId = "message:${chat.id}:${message.id}"
+        try {
+            rule.runOnIdle { workspace.saveMessage(chat.id, message) }
+            rule.waitUntil(10_000L) { !workspace.busy && workspace.detail != null }
+            rule.onNodeWithContentDescription("编辑文稿").performClick()
+            rule.onNodeWithTag("work-title").performTextReplacement(title)
+            rule.onNodeWithTag("work-body").performTextReplacement(body)
+            rule.onNodeWithContentDescription("预览文稿").performClick()
+            rule.onNodeWithText("沿河慢走", substring = true).assertIsDisplayed()
+            rule.onNodeWithContentDescription("返回编辑").performClick()
+            rule.waitUntil(8_000L) { workspace.draftIndex.any { it.title == title } }
+            rule.onNodeWithContentDescription("返回").performClick()
+            rule.onNodeWithText("保留草稿").performClick()
+            rule.waitUntil(8_000L) { !workspace.busy && workspace.draft == null }
+            rule.onNodeWithContentDescription("返回").performClick()
+            WorkArchive(rule.activity).use { archive ->
+                archive.save(archive.index().first { it.id == workId }, "另一个版本", "新改动")
+            }
+            rule.onNodeWithText(title).performScrollTo().performClick()
+            rule.waitUntil(8_000L) { !workspace.busy && workspace.draft != null }
+            rule.onNodeWithTag("work-body").assertTextContains(body)
+            rule.runOnIdle { assertEquals(true, workspace.detail!!.entry.id.startsWith("note:")) }
+            rule.onNodeWithContentDescription("返回").performClick()
+            rule.onNodeWithText("放弃修改").performClick()
+            rule.waitUntil(8_000L) { !workspace.busy && workspace.draft == null }
+            WorkArchive(rule.activity).use { archive -> assertEquals("新改动", archive.read(workId)?.text) }
+            WritingDrafts(rule.activity).use { db -> assertEquals(false, db.index().any { it.title == title }) }
+        } finally {
+            WritingDrafts(rule.activity).use { db -> db.index().filter { it.title == title }.forEach { db.remove(it.id) } }
+        }
     }
 
     @Test fun projectSearchOpensTheExactSourceMessage() {

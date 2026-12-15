@@ -10,6 +10,10 @@ import com.adong.adchat.ui.markdown.stripNameMarks
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
@@ -90,6 +94,10 @@ internal fun workCatalog(
     return works.values.sortedByDescending { it.header.updatedAt }
 }
 
+internal enum class DraftState(val label: String) {
+    Local("仅保存在本机"), Pending("正在保存草稿"), Stored("草稿已保存"), Error("草稿未保存，点按重试")
+}
+
 internal data class WorkDetail(val entry: WorkEntry, val version: WorkVersion, val unavailable: Boolean = false)
 
 class WorkspaceViewModel(application: Application) : AndroidViewModel(application) {
@@ -110,6 +118,15 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     internal var detail by mutableStateOf<WorkDetail?>(null)
         private set
     internal var draft by mutableStateOf<WorkVersion?>(null)
+        private set
+    internal var draftIndex by mutableStateOf<List<WritingDraftHeader>>(emptyList())
+        private set
+    internal var draftStatus by mutableStateOf(DraftState.Local)
+        private set
+    private val drafts = WritingDrafts(application)
+    private val draftLock = Mutex()
+    private var draftJob: Job? = null
+    private var draftId = ""
     internal var notice by mutableStateOf<String?>(null)
     internal var busy by mutableStateOf(false)
         private set
@@ -164,6 +181,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
         if (!loaded && !busy) runTask {
             saved = withContext(Dispatchers.IO) { archive.index() }
             loaded = true
+            draftIndex = withContext(Dispatchers.IO) { drafts.index() }
         }
     }
 
@@ -254,6 +272,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 version to archive.index()
             }
+            if (!loaded) draftIndex = withContext(Dispatchers.IO) { drafts.index() }
             loaded = true
             saved = index
             if (request == navigation) {
@@ -264,10 +283,121 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     internal fun createNote() {
+        if (draft != null || editingProject != null || busy) return
+        navigation++
         val item = WorkEntry(WorkHeader("note:${UUID.randomUUID()}", "", projectId = projectId ?: libraryProjectId.takeIf { onlyProject }))
         val version = WorkVersion(0, "", "", System.currentTimeMillis())
         detail = WorkDetail(item, version)
-        draft = version
+        beginWriting()
+    }
+
+    internal fun beginWriting() {
+        val current = detail ?: return
+        if (draft != null || busy) return
+        draftId = UUID.randomUUID().toString()
+        draftStatus = DraftState.Local
+        draft = current.version
+    }
+
+    internal fun editWriting(value: WorkVersion) {
+        if (busy || draft == null) return
+        draft = value
+        draftStatus = DraftState.Pending
+        scheduleDraft(500)
+    }
+
+    private fun writingSnapshot(): WritingDraft? {
+        val current = detail ?: return null
+        val value = draft?.takeUnless { it == current.version } ?: return null
+        val header = current.entry.header
+        return WritingDraft(WritingDraftHeader(draftId, header.id, current.version.number,
+            header.projectId, value.title, value.text.length, System.currentTimeMillis()), value.text)
+    }
+
+    /** Serialise autosave and explicit save/discard so an older write cannot resurrect a draft. */
+    private suspend fun writeDraft(id: String, value: WritingDraft?): List<WritingDraftHeader> =
+        withContext(Dispatchers.IO) {
+            draftLock.withLock {
+                if (value != null) drafts.save(value) else drafts.remove(id)
+                drafts.index()
+            }
+        }
+
+    internal fun flushWriting() {
+        if (!busy && draft != null && draftStatus == DraftState.Pending) scheduleDraft(0)
+    }
+
+    private fun scheduleDraft(wait: Long) {
+        val id = draftId
+        draftJob?.cancel()
+        draftJob = viewModelScope.launch {
+            if (wait > 0) delay(wait)
+            val snapshot = writingSnapshot()
+            try {
+                draftIndex = writeDraft(id, snapshot)
+                draftStatus = if (snapshot == null) DraftState.Local else DraftState.Stored
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                draftStatus = DraftState.Error
+            }
+        }
+    }
+
+    internal fun retryWriting() {
+        if (!busy && draft != null) scheduleDraft(0)
+    }
+
+    internal fun stopWriting(keep: Boolean) {
+        val current = detail ?: return
+        if (draft == null || busy) return
+        draftJob?.cancel()
+        val pending = if (keep) writingSnapshot() else null
+        runTask {
+            try {
+                draftIndex = writeDraft(draftId, pending)
+            } catch (error: Exception) {
+                draftStatus = DraftState.Error
+                throw error
+            }
+            draft = null
+            if (current.entry.id.startsWith("note:") && current.version.number == 0) closeWork()
+            if (pending != null) notice = "已保留在作品库的草稿中"
+        }
+    }
+
+    internal fun deleteDraft(id: String) {
+        if (draft != null) return
+        runTask { draftIndex = writeDraft(id, null) }
+    }
+
+    internal fun resumeWriting(id: String, catalog: List<WorkEntry>) {
+        if (draft != null || editingProject != null || busy) return
+        val request = ++navigation
+        runTask {
+            val item = withContext(Dispatchers.IO) { drafts.read(id) }
+            if (item == null) {
+                draftIndex = withContext(Dispatchers.IO) { drafts.index() }
+                notice = "草稿已移除"
+                return@runTask
+            }
+            val h = item.header
+            val entry = catalog.firstOrNull { it.id == h.workId && it.header.version == h.baseRevision }
+            val base = if (entry != null && h.baseRevision > 0) {
+                withContext(Dispatchers.IO) { archive.read(h.workId) }?.takeIf { it.number == h.baseRevision }
+            } else null
+            if (navigation != request) return@runTask
+            // A newer or deleted work (or an unversioned source) must never be overwritten.
+            val restore = if (base != null && entry != null) WorkDetail(entry, base) else {
+                if (h.baseRevision > 0 || !h.workId.startsWith("note:")) notice = "已将草稿作为独立文稿打开，保留原作品"
+                WorkDetail(WorkEntry(WorkHeader("note:${UUID.randomUUID()}", "",
+                    projectId = store.project(h.projectId)?.id)), WorkVersion(0, "", "", h.changedAt))
+            }
+            detail = restore
+            draftId = h.id
+            draft = restore.version.copy(title = h.title, text = item.text)
+            draftStatus = DraftState.Stored
+        }
     }
 
     internal fun openWork(entry: WorkEntry, number: Int? = null) {
@@ -291,7 +421,9 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
 
     internal fun saveRevision(target: WorkVersion) {
         val current = detail ?: return
+        if (busy) return
         val request = navigation
+        val editing = draft != null
         runTask {
             val header = current.entry.header.copy(mime = current.entry.editableMime)
             val (version, index) = withContext(Dispatchers.IO) {
@@ -299,6 +431,19 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
                 version to archive.index()
             }
             saved = index
+            loaded = true
+            if (editing) {
+                draftJob?.cancel()
+                try {
+                    draftIndex = writeDraft(draftId, null)
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (_: Exception) {
+                    draftStatus = DraftState.Error
+                    notice = "版本已保存，旧草稿暂时无法移除"
+                    return@runTask
+                }
+            }
             if (request == navigation) {
                 draft = null
                 detail = WorkDetail(current.entry.copy(header = index.first { it.id == header.id }), version)
@@ -334,6 +479,7 @@ class WorkspaceViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     override fun onCleared() {
+        drafts.close()
         archive.close()
         super.onCleared()
     }

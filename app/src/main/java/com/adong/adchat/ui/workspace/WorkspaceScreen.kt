@@ -41,6 +41,24 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+private data class WorkspaceScene(
+    val editing: WorkspaceProject?, val detail: WorkDetail?, val project: WorkspaceProject?, val writing: Boolean
+) {
+    val depth get() = when {
+        editing != null || writing -> 3
+        detail != null -> 2
+        project != null -> 1
+        else -> 0
+    }
+    val key get() = when {
+        editing != null -> "project:${editing.id}"
+        writing -> "write:${detail?.entry?.id}"
+        detail != null -> "read:${detail.entry.id}:${detail.version.number}"
+        project != null -> "folder:${project.id}"
+        else -> "index"
+    }
+}
+
 @Composable
 fun WorkspaceScreen(
     workspace: WorkspaceViewModel,
@@ -91,8 +109,7 @@ fun WorkspaceScreen(
     var discard by remember { mutableStateOf(false) }
     fun cancelEdit() {
         workspace.editingProject = null
-        workspace.draft = null
-        if (detail?.entry?.id?.startsWith("note:") == true && detail.version.number == 0) workspace.closeWork()
+        if (workspace.draft != null) workspace.stopWriting(keep = false)
     }
     fun back() {
         focus.clearFocus()
@@ -102,56 +119,76 @@ fun WorkspaceScreen(
                     id = editingProject.id, name = "", updatedAt = editingProject.updatedAt)
                 if (original != editingProject) discard = true else cancelEdit()
             }
+            workspace.draft != null && workspace.busy -> Unit
             workspace.draft != null -> if (workspace.draft != detail?.version) discard = true else cancelEdit()
             detail != null -> workspace.closeWork()
             else -> workspace.openProject(null)
         }
     }
     BackHandler(enabled = active && (editingProject != null || detail != null || project != null)) { back() }
-    if (discard) AdConfirmDialog(
+    if (discard && workspace.draft != null) AdModalDialog(
+        title = "离开文稿？", subtitle = "保留草稿后可从作品库继续编辑，已保存的版本不会改变。",
+        icon = Icons.Rounded.EditNote, onDismiss = { discard = false },
+        content = {
+            AsterPillButton("保留草稿", rememberAdDialogDismissAction {
+                discard = false
+                workspace.stopWriting(keep = true)
+            }, Modifier.fillMaxWidth(), primary = true)
+        },
+        actions = {
+            AsterPillButton("继续编辑", rememberAdDialogDismissAction { discard = false }, Modifier.weight(1f))
+            AsterPillButton("放弃修改", rememberAdDialogDismissAction {
+                discard = false
+                cancelEdit()
+            }, Modifier.weight(1f), destructive = true)
+        }
+    ) else if (discard) AdConfirmDialog(
         title = "放弃未保存的修改？",
         message = "上次保存的内容和历史版本会保留。",
         confirmLabel = "放弃修改", dismissLabel = "继续编辑", icon = Icons.Rounded.Edit,
         onConfirm = { discard = false; cancelEdit() }, onDismiss = { discard = false }, destructive = true
     )
     BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().imePadding()) {
-        val split = maxWidth >= 760.dp && workspace.draft == null
+        val wide = maxWidth >= 760.dp
         val indexWidth = (maxWidth * 0.34f).coerceIn(314.dp, 396.dp)
-        if (editingProject != null) {
-            ProjectEditor(workspace, vm, editingProject, ::back, onOpenSettings,
-                Modifier.align(Alignment.TopCenter).widthIn(max = 720.dp))
-        } else {
-            Row(Modifier.fillMaxSize()) {
-                if (split || project == null && detail == null) {
-                    Box(if (split) Modifier.width(indexWidth) else Modifier.weight(1f)) {
-                        WorkspaceIndex(workspace, chats, catalog, onOpenDrawer, onSwitchSection, libraryPage,
-                            indexState, scope, kind) { kind = it }
+        val scene = WorkspaceScene(editingProject, detail, project, workspace.draft != null && detail != null)
+        AsterScene(scene, "workspace", Modifier.fillMaxSize(), identity = { it.key }, depth = { it.depth }) { pane ->
+            val split = wide && !pane.writing
+            when {
+                pane.editing != null -> ProjectEditor(workspace, vm, pane.editing, ::back, onOpenSettings,
+                    Modifier.widthIn(max = 720.dp))
+                pane.writing && pane.detail != null -> WorkWriter(workspace, pane.detail, ::back)
+                else -> Row(Modifier.fillMaxSize()) {
+                    if (split || pane.project == null && pane.detail == null) {
+                        Box(if (split) Modifier.width(indexWidth) else Modifier.weight(1f)) {
+                            WorkspaceIndex(workspace, chats, catalog, onOpenDrawer, onSwitchSection, libraryPage,
+                                indexState, scope, kind) { kind = it }
+                        }
+                        if (split) VerticalDivider(color = Hairline)
                     }
-                    if (split) VerticalDivider(color = Hairline)
-                }
-                if (split || project != null || detail != null) {
-                    Box(Modifier.weight(1f).fillMaxHeight()) {
-                        when {
-                            detail != null -> WorkReader(workspace, detail, chats, ::back, onConversation,
-                                onReference, onReferenceImage, onOpenArtwork)
-                            project != null -> key(project.id) {
-                                ProjectContents(workspace, project, chats, catalog, ::back, onNewChat, onConversation, contentState)
+                    if (split || pane.project != null || pane.detail != null) {
+                        Box(Modifier.weight(1f).fillMaxHeight()) {
+                            when {
+                                pane.detail != null -> WorkReader(workspace, pane.detail, chats, ::back, onConversation,
+                                    onReference, onReferenceImage, onOpenArtwork)
+                                pane.project != null -> key(pane.project.id) {
+                                    ProjectContents(workspace, pane.project, chats, catalog, ::back, onNewChat, onConversation, contentState)
+                                }
+                                else -> AsterEmptyState(
+                                    if (libraryPage) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
+                                    if (libraryPage) "选择一件作品" else "选择一个项目",
+                                    if (libraryPage) "在这里预览、编辑或引用作品。" else "在这里查看项目对话、资料和作品。",
+                                    Modifier.align(Alignment.Center)
+                                )
                             }
-                            else -> AsterEmptyState(
-                                if (libraryPage) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
-                                if (libraryPage) "选择一件作品" else "选择一个项目",
-                                if (libraryPage) "在这里预览、编辑或引用作品。" else "在这里查看项目对话、资料和作品。",
-                                Modifier.align(Alignment.Center)
-                            )
                         }
                     }
                 }
             }
         }
-        if (workspace.busy) LinearProgressIndicator(
-            modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),
-            color = Accent, trackColor = Hairline
-        )
+        AsterReveal(workspace.busy, Modifier.align(Alignment.TopCenter), "workspace-busy") {
+            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Hairline)
+        }
     }
 }
 
@@ -196,6 +233,15 @@ private fun WorkspaceIndex(
     val visibleWorks = remember(results, kind, library) {
         if (!library) emptyList() else results.filter { kind == 0 || it.kind == labels[kind] }
     }
+    var deleteDraft by remember { mutableStateOf<WritingDraftHeader?>(null) }
+    deleteDraft?.let { item ->
+        AdConfirmDialog("删除草稿？", "只删除「${item.title.ifBlank { "未命名文稿" }}」的这份草稿，历史版本会保留。",
+            "删除草稿", "取消", Icons.Rounded.DeleteOutline,
+            { deleteDraft = null; workspace.deleteDraft(item.id) }, { deleteDraft = null }, destructive = true)
+    }
+    val drafts = if (library && kind <= 1) workspace.draftIndex.filter {
+        (!scoped || it.projectId == scope?.id) && (query.isEmpty() || it.title.contains(query, true))
+    } else emptyList()
     val create = {
         focus.clearFocus()
         if (library) workspace.createNote() else workspace.editingProject = WorkspaceProject(name = "")
@@ -242,7 +288,25 @@ private fun WorkspaceIndex(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            if (if (library) visibleWorks.isEmpty() else visibleProjects.isEmpty()) {
+            if (drafts.isNotEmpty()) {
+                item(key = "drafts-title") {
+                    Text("继续写作 · ${drafts.size} 份草稿", color = AccentInk, style = MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp))
+                }
+                items(drafts, key = { "draft:${it.id}" }) { item ->
+                    Box(if (LocalAsterMotionEnabled.current) Modifier.animateItem() else Modifier) {
+                        WorkspaceRow(Icons.Rounded.EditNote, item.title.ifBlank { "未命名文稿" },
+                            "草稿 · ${item.characters} 字符", {
+                                focus.clearFocus()
+                                workspace.resumeWriting(item.id, catalog)
+                            }, trailing = {
+                                AsterIconButton(Icons.Rounded.DeleteOutline, "删除这份草稿", { deleteDraft = item })
+                            })
+                    }
+                }
+                item(key = "drafts-divider") { HorizontalDivider(color = Hairline) }
+            }
+            if (if (library) visibleWorks.isEmpty() && drafts.isEmpty() else visibleProjects.isEmpty()) {
                 item {
                     val filtered = query.isNotEmpty() || library && kind != 0
                     AsterEmptyState(

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -18,11 +17,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -52,7 +49,6 @@ internal fun WorkReader(
     val header = entry.header
     val version = detail.version
     val context = LocalContext.current
-    val draft = workspace.draft
     val image = entry.image
     val originalFile = entry.file
     val textFile = remember(entry, version) { entry.attachment(version) }
@@ -81,52 +77,10 @@ internal fun WorkReader(
             runCatching { localArtwork(context, image.source)?.let { it to WorkExport.image(it) } }.getOrNull()
         }
     }
-    if (draft != null) {
-        Column(Modifier.fillMaxSize()) {
-            DetailHeader(if (image != null) "编辑图片说明" else "编辑文稿", onBack) {
-                AsterPillButton("保存版本", { workspace.saveRevision(draft) }, primary = true, compact = true,
-                    enabled = !workspace.busy && draft.title.isNotBlank() && draft.text.isNotBlank() && draft != version)
-            }
-            Column(Modifier.weight(1f).align(Alignment.CenterHorizontally).widthIn(max = 760.dp)
-                .fillMaxWidth().padding(horizontal = 22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                BasicTextField(
-                    value = draft.title,
-                    onValueChange = { title -> workspace.draft = workspace.draft?.copy(title = title) },
-                    modifier = Modifier.fillMaxWidth().testTag("work-title"),
-                    singleLine = true, enabled = !workspace.busy, cursorBrush = SolidColor(Accent),
-                    textStyle = MaterialTheme.typography.headlineMedium.copy(color = Ink),
-                    decorationBox = { editor ->
-                        Box(Modifier.heightIn(min = 52.dp), contentAlignment = Alignment.CenterStart) {
-                            if (draft.title.isEmpty()) Text("作品标题", color = MutedInk, style = MaterialTheme.typography.headlineMedium)
-                            editor()
-                        }
-                    }
-                )
-                HorizontalDivider(color = Hairline)
-                BasicTextField(
-                    value = draft.text,
-                    onValueChange = { text -> workspace.draft = workspace.draft?.copy(text = text) },
-                    modifier = Modifier.fillMaxWidth().weight(1f).testTag("work-body"),
-                    enabled = !workspace.busy, cursorBrush = SolidColor(Accent),
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Ink),
-                    decorationBox = { editor ->
-                        Box(Modifier.fillMaxSize()) {
-                            if (draft.text.isEmpty()) Text("开始写作…", color = MutedInk, style = MaterialTheme.typography.bodyLarge)
-                            editor()
-                        }
-                    }
-                )
-                Text("${draft.text.length} 字符 · 保存会创建新版本", color = MutedInk,
-                    modifier = Modifier.padding(bottom = 12.dp), style = MaterialTheme.typography.labelMedium)
-            }
-        }
-        return
-    }
-
     Column(Modifier.fillMaxSize()) {
         DetailHeader(version.title, onBack) {
             AsterIconButton(Icons.Rounded.Edit, if (image == null) "编辑文稿" else "编辑图片说明",
-                { workspace.draft = version }, enabled = canEdit)
+                workspace::beginWriting, enabled = canEdit)
             if (version.text.isNotBlank() || header.version > 0) {
                 AsterIconButton(Icons.Rounded.MoreHoriz, "作品操作", { options = true }, enabled = !workspace.busy)
             }
