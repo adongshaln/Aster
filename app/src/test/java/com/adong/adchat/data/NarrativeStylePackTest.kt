@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class NarrativeStylePackTest {
+    @get:org.junit.Rule val testKeys = com.adong.adchat.data.TestKeyStore()
     private val context get() = RuntimeEnvironment.getApplication()
 
     @Test

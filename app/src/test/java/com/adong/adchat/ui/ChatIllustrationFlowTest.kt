@@ -31,6 +31,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ChatIllustrationFlowTest {
+    @get:org.junit.Rule val testKeys = com.adong.adchat.data.TestKeyStore()
     private lateinit var app: Application
     private lateinit var server: MockWebServer
     private val stores = mutableListOf<ViewModelStore>()

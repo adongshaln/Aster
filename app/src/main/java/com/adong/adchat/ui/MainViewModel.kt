@@ -573,7 +573,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                else normalized.copy(allowInsecureCertificates = false)
     }
 
-    fun saveProfile(profile: ApiProfile) {
+    fun saveProfile(profile: ApiProfile): Boolean {
         val cleaned = sanitizeProfile(profile)
         if (cleaned.id == suggestionProfile.id || cleaned.id == chatProfile.id) clearInputSuggestion()
         invalidateProfileTest(cleaned.id)
@@ -581,6 +581,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val exists = previous != null
         val connectionChanged = previous != null && !previous.normalized().hasSameTestConnection(cleaned)
         val profiles = if (exists) appConfig.profiles.map { if (it.id == cleaned.id) cleaned else it } else appConfig.profiles + cleaned
+        val next = appConfig.copy(profiles = profiles)
+        systemPromptSaveJob?.cancel()
+        if (!store.save(next)) {
+            notice = "暂时无法安全保存凭据，请解锁设备后重试。原配置已保留"
+            return false
+        }
+        appConfig = next
+        profilesWithUndecryptableKeys = store.profilesWithUndecryptableKeys()
         if (cleaned.cachedModels.isNotEmpty()) modelCache[cleaned.id] = cleaned.cachedModels else modelCache.remove(cleaned.id)
         if (connectionChanged && cleaned.cachedModels.isEmpty()) connectionStates[cleaned.id] = ConnectionUiState(title = "等待重新测试", detail = "连接参数已更新")
         else if (connectionStates[cleaned.id]?.phase == ConnectionPhase.Testing) {
@@ -591,9 +599,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 modelCount = cleaned.cachedModels.size
             )
         }
-        appConfig = appConfig.copy(profiles = profiles)
-        persist()
         notice = if (exists) "已更新 ${cleaned.name}" else "已添加 ${cleaned.name}"
+        return true
     }
 
     fun duplicateProfile(profileId: String) {
@@ -936,7 +943,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val invalidHeaders = tested.invalidExtraHeaderLines()
         val validationError = when {
             !tested.hasValidBaseUrl() -> "Base URL 需要包含完整的 http:// 或 https:// 主机地址"
-            invalidHeaders.isNotEmpty() -> "额外请求头格式错误：${invalidHeaders.first()}"
+            invalidHeaders.isNotEmpty() -> "额外请求头格式错误，请按每行一个名称和值填写"
             else -> null
         }
         onUpdatedDraft?.invoke(tested)
@@ -1053,43 +1060,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (searchProfile.searchModel.isNotBlank() && searchProfile.id !in setOf(chatProfile.id, imageProfile.id, mangaAnalysisProfile.id)) testProfile(searchProfile)
     }
 
-    fun exportProfiles(includeApiKeys: Boolean): String {
-        return JSONObject()
-            .put("format", "adchat-profiles-v1")
-            .put("exportedAt", System.currentTimeMillis())
-            .put("profiles", JSONArray().apply {
-                profiles.forEach { profile ->
-                    put(JSONObject()
-                        .put("name", profile.name)
-                        .put("baseUrl", profile.baseUrl)
-                        .put("apiKey", if (includeApiKeys) profile.apiKey else "")
-                        .put("modelsPath", profile.modelsPath)
-                        .put("chatPath", profile.chatPath)
-                        .put("responsesPath", profile.responsesPath)
-                        .put("reasoningEffort", profile.reasoningEffort)
-                        .put("autoResumeStream", profile.autoResumeStream)
-                        .put("promptCacheEnabled", profile.promptCacheEnabled)
-                        .put("promptCacheMode", profile.promptCacheMode)
-                        .put("webSearchEnabled", profile.webSearchEnabled)
-                        .put("fileCreationEnabled", profile.fileCreationEnabled)
-                        .put("imagePath", profile.imagePath)
-                        .put("imageEditPath", profile.imageEditPath)
-                        .put("imageApiMode", profile.imageApiMode)
-                        .put("modelContexts", com.adong.adchat.data.ModelContextSettings.encode(profile.modelContexts))
-                        .put("chatModel", profile.chatModel)
-                        .put("imageModel", profile.imageModel)
-                        .put("mangaAnalysisModel", profile.mangaAnalysisModel)
-                        .put("searchModel", profile.searchModel)
-                        .put("apiFormat", profile.apiFormat)
-                        .put("messagesPath", profile.messagesPath)
-                        .put("extraHeaders", profile.extraHeaders)
-                    )
-                }
-            })
-            .toString(2)
-    }
+    fun exportProfiles(includeApiKeys: Boolean): String = encodeProfiles(profiles, includeApiKeys)
 
     fun importProfiles(json: String): Result<Int> = runCatching {
+        require(json.length <= 2 * 1024 * 1024) { "配置过大，请拆分后再导入" }
         val root = JSONObject(json)
         require(root.optString("format") == "adchat-profiles-v1") { "不是有效的 Aster 配置文件" }
         val array = root.optJSONArray("profiles") ?: throw IllegalArgumentException("配置中没有 profiles")
@@ -1097,7 +1071,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             for (index in 0 until array.length()) {
                 val item = array.optJSONObject(index) ?: continue
                 val baseUrl = item.optString("baseUrl").trim().trimEnd('/')
-                if (!baseUrl.startsWith("http://") && !baseUrl.startsWith("https://")) continue
+                if (!ApiProfile(baseUrl = baseUrl).hasValidBaseUrl()) continue
                 add(ApiProfile(
                     id = UUID.randomUUID().toString(),
                     name = item.optString("name").ifBlank { "导入的 API" },
@@ -1120,6 +1094,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     imageModel = item.optString("imageModel"),
                     mangaAnalysisModel = item.optString("mangaAnalysisModel"),
                     searchModel = item.optString("searchModel"),
+                    suggestionModel = item.optString("suggestionModel"),
                     extraHeaders = item.optString("extraHeaders"),
                     apiFormat = item.optString("apiFormat").ifBlank { com.adong.adchat.data.API_FORMAT_OPENAI },
                     messagesPath = item.optString("messagesPath").ifBlank { "/v1/messages" }
@@ -1127,8 +1102,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         require(imported.isNotEmpty()) { "没有找到可导入的有效 API 配置" }
-        appConfig = appConfig.copy(profiles = profiles + imported)
-        persist()
+        val next = appConfig.copy(profiles = profiles + imported)
+        systemPromptSaveJob?.cancel()
+        require(store.save(next)) { "暂时无法安全保存凭据，原配置已保留。请解锁设备后重试" }
+        appConfig = next
+        profilesWithUndecryptableKeys = store.profilesWithUndecryptableKeys()
         // 导出时没勾「包含 API Key」导入回来就是空 Key，等到第一次 401 才发现太晚。
         val withoutKey = imported.count { it.apiKey.isBlank() }
         notice = if (withoutKey > 0) {
@@ -3852,7 +3830,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun persist() {
         systemPromptSaveJob?.cancel()
-        store.save(appConfig)
+        if (!store.save(appConfig)) notice = "无法安全保存当前配置，解锁设备后请重试"
         profilesWithUndecryptableKeys = store.profilesWithUndecryptableKeys()
     }
 

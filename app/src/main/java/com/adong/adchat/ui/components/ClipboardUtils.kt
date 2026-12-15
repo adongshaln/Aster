@@ -5,12 +5,18 @@ import android.content.ClipboardManager
 import android.content.Context
 
 /** Safely copies plain text to the system clipboard without crashing when the service is unavailable. */
-fun safeCopyText(context: Context, label: String, text: String): Boolean {
+fun safeCopyText(context: Context, label: String, text: String, sensitive: Boolean = false): Boolean {
     val clipboard = runCatching {
         context.getSystemService(ClipboardManager::class.java)
     }.getOrNull() ?: return false
     return runCatching {
-        clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
+        val data = ClipData.newPlainText(label, text)
+        if (sensitive) {
+            data.description.extras = android.os.PersistableBundle().apply {
+                putBoolean("android.content.extra.IS_SENSITIVE", true)
+            }
+        }
+        clipboard.setPrimaryClip(data)
         true
     }.getOrDefault(false)
 }

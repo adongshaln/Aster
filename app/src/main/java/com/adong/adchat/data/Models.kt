@@ -143,7 +143,9 @@ data class AppConfig(
 class ConfigStore(context: Context) {
     private val prefs = context.getSharedPreferences("adchat_api_config", Context.MODE_PRIVATE)
 
-    fun load(): AppConfig {
+    fun load(): AppConfig = synchronized(configLock) { loadConfig() }
+
+    private fun loadConfig(): AppConfig {
         val json = prefs.getString("appConfigV2", null)
         if (json != null) {
             val cached = decodedCache
@@ -158,7 +160,7 @@ class ConfigStore(context: Context) {
                 val undecryptable = undecryptableKeyProfileIds(root, migrated)
                 recordUndecryptableKeys(undecryptable)
                 if (migrated != config || !root.has("activeChatIllustrationProfileId") ||
-                    (config.profiles.any { it.apiKey.isNotBlank() } && !json.contains("enc:v1:"))) {
+                    containsLegacySecrets(root) || prefs.contains("apiKey") || prefs.contains("extraHeaders")) {
                     save(migrated)
                 } else {
                     decodedCache = DecodedConfigCache(json, migrated, undecryptable)
@@ -167,18 +169,44 @@ class ConfigStore(context: Context) {
             }
         }
         decodedCache = null
-        return migrateLegacy()
+        return migrateLegacy(persist = json == null)
     }
 
-    fun save(config: AppConfig) {
-        val rawJson = encode(config).toString()
-        prefs.edit().putString("appConfigV2", rawJson).apply()
-        val remainingUndecryptable = clearResolvedKeyReentries(config)
+    private fun containsLegacySecrets(root: JSONObject): Boolean {
+        val profiles = root.optJSONArray("profiles") ?: return false
+        return (0 until profiles.length()).any { i ->
+            val profile = profiles.optJSONObject(i) ?: return@any false
+            val key = profile.optString("apiKey")
+            key.isNotBlank() && !key.startsWith("enc:v1:") || profile.optString("extraHeaders").isNotBlank()
+        }
+    }
+
+    /** Never replace a good profile with a plaintext or incomplete copy after a Keystore failure. */
+    fun save(config: AppConfig): Boolean = synchronized(configLock) {
+        val root = try {
+            encode(config)
+        } catch (_: SecretStorageUnavailable) {
+            return@synchronized false
+        }
+        val pending = profilesWithUndecryptableKeys()
+        if (pending.isNotEmpty()) {
+            val previous = prefs.getString("appConfigV2", null)?.let { raw ->
+                runCatching { JSONObject(raw).optJSONArray("profiles") }.getOrNull()
+            }
+            if (previous != null) preserveLockedCredentials(previous, root.getJSONArray("profiles"), pending)
+        }
+        val rawJson = root.toString()
+        val remainingUndecryptable = if (pending.isEmpty()) emptySet() else undecryptableKeyProfileIds(root, config)
+        val update = prefs.edit().putString("appConfigV2", rawJson).remove("apiKey").remove("extraHeaders")
+        if (pending != remainingUndecryptable) update.putStringSet(KEY_REENTRY_IDS, remainingUndecryptable)
+        update.apply()
+        encryptedSecretCache.keys.retainAll(config.profiles.flatMap { listOf(it.apiKey, it.extraHeaders) }.toSet())
         decodedCache = if (canCacheSavedConfig(config)) {
             DecodedConfigCache(rawJson, config, remainingUndecryptable)
         } else {
             null
         }
+        true
     }
 
     /**
@@ -196,16 +224,6 @@ class ConfigStore(context: Context) {
             prefs.edit().putStringSet(KEY_REENTRY_IDS, nextIds.toSet()).apply()
         }
     }
-
-    private fun clearResolvedKeyReentries(config: AppConfig): Set<String> = runCatching {
-        val pending = profilesWithUndecryptableKeys()
-        if (pending.isEmpty()) return emptySet()
-        val resolved = pending.filterNot { id ->
-            config.profiles.firstOrNull { it.id == id }?.apiKey?.isNotBlank() == true
-        }.toSet()
-        if (resolved != pending) prefs.edit().putStringSet(KEY_REENTRY_IDS, resolved).apply()
-        resolved
-    }.getOrDefault(emptySet())
 
     private fun canCacheSavedConfig(config: AppConfig): Boolean {
         if (config.profiles.isEmpty()) return false
@@ -238,7 +256,7 @@ class ConfigStore(context: Context) {
         }
     }
 
-    private fun migrateLegacy(): AppConfig {
+    private fun migrateLegacy(persist: Boolean): AppConfig {
         val profile = ApiProfile(
             id = "default",
             name = prefs.getString("profileName", null) ?: "默认连接",
@@ -267,7 +285,7 @@ class ConfigStore(context: Context) {
             activeSearchProfileId = profile.id,
             allowXSearch = false,
             systemPrompt = migrateSystemPrompt(prefs.getString("systemPrompt", null) ?: DEFAULT_SYSTEM_PROMPT)
-        ).also(::save)
+        ).also { if (persist) save(it) }
     }
 
     private fun encode(config: AppConfig): JSONObject = JSONObject()
@@ -315,7 +333,7 @@ class ConfigStore(context: Context) {
                     .put("apiFormat", profile.apiFormat)
                     .put("messagesPath", profile.messagesPath)
                     .put("allowInsecureCertificates", profile.allowInsecureCertificates)
-                    .put("extraHeaders", profile.extraHeaders)
+                    .put("secureHeaders", encryptSecret(profile.extraHeaders))
                     .put("lastLatencyMs", profile.lastLatencyMs)
                     .put("cachedModels", JSONArray().apply {
                         profile.cachedModels.forEach { model -> put(JSONObject().put("id", model.id).put("ownedBy", model.ownedBy)) }
@@ -355,7 +373,8 @@ class ConfigStore(context: Context) {
                     mangaAnalysisModel = item.optString("mangaAnalysisModel"),
                     searchModel = item.optString("searchModel"),
                     suggestionModel = item.optString("suggestionModel"),
-                    extraHeaders = item.optString("extraHeaders"),
+                    extraHeaders = if (item.has("secureHeaders")) decryptSecret(item.optString("secureHeaders"))
+                        else item.optString("extraHeaders"),
                     apiFormat = item.optString("apiFormat").ifBlank { API_FORMAT_OPENAI },
                     messagesPath = item.optString("messagesPath").ifBlank { "/v1/messages" },
                     allowInsecureCertificates = item.optBoolean("allowInsecureCertificates", false),
@@ -412,18 +431,19 @@ class ConfigStore(context: Context) {
         if (value == LEGACY_DEFAULT_SYSTEM_PROMPT) DEFAULT_SYSTEM_PROMPT else value
 
 
+    private class SecretStorageUnavailable : Exception()
+
     private fun encryptSecret(value: String): String {
         if (value.isBlank()) return ""
         encryptedSecretCache[value]?.let { return it }
-        return try {
-            encryptSecretOnce(value).also { encryptedSecretCache[value] = it }
-        } catch (_: GeneralSecurityException) {
-            invalidateSecretKeyCache()
-            runCatching { encryptSecretOnce(value).also { encryptedSecretCache[value] = it } }
-                .getOrElse { value }
-        } catch (_: Throwable) {
-            value
+        repeat(2) {
+            try {
+                return encryptSecretOnce(value).also { encryptedSecretCache[value] = it }
+            } catch (_: Exception) {
+                invalidateSecretKeyCache()
+            }
         }
+        throw SecretStorageUnavailable()
     }
 
     private fun encryptSecretOnce(value: String): String {
@@ -499,6 +519,7 @@ class ConfigStore(context: Context) {
     internal companion object {
         private const val KEY_ALIAS = "adchat_api_config_key_v1"
         private const val KEY_REENTRY_IDS = "apiKeyReentryProfileIds"
+        private val configLock = Any()
         private val secretKeyLock = Any()
         @Volatile private var cachedSecretKey: SecretKey? = null
         private val encryptedSecretCache = ConcurrentHashMap<String, String>()
@@ -530,9 +551,27 @@ internal fun undecryptableKeyProfileIds(storedRoot: JSONObject, config: AppConfi
     return buildSet {
         for (index in 0 until array.length()) {
             val item = array.optJSONObject(index) ?: continue
-            if (!item.optString("apiKey").startsWith("enc:v1:")) continue
-            val id = item.optString("id")
-            if (id.isNotBlank() && config.profiles.firstOrNull { it.id == id }?.apiKey?.isBlank() == true) add(id)
+            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+            val profile = config.profiles.firstOrNull { it.id == id } ?: continue
+            val keyMissing = item.optString("apiKey").startsWith("enc:v1:") && profile.apiKey.isBlank()
+            val headersMissing = item.optString("secureHeaders").startsWith("enc:v1:") && profile.extraHeaders.isBlank()
+            if (keyMissing || headersMissing) add(id)
+        }
+    }
+}
+
+/** Keep unreadable ciphertext through unrelated settings changes, only for the same destination. */
+internal fun preserveLockedCredentials(previous: JSONArray, next: JSONArray, pending: Set<String>) {
+    val old = (0 until previous.length()).mapNotNull(previous::optJSONObject).associateBy { it.optString("id") }
+    for (i in 0 until next.length()) {
+        val item = next.getJSONObject(i)
+        val id = item.optString("id").takeIf { it in pending } ?: continue
+        val source = old[id] ?: continue
+        if (listOf("baseUrl", "modelsPath", "chatPath", "messagesPath", "responsesPath", "imagePath", "imageEditPath")
+                .any { source.optString(it) != item.optString(it) }) continue
+        for (key in listOf("apiKey", "secureHeaders")) {
+            val value = source.optString(key)
+            if (value.startsWith("enc:v1:") && item.optString(key).isBlank()) item.put(key, value)
         }
     }
 }

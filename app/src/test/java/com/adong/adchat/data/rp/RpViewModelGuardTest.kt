@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicReference
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class RpViewModelGuardTest {
+    @get:org.junit.Rule val testKeys = com.adong.adchat.data.TestKeyStore()
     private lateinit var application: Application
     private val stores = mutableListOf<ViewModelStore>()
 

@@ -45,6 +45,7 @@ import java.util.concurrent.atomic.AtomicInteger
 @Config(sdk = [28])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MainViewModelStateTest {
+    @get:org.junit.Rule val testKeys = com.adong.adchat.data.TestKeyStore()
     private lateinit var application: Application
     private lateinit var server: MockWebServer
     private val stores = mutableListOf<ViewModelStore>()

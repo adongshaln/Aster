@@ -287,9 +287,9 @@ fun SettingsScreen(
                     editingIllustrationService = false
                 },
                 onTest = { draft, onUpdated -> vm.testProfile(draft, onUpdated) },
-                onSave = {
+                onSave = save@{
+                    if (!vm.saveProfile(it)) return@save
                     drafts.discard(profile.id)
-                    vm.saveProfile(it)
                     if (editingIllustrationService) vm.selectChatIllustrationProfile(it.id)
                     if (onboarding) {
                         if (editingIsNew || vm.defaultChatProfile.id == it.id) vm.selectDefaultChatProfile(it.id)
@@ -807,7 +807,7 @@ private fun SettingsHome(
             onImport = {
                 vm.importProfiles(importText).onSuccess { transferMode = null; importText = "" }.onFailure { importError = it.message }
             },
-            onDismiss = { transferMode = null; importError = null }
+            onDismiss = { transferMode = null; importError = null; includeApiKeys = false; importText = "" }
         )
     }
 }
@@ -1670,8 +1670,8 @@ private fun ProfileTransferDialog(
         content = {
             if (exporting) {
                 AdToggleCard(
-                    title = "包含 API Key",
-                    subtitle = "仅在可信设备间迁移时开启",
+                    title = "包含密钥和请求头",
+                    subtitle = "开启后，凭据会以明文写入文件或剪贴板。仅在自己的设备间迁移时开启",
                     checked = includeApiKeys,
                     onCheckedChange = {
                         onIncludeApiKeys(it)
@@ -1700,15 +1700,23 @@ private fun ProfileTransferDialog(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                AsterTextField(
-                    value = exportJson,
-                    onValueChange = {},
-                    readOnly = true,
-                    singleLine = false,
-                    modifier = Modifier.fillMaxWidth().height(200.dp),
-                    textStyle = MaterialTheme.typography.labelMedium.copy(color = Ink),
-                    containerColor = Canvas
-                )
+                com.adong.adchat.ui.components.AsterScene(includeApiKeys, "export-privacy", Modifier.fillMaxWidth()) { sensitive ->
+                    if (sensitive) {
+                        Text("已隐藏明文预览。导出或复制的内容仍包含凭据，请勿分享。", color = Danger,
+                            style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(vertical = 12.dp))
+                    } else {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("已排除密钥、额外请求头和网址查询参数。请再检查自定义名称与路径。",
+                                color = MutedInk, style = MaterialTheme.typography.bodySmall)
+                            AsterTextField(
+                                value = if (includeApiKeys) "" else exportJson,
+                                onValueChange = {}, readOnly = true, singleLine = false,
+                                modifier = Modifier.fillMaxWidth().height(180.dp),
+                                textStyle = MaterialTheme.typography.labelMedium.copy(color = Ink), containerColor = Canvas
+                            )
+                        }
+                    }
+                }
             } else {
                 Row(
                     Modifier.fillMaxWidth(),
@@ -1794,7 +1802,7 @@ private fun ProfileTransferDialog(
                 enabled = exporting || importText.isNotBlank(),
                 onClick = {
                     if (exporting) {
-                        val copied = safeCopyText(context, "Aster API Profiles", exportJson)
+                        val copied = safeCopyText(context, "Aster API Profiles", exportJson, sensitive = true)
                         copiedToClipboard = copied
                         feedbackMessage = if (copied) "已复制到剪贴板" else "无法访问剪贴板，请使用「导出 .json」"
                         feedbackIsError = !copied
@@ -2358,7 +2366,7 @@ private fun ProfileEditor(
                             )
                             if (keyNeedsReentry) {
                                 Text(
-                                    "此配置的密钥在重装应用或签名变化后已无法解密，原密钥无法恢复，请重新填写后保存。",
+                                    "此配置的密钥或额外请求头暂时无法解密。请解锁设备后重试，或重新填写对应凭据。",
                                     color = Danger, style = MaterialTheme.typography.bodySmall,
                                     modifier = Modifier.padding(top = 6.dp)
                                 )
