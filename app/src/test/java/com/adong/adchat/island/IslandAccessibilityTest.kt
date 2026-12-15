@@ -1,5 +1,6 @@
 package com.adong.adchat.island
 
+import android.accessibilityservice.AccessibilityService
 import android.graphics.Bitmap
 import android.graphics.RectF
 import android.view.KeyEvent
@@ -29,6 +30,18 @@ class IslandAccessibilityTest {
         view.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY))
         view.layout(0, 0, w, h)
+    }
+
+    @Test fun captureFeedbackDistinguishesPrivacyFromLostWindowsAndRateLimits() {
+        fun message(code: Int) = screenCaptureFailureMessage(code)
+        val protected = message(AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW)
+        assertTrue(protected.contains("受保护"))
+        assertFalse(protected.contains("重试"))
+        assertTrue(message(AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY).contains("显示屏"))
+        assertTrue(message(AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW).contains("窗口"))
+        assertTrue(message(AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT).contains("稍等"))
+        assertTrue(message(AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS).contains("权限"))
+        assertEquals(message(AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERNAL_ERROR), message(-1))
     }
 
     @Test fun overlayActionsExposeOneAccessibleButtonAndHonorReducedMotion() {

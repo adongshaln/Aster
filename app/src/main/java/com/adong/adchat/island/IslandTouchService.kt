@@ -16,6 +16,18 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/** Keep failures actionable even when the accessibility host or target has changed. */
+@RequiresApi(Build.VERSION_CODES.R)
+internal fun screenCaptureFailureMessage(error: Int): String = when (error) {
+    AccessibilityService.ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS ->
+        "星岛没有截屏权限，请在系统设置中检查星岛无障碍服务"
+    AccessibilityService.ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截屏操作太快，请稍等片刻再试"
+    AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_DISPLAY -> "当前显示屏不可用，请回到主屏幕重新框选"
+    AccessibilityService.ERROR_TAKE_SCREENSHOT_INVALID_WINDOW -> "原来的窗口已不可用，请在目标页面重新框选"
+    AccessibilityService.ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前页面受保护，无法截屏"
+    else -> "当前屏幕暂时无法截取，请稍后重试"
+}
+
 /** Hosts the island and captures one frame only after the user requests screen selection. */
 class IslandTouchService : AccessibilityService() {
     companion object {
@@ -134,12 +146,7 @@ class IslandTouchService : AccessibilityService() {
 
             override fun onFailure(errorCode: Int) {
                 if (!continuation.isActive) return
-                val message = when (errorCode) {
-                    ERROR_TAKE_SCREENSHOT_NO_ACCESSIBILITY_ACCESS -> "请在系统设置中重新开启星岛无障碍服务，允许主动截屏"
-                    ERROR_TAKE_SCREENSHOT_INTERVAL_TIME_SHORT -> "截屏操作太快，请稍等片刻再试"
-                    ERROR_TAKE_SCREENSHOT_SECURE_WINDOW -> "当前页面禁止截屏，请切换页面后再试"
-                    else -> "当前屏幕暂时无法截取，请重试"
-                }
+                val message = screenCaptureFailureMessage(errorCode)
                 continuation.resumeWithException(IllegalStateException(message))
             }
         })
