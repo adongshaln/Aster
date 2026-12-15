@@ -3,6 +3,8 @@ package com.adong.adchat.ui.screens
 import com.adong.adchat.BuildConfig
 import com.adong.adchat.update.LocalUpdater
 import com.adong.adchat.island.IslandPermissions
+import com.adong.adchat.island.IslandStatus
+import com.adong.adchat.island.islandStatus
 import com.adong.adchat.island.IslandService
 import com.adong.adchat.island.IslandTouchService
 
@@ -75,6 +77,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -2743,7 +2747,14 @@ private fun StarIslandSettingsCard() {
     val themeMode = LocalThemeMode.current
     // Re-read readiness whenever we come back from a permission settings page.
     var permissionTick by remember { mutableIntStateOf(0) }
-    var enabled by remember(permissionTick) { mutableStateOf(IslandPermissions.isEnabled(context)) }
+    var enabled by remember { mutableStateOf(IslandPermissions.isEnabled(context)) }
+    val runtime by IslandService.runState.collectAsState()
+    val family = if (LocalThemeFamily.current == ThemeFamily.Liquid) THEME_FAMILY_LIQUID else THEME_FAMILY_PAPER
+    var explainTouch by remember { mutableStateOf(false) }
+    DisposableEffect(context) {
+        val cancel = IslandPermissions.observeEnabled(context) { enabled = it }
+        onDispose(cancel)
+    }
     val touchHost by IslandTouchService.connectedHost.collectAsState()
     val touchCompatibilityEnabled = remember(permissionTick, touchHost) {
         IslandPermissions.isTouchCompatibilityEnabled(context)
@@ -2798,64 +2809,89 @@ private fun StarIslandSettingsCard() {
             }
         }
     }
-    Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+    val status = islandStatus(enabled, overlayReady, notificationsReady, runtime)
+    fun start() {
+        IslandService.start(context, night, followSystem = themeMode == THEME_MODE_SYSTEM, family = family)
+    }
+    LaunchedEffect(enabled, ready, permissionTick, night, themeMode, family) {
+        if (enabled && ready) start() else IslandService.stop(context)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
         StarIslandUsageDemo()
         SettingSwitch(
             title = "启用星岛",
-            subtitle = "点按处理复制的文字或链接；长按框选屏幕，在星岛内快捷提问。",
+            subtitle = "点按入口处理复制的内容。长按屏幕提问需要单独授权。",
             checked = enabled,
             onCheckedChange = { want ->
-                if (want) {
-                    enabled = true
-                    IslandPermissions.setEnabled(context, true)
-                    requestMissingPermission()
-                } else {
-                    enabled = false
-                    IslandPermissions.setEnabled(context, false)
-                    IslandService.stop(context)
-                }
+                enabled = want
+                IslandPermissions.setEnabled(context, want)
+                if (!want) IslandService.stop(context)
             }
         )
-        // Returning from the settings page with permissions now granted: start the service.
-        LaunchedEffect(enabled, ready, permissionTick, night, themeMode) {
-            if (enabled && ready) IslandService.start(
-                context, night, followSystem = themeMode == THEME_MODE_SYSTEM
-            ) else IslandService.stop(context)
+        AsterScene(status, "island-status", Modifier.fillMaxWidth()) { state ->
+            val failed = state == IslandStatus.Blocked || state == IslandStatus.MissingWindow
+            val healthy = state == IslandStatus.Visible || state == IslandStatus.Hidden
+            val color = when {
+                failed -> Danger
+                healthy -> Sage
+                state == IslandStatus.Off -> MutedInk
+                else -> AccentInk
+            }
+            Column(Modifier.fillMaxWidth().background(SurfaceInset, AsterShape.content)
+                .padding(15.dp).testTag("island-status").semantics { liveRegion = LiveRegionMode.Polite },
+                verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                    Icon(if (healthy) Icons.Rounded.CheckCircle else if (failed) Icons.Rounded.ErrorOutline
+                        else Icons.Rounded.Info, null, Modifier.size(20.dp), tint = color)
+                    Text(state.title, color = color, style = MaterialTheme.typography.titleSmall)
+                }
+                Text(state.hint, color = MutedInk, style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        if (enabled && !ready) {
-            AsterPillButton(
-                text = if (!overlayReady) "授权悬浮窗" else "授权通知，完成开启",
-                primary = true,
-                onClick = ::requestMissingPermission,
-                modifier = Modifier.fillMaxWidth()
-            )
+        AsterReveal(enabled && !ready, label = "island-permissions") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("悬浮窗 ${if (overlayReady) "已允许" else "待授权"}   ·   通知 ${if (notificationsReady) "已允许" else "待授权"}",
+                    style = MaterialTheme.typography.labelMedium, color = MutedInk)
+                AsterPillButton(
+                    text = if (!overlayReady) "授权悬浮窗" else "授权通知，完成开启",
+                    primary = true, onClick = ::requestMissingPermission, modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
+        AsterReveal(status == IslandStatus.Blocked || status == IslandStatus.MissingWindow, label = "island-retry") {
+            AsterPillButton("重新启动星岛", ::start, Modifier.fillMaxWidth(), primary = true, icon = Icons.Rounded.Refresh)
+        }
+        HorizontalDivider(color = Hairline)
         SettingSwitch(
             title = "触摸兼容与屏幕提问",
-            subtitle = "修复墨线圈点按，并支持长按截屏框选（Android 11 起）。只有发送时上传选区；不持续读取屏幕，不执行自动点击。",
+            subtitle = "可选。用于改善点按和长按框选。仅在发送时把选区提供给模型服务。",
             checked = touchCompatibilityEnabled,
             onCheckedChange = { want ->
-                if (!want && touchHost != null) {
-                    touchHost?.disableSelf()
-                } else {
-                    safeOpenSystemSettings(IslandPermissions.touchCompatibilitySettingsIntent())
-                }
+                if (want) explainTouch = true
+                else if (touchHost != null) touchHost?.disableSelf()
+                else safeOpenSystemSettings(IslandPermissions.touchCompatibilitySettingsIntent())
             }
         )
-        if (touchCompatibilityEnabled && touchHost == null) {
-            AsterPillButton(
-                text = "等待系统连接，检查无障碍服务",
-                onClick = { safeOpenSystemSettings(IslandPermissions.touchCompatibilitySettingsIntent()) },
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else if (!touchCompatibilityEnabled) {
-            Text("在系统无障碍设置中开启「Aster · 星岛触摸兼容」后生效。",
+        AsterReveal(touchCompatibilityEnabled && touchHost == null, label = "island-waiting-host") {
+            AsterPillButton("等待系统连接，检查无障碍服务", {
+                safeOpenSystemSettings(IslandPermissions.touchCompatibilitySettingsIntent())
+            }, Modifier.fillMaxWidth())
+        }
+        AsterReveal(!touchCompatibilityEnabled, label = "island-optional") {
+            Text("普通星岛无需开启无障碍服务。屏幕提问需要 Android 11 或更高版本。",
                 color = MutedInk, style = MaterialTheme.typography.bodySmall)
         }
-        settingsLaunchError?.let { error ->
-            Text(error, color = Danger, style = MaterialTheme.typography.bodySmall)
+        AsterReveal(settingsLaunchError != null, label = "island-error") {
+            Text(settingsLaunchError.orEmpty(), color = Danger, style = MaterialTheme.typography.bodySmall)
         }
     }
+    if (explainTouch) AdConfirmDialog(
+        title = "开启触摸兼容？",
+        message = "系统会打开无障碍设置。Aster 使用窗口和状态栏信息判断何时隐藏入口，并在你主动长按时截取当前画面供框选。只在确认发送后上传选区。请避开密码、验证码等敏感内容。",
+        confirmLabel = "前往设置", dismissLabel = "暂不开启", icon = Icons.Rounded.TouchApp,
+        onConfirm = { explainTouch = false; safeOpenSystemSettings(IslandPermissions.touchCompatibilitySettingsIntent()) },
+        onDismiss = { explainTouch = false }
+    )
 }
 
 @Composable

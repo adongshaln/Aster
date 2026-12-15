@@ -141,6 +141,7 @@ class IslandView(
 
     private var state: State = State.Hidden
     private var attached = false
+    internal val windowAdded: Boolean get() = attached
     private var destroyed = false
     private var windowParams: WindowManager.LayoutParams? = null
     private var expandedViewport = false

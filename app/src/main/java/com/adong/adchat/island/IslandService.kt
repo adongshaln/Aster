@@ -51,6 +51,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -77,17 +79,35 @@ class IslandService : Service(), IslandView.Callbacks {
         private const val NOTIFICATION_ID = 9301
         private const val IDLE_TEXT = "点按处理内容，长按框选屏幕提问"
 
-        fun start(context: Context, night: Boolean? = null, followSystem: Boolean = false) {
+        private val runtime = MutableStateFlow(IslandRuntime.Stopped)
+        internal val runState = runtime.asStateFlow()
+
+        private fun submit(context: Context, intent: Intent) {
+            val wasActive = runtime.value == IslandRuntime.Attached || runtime.value == IslandRuntime.Hidden
+            if (!wasActive) runtime.value = IslandRuntime.Starting
+            val started = try {
+                ContextCompat.startForegroundService(context, intent) != null
+            } catch (_: IllegalStateException) {
+                false
+            } catch (_: SecurityException) {
+                false
+            }
+            if (!started && !wasActive) runtime.value = IslandRuntime.StartFailed
+        }
+
+        fun start(context: Context, night: Boolean? = null, followSystem: Boolean = false, family: String? = null) {
             if (!IslandPermissions.isEnabled(context) || !IslandPermissions.isReady(context)) return
             val intent = Intent(context, IslandService::class.java).setAction(ACTION_START)
             if (night != null) {
                 intent.putExtra(EXTRA_THEME_NIGHT, night)
                     .putExtra(EXTRA_THEME_FOLLOW_SYSTEM, followSystem)
             }
-            ContextCompat.startForegroundService(context, intent)
+            if (family != null) intent.putExtra(EXTRA_THEME_FAMILY, family)
+            submit(context, intent)
         }
 
         fun stop(context: Context) {
+            runtime.value = IslandRuntime.Stopped
             context.stopService(Intent(context, IslandService::class.java))
         }
 
@@ -99,7 +119,7 @@ class IslandService : Service(), IslandView.Callbacks {
             family: String = THEME_FAMILY_PAPER
         ) {
             if (!IslandPermissions.isEnabled(context) || !IslandPermissions.isReady(context)) return
-            ContextCompat.startForegroundService(
+            submit(
                 context,
                 Intent(context, IslandService::class.java)
                     .setAction(ACTION_THEME_CHANGED)
@@ -133,6 +153,7 @@ class IslandService : Service(), IslandView.Callbacks {
     private var fullScreenWindow = false
     private var restoringView = false
     private var shuttingDown = false
+    private var foregroundActive = false
     private var screenSession: ScreenQuestionSession? = null
     private var pendingScreenPresentation = false
     private var screenTaskJob: Job? = null
@@ -200,9 +221,21 @@ class IslandService : Service(), IslandView.Callbacks {
             return START_NOT_STICKY
         }
         // A sticky restart restores only the entry point; it never repeats a model request.
-        startAsForeground()
+        try {
+            startAsForeground()
+        } catch (_: RuntimeException) {
+            runtime.value = IslandRuntime.StartFailed
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        foregroundActive = true
         val view = obtainView()
         view.attach()
+        if (!view.windowAdded) {
+            runtime.value = IslandRuntime.WindowFailed
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.hasExtra(EXTRA_THEME_NIGHT) == true) {
             val night = intent.getBooleanExtra(EXTRA_THEME_NIGHT, false)
             val followSystem = intent.getBooleanExtra(EXTRA_THEME_FOLLOW_SYSTEM, false)
@@ -267,9 +300,16 @@ class IslandService : Service(), IslandView.Callbacks {
     }
 
     private fun updateOverlayVisibility() {
+        if (!foregroundActive || shuttingDown) return
         val locked = (getSystemService(KEYGUARD_SERVICE) as KeyguardManager).isKeyguardLocked
         val interactive = (getSystemService(POWER_SERVICE) as PowerManager).isInteractive
         val view = islandView
+        runtime.value = when {
+            view != null && !view.windowAdded -> IslandRuntime.WindowFailed
+            locked || !interactive || landscapeMode || fullScreenWindow -> IslandRuntime.Hidden
+            view?.windowAdded == true -> IslandRuntime.Attached
+            else -> IslandRuntime.Starting
+        }
         if ((locked || !interactive) && capturing) cancelScreenSelection(restore = false)
         // Accessibility overlays sit above the lock screen too. Keep clipboard/results private.
         if (locked || !interactive) {
@@ -292,6 +332,7 @@ class IslandService : Service(), IslandView.Callbacks {
         }
         if (!capturing) {
             val current = view ?: obtainView().also { it.attach() }
+            runtime.value = if (current.windowAdded) IslandRuntime.Attached else IslandRuntime.WindowFailed
             val pending = screenSession?.takeIf { pendingScreenPresentation && current.isTemporarilySuppressed }
             if (pending != null) {
                 current.restoreAfterTemporaryHide {
@@ -1020,6 +1061,11 @@ class IslandService : Service(), IslandView.Callbacks {
 
     override fun onDestroy() {
         shuttingDown = true
+        foregroundActive = false
+        if (!IslandPermissions.isEnabled(this) ||
+            runtime.value !in setOf(IslandRuntime.StartFailed, IslandRuntime.WindowFailed)) {
+            runtime.value = IslandRuntime.Stopped
+        }
         unlockRecoveryJob?.cancel()
         unlockRecoveryJob = null
         runCatching { (getSystemService(DISPLAY_SERVICE) as DisplayManager).unregisterDisplayListener(displayListener) }
@@ -1051,7 +1097,12 @@ class IslandService : Service(), IslandView.Callbacks {
     private fun notifyStatus(text: String) {
         if (shuttingDown) return
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        manager.notify(NOTIFICATION_ID, buildNotification(text))
+        try {
+            manager.notify(NOTIFICATION_ID, buildNotification(text))
+        } catch (_: SecurityException) {
+            // A permission can be revoked while a task is finishing.
+            stopSelf()
+        }
     }
 
     private fun buildNotification(text: String): Notification {
@@ -1067,14 +1118,14 @@ class IslandService : Service(), IslandView.Callbacks {
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "关闭星岛", stop)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
     }
 
     private fun createChannel() {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "星岛", NotificationManager.IMPORTANCE_MIN).apply {
+            NotificationChannel(CHANNEL_ID, "星岛", NotificationManager.IMPORTANCE_LOW).apply {
                 description = "维持星岛入口与用户主动发起的内容处理"
             }
         )

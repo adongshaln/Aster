@@ -41,6 +41,16 @@ object IslandPermissions {
     fun isEnabled(context: Context): Boolean =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, false)
 
+    internal fun observeEnabled(context: Context, changed: (Boolean) -> Unit): () -> Unit {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == null || key == KEY_ENABLED) changed(isEnabled(context))
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        changed(isEnabled(context))
+        return { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+
     /** 返回本次开关操作后服务应有的状态：true = 应启动，false = 应停止。 */
     fun setEnabled(context: Context, enabled: Boolean): Boolean {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -139,9 +139,7 @@ class MainActivity : ComponentActivity() {
         if (viewModel.screenProtected) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         applyIncomingIntent(intent)
         enableEdgeToEdge()
-        if (com.adong.adchat.island.IslandPermissions.isEnabled(this) &&
-            com.adong.adchat.island.IslandPermissions.isReady(this)
-        ) com.adong.adchat.island.IslandService.start(this)
+        // The theme sync below starts an enabled service once with its final appearance.
         setContent {
             val protected = viewModel.screenProtected
             LaunchedEffect(protected) {

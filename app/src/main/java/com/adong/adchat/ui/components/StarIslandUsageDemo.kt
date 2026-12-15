@@ -14,6 +14,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -69,10 +76,11 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
     val motionEnabled = LocalAsterMotionEnabled.current
     var step by rememberSaveable { mutableIntStateOf(0) }
 
-    LaunchedEffect(motionEnabled, step) {
-        if (motionEnabled) {
-            delay(3600)
-            step = (step + 1) % 3
+    var playing by rememberSaveable { mutableStateOf(motionEnabled) }
+    LaunchedEffect(motionEnabled, step, playing) {
+        if (motionEnabled && playing) {
+            delay(5500)
+            if (step == 2) playing = false else step++
         }
     }
 
@@ -113,7 +121,7 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("星岛怎么用", style = MaterialTheme.typography.titleSmall, color = Ink)
-                Text("点按墨线圈处理剪贴板 · 长按框选屏幕极速提问", style = MaterialTheme.typography.bodySmall, color = MutedInk)
+                Text("以下为演示，不会读取剪贴板或截屏。", style = MaterialTheme.typography.bodySmall, color = MutedInk)
             }
             Surface(
                 color = AccentSoft,
@@ -139,187 +147,194 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
                 .height(178.dp)
                 .semantics { contentDescription = "星岛交互动画演示" }
         ) {
-            Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
-                val clayColor = Accent
-                val paperColor = Surface
-                val edgeColor = Hairline
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val device = LocalDensity.current
+                // The illustration scales as a unit. The caption below retains the user's text size.
+                val scale = (maxWidth / 288.dp).coerceIn(0.45f, 1f)
+                CompositionLocalProvider(LocalDensity provides Density(device.density * scale, 1f)) {
+                    Box(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp)) {
+                        val clayColor = Accent
+                        val paperColor = Surface
+                        val edgeColor = Hairline
 
-                // Evolving paper card unfolded directly from the camera ink ring
-                if (cardAlpha > 0.01f) {
-                    Surface(
-                        color = paperColor,
-                        shape = RoundedCornerShape(22.dp),
-                        border = BorderStroke(1.3.dp, clayColor.copy(alpha = 0.72f)),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 4.dp)
-                            .size(cardWidth.coerceAtLeast(0.dp), cardHeight.coerceAtLeast(0.dp))
-                            .graphicsLayer { alpha = cardAlpha.coerceIn(0f, 1f) }
-                    ) {
-                        Box(Modifier.fillMaxSize().padding(top = 28.dp, start = 12.dp, end = 12.dp, bottom = 10.dp)) {
-                            AnimatedContent(
-                                targetState = step,
-                                transitionSpec = {
-                                    if (motionEnabled) {
-                                        fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
-                                    } else {
-                                        fadeIn(snap()) togetherWith fadeOut(snap())
-                                    }
-                                },
-                                label = "island-demo-card-body"
-                            ) { cardStep ->
-                                if (cardStep == 1) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Icon(Icons.Rounded.ContentPaste, null, Modifier.size(14.dp), tint = AccentInk)
-                                            Text(
-                                                "剪贴板文字 · 极速",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = Ink,
-                                                fontWeight = FontWeight.SemiBold,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            DemoPill("收起")
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            DemoAction(Icons.Rounded.Translate, "翻译", primary = true)
-                                            DemoAction(Icons.Rounded.AutoAwesome, "润色")
-                                            DemoAction(Icons.Rounded.CropFree, "解释")
-                                        }
-                                    }
-                                } else if (cardStep == 2) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                "问问这里",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = Ink,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            DemoPill("极速模式", tinted = true)
-                                            Spacer(Modifier.weight(1f))
-                                            DemoPill("收起")
-                                            DemoPill("结束")
-                                        }
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            // Mini crop preview with 4 clay eyelet corners
-                                            Canvas(Modifier.size(42.dp, 32.dp)) {
-                                                val pad = 4.dp.toPx()
-                                                val rectSize = Size(size.width - pad * 2, size.height - pad * 2)
-                                                drawRoundRect(
-                                                    color = edgeColor,
-                                                    topLeft = Offset(pad, pad),
-                                                    size = rectSize,
-                                                    cornerRadius = CornerRadius(5.dp.toPx())
-                                                )
-                                                drawRoundRect(
-                                                    color = clayColor,
-                                                    topLeft = Offset(pad, pad),
-                                                    size = rectSize,
-                                                    cornerRadius = CornerRadius(5.dp.toPx()),
-                                                    style = Stroke(width = 1.5.dp.toPx())
-                                                )
-                                                val corners = listOf(
-                                                    Offset(pad, pad),
-                                                    Offset(size.width - pad, pad),
-                                                    Offset(pad, size.height - pad),
-                                                    Offset(size.width - pad, size.height - pad)
-                                                )
-                                                corners.forEach { pt ->
-                                                    drawCircle(clayColor, radius = 3.2.dp.toPx(), center = pt)
-                                                    drawCircle(paperColor, radius = 1.5.dp.toPx(), center = pt)
+                        // Evolving paper card unfolded directly from the camera ink ring
+                        if (cardAlpha > 0.01f) {
+                            Surface(
+                                color = paperColor,
+                                shape = RoundedCornerShape(22.dp),
+                                border = BorderStroke(1.3.dp, clayColor.copy(alpha = 0.72f)),
+                                shadowElevation = 4.dp,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = 4.dp)
+                                    .size(cardWidth.coerceAtLeast(0.dp), cardHeight.coerceAtLeast(0.dp))
+                                    .graphicsLayer { alpha = cardAlpha.coerceIn(0f, 1f) }
+                            ) {
+                                Box(Modifier.fillMaxSize().padding(top = 28.dp, start = 12.dp, end = 12.dp, bottom = 10.dp)) {
+                                    AnimatedContent(
+                                        targetState = step,
+                                        transitionSpec = {
+                                            if (motionEnabled) {
+                                                fadeIn(tween(180, delayMillis = 95)) togetherWith fadeOut(tween(95))
+                                            } else {
+                                                fadeIn(snap()) togetherWith fadeOut(snap())
+                                            }
+                                        },
+                                        label = "island-demo-card-body"
+                                    ) { cardStep ->
+                                        if (cardStep == 1) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Rounded.ContentPaste, null, Modifier.size(14.dp), tint = AccentInk)
+                                                    Text(
+                                                        "剪贴板文字 · 极速",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = Ink,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    DemoPill("收起")
+                                                }
+                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                    DemoAction(Icons.Rounded.Translate, "翻译", primary = true)
+                                                    DemoAction(Icons.Rounded.AutoAwesome, "润色")
+                                                    DemoAction(Icons.Rounded.CropFree, "解释")
                                                 }
                                             }
-                                            Column(Modifier.weight(1f)) {
-                                                Text(
-                                                    buildAnnotatedString {
-                                                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("核心结论") }
-                                                        append("：已提取选区要点")
-                                                    },
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = Ink,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    "• 支持 Markdown 排版与追问",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MutedInk,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
+                                        } else if (cardStep == 2) {
+                                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Text(
+                                                        "问问这里",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = Ink,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    )
+                                                    DemoPill("极速模式", tinted = true)
+                                                    Spacer(Modifier.weight(1f))
+                                                    DemoPill("收起")
+                                                    DemoPill("结束")
+                                                }
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                ) {
+                                                    // Mini crop preview with 4 clay eyelet corners
+                                                    Canvas(Modifier.size(42.dp, 32.dp)) {
+                                                        val pad = 4.dp.toPx()
+                                                        val rectSize = Size(size.width - pad * 2, size.height - pad * 2)
+                                                        drawRoundRect(
+                                                            color = edgeColor,
+                                                            topLeft = Offset(pad, pad),
+                                                            size = rectSize,
+                                                            cornerRadius = CornerRadius(5.dp.toPx())
+                                                        )
+                                                        drawRoundRect(
+                                                            color = clayColor,
+                                                            topLeft = Offset(pad, pad),
+                                                            size = rectSize,
+                                                            cornerRadius = CornerRadius(5.dp.toPx()),
+                                                            style = Stroke(width = 1.5.dp.toPx())
+                                                        )
+                                                        val corners = listOf(
+                                                            Offset(pad, pad),
+                                                            Offset(size.width - pad, pad),
+                                                            Offset(pad, size.height - pad),
+                                                            Offset(size.width - pad, size.height - pad)
+                                                        )
+                                                        corners.forEach { pt ->
+                                                            drawCircle(clayColor, radius = 3.2.dp.toPx(), center = pt)
+                                                            drawCircle(paperColor, radius = 1.5.dp.toPx(), center = pt)
+                                                        }
+                                                    }
+                                                    Column(Modifier.weight(1f)) {
+                                                        Text(
+                                                            buildAnnotatedString {
+                                                                withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("核心结论") }
+                                                                append("：已提取选区要点")
+                                                            },
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Ink,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            "• 支持 Markdown 排版与追问",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MutedInk,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
-                }
 
-                // Resident camera black core + hand-drawn clay ink ring anchored at top center
-                Canvas(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .size(36.dp)
-                        .graphicsLayer {
-                            scaleX = ringScale
-                            scaleY = ringScale
-                        }
-                ) {
-                    val center = Offset(size.width / 2f, size.height / 2f)
-                    if (step == 0) {
-                        drawArc(
-                            color = clayColor,
-                            startAngle = -58f,
-                            sweepAngle = 352f,
-                            useCenter = false,
-                            topLeft = Offset(center.x - 13.5.dp.toPx(), center.y - 13.5.dp.toPx()),
-                            size = Size(27.dp.toPx(), 27.dp.toPx()),
-                            style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
-                        )
-                    }
-                    drawCircle(
-                        color = Color(0xFF0A0A0A),
-                        radius = 9.5.dp.toPx(),
-                        center = center
-                    )
-                }
-
-                // Idle hint chip in step 0
-                Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                    AnimatedVisibility(
-                        visible = step == 0,
-                        enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
-                        exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
-                    ) {
-                        Surface(
-                            color = Surface,
-                            shape = RoundedCornerShape(18.dp),
-                            border = BorderStroke(1.dp, Hairline),
-                            shadowElevation = 2.dp
+                        // Resident camera black core + hand-drawn clay ink ring anchored at top center
+                        Canvas(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .size(36.dp)
+                                .graphicsLayer {
+                                    scaleX = ringScale
+                                    scaleY = ringScale
+                                }
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = Accent)
-                                Text(
-                                    "墨线圈常驻前摄旁 · 点按或长按唤醒",
-                                    color = Ink,
-                                    style = MaterialTheme.typography.labelLarge
+                            val center = Offset(size.width / 2f, size.height / 2f)
+                            if (step == 0) {
+                                drawArc(
+                                    color = clayColor,
+                                    startAngle = -58f,
+                                    sweepAngle = 352f,
+                                    useCenter = false,
+                                    topLeft = Offset(center.x - 13.5.dp.toPx(), center.y - 13.5.dp.toPx()),
+                                    size = Size(27.dp.toPx(), 27.dp.toPx()),
+                                    style = Stroke(width = 2.1.dp.toPx(), cap = StrokeCap.Round)
                                 )
+                            }
+                            drawCircle(
+                                color = Color(0xFF0A0A0A),
+                                radius = 9.5.dp.toPx(),
+                                center = center
+                            )
+                        }
+
+                        // Idle hint chip in step 0
+                        Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
+                            AnimatedVisibility(
+                                visible = step == 0,
+                                enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
+                                exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
+                            ) {
+                                Surface(
+                                    color = Surface,
+                                    shape = RoundedCornerShape(18.dp),
+                                    border = BorderStroke(1.dp, Hairline),
+                                    shadowElevation = 2.dp
+                                ) {
+                                    Row(
+                                        Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp), tint = Accent)
+                                        Text(
+                                            "轻点或长按顶部入口",
+                                            color = Ink,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -331,8 +346,8 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
             targetState = step,
             transitionSpec = {
                 if (motionEnabled) {
-                    (fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.spatial()) { it / 4 }) togetherWith
-                        (fadeOut(AsterSpring.editorial()) + slideOutVertically(AsterSpring.snappy()) { -it / 5 })
+                    (fadeIn(tween(175, delayMillis = 95)) + slideInVertically(AsterSpring.spatial()) { it / 6 }) togetherWith
+                        (fadeOut(tween(95)) + slideOutVertically(tween(105)) { -it / 8 })
                 } else {
                     fadeIn(snap()) togetherWith fadeOut(snap())
                 }
@@ -340,14 +355,14 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
             label = "island-demo-caption"
         ) { current ->
             val title = when (current) {
-                0 -> "① 常驻墨线圈 · 零后台打扰"
-                1 -> "② 点按墨线圈 · 纸签原位抽出"
-                else -> "③ 长按墨线圈 · 贴边框选极速提问"
+                0 -> "找到入口"
+                1 -> "点按处理剪贴板"
+                else -> "长按框选提问"
             }
             val detail = when (current) {
-                0 -> "一笔陶土墨线环绕前摄黑芯；不主动轮询剪贴板，横屏与沉浸全屏自动隐退。"
-                1 -> "墨线圈直接延展为纸签边框，支持文字翻译、润色、解释、网页阅读与无水印视频解析。"
-                else -> "全屏贴边展开框选层，确认后吐出紧凑提问卡，以最低思考档位极速输出 Markdown 回答。"
+                0 -> "开启后，摄像头附近会出现墨线圈。横屏或全屏时会自动收起。"
+                1 -> "先复制文字或链接，再点按墨线圈，选择翻译、润色、解释或阅读网页。"
+                else -> "长按墨线圈，拖动选框，确认要提供给模型的区域后再提问。"
             }
             Column(Modifier.fillMaxWidth().heightIn(min = 58.dp)) {
                 Text(title, color = Ink, style = MaterialTheme.typography.labelLarge)
@@ -371,8 +386,8 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
                     Box(
                         Modifier
                             .clip(CircleShape)
-                            .clickable(onClick = rememberAsterClick({ step = index }))
-                            .padding(horizontal = 3.dp, vertical = 10.dp),
+                            .clickable(onClickLabel = "演示第 ${index + 1} 步", onClick = rememberAsterClick({ playing = false; step = index }))
+                            .widthIn(min = 28.dp).heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -384,12 +399,16 @@ fun StarIslandUsageDemo(modifier: Modifier = Modifier) {
                     }
                 }
                 Spacer(Modifier.width(4.dp))
-                Text("一切皆由线圈展开", color = MutedInk, style = MaterialTheme.typography.labelSmall)
+                if (motionEnabled) AsterIconButton(if (playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                    if (playing) "暂停演示" else "播放演示", {
+                        if (!playing && step == 2) step = 0
+                        playing = !playing
+                    }, tint = MutedInk)
             }
             AsterPillButton(
-                text = "下一步",
+                text = if (step == 2) "重看" else "下一步",
                 compact = true,
-                onClick = { step = (step + 1) % 3 },
+                onClick = { playing = false; step = (step + 1) % 3 },
                 modifier = Modifier.semantics { contentDescription = "切换星岛演示步骤" }
             )
         }
