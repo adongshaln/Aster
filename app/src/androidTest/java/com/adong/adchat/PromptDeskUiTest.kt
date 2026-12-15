@@ -59,7 +59,10 @@ class PromptDeskUiTest {
         rule.onNodeWithTag("prompt-field-原文").assertTextContains("慢慢写")
         rule.onNodeWithTag("prompt-field-读者").performTextInput("同事")
         rule.onNodeWithText("填入草稿").performClick()
-        rule.waitUntil(6_000) { vm.chatInput.contains("同事") }
+        rule.waitUntil(6_000) {
+            vm.chatInput.contains("同事") &&
+                rule.onAllNodes(hasTestTag("chat-input") and isFocused()).fetchSemanticsNodes().isNotEmpty()
+        }
         rule.onNodeWithTag("chat-input").assertIsFocused()
         rule.runOnIdle {
             assertEquals(1, Regex("慢慢写").findAll(vm.chatInput).count())

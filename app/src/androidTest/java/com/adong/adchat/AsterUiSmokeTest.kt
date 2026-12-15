@@ -39,6 +39,36 @@ class AsterUiSmokeTest {
         return vm
     }
 
+    @Test fun drawerDismissesComposerKeyboardWithoutLosingDraftAndSearchCanStillTakeFocus() {
+        val vm = readyForChat()
+        val modes = ClawdModeStore(rule.activity)
+        previousMode = modes.load()
+        modes.save(ClawdMode.Quiet)
+        rule.runOnIdle {
+            vm.newConversation()
+            vm.updateChatInput("尚未发送")
+            vm.dismissNotice()
+        }
+        try {
+            val input = rule.onNodeWithTag("chat-input")
+            input.performClick()
+            rule.waitUntil(10_000) { imeVisible() }
+            rule.onNodeWithContentDescription("打开侧栏").performClick()
+            rule.waitUntil(8_000) {
+                !imeVisible() && rule.onAllNodesWithText("设置").fetchSemanticsNodes().isNotEmpty()
+            }
+            rule.onNodeWithText("设置").assertIsDisplayed()
+            rule.onNodeWithText("搜索对话、文件或标签").performClick()
+            rule.waitUntil(8_000) { imeVisible() }
+            rule.onNodeWithContentDescription("关闭侧栏").performClick()
+            rule.waitUntil(8_000) { !imeVisible() }
+            input.assertIsNotFocused().assertTextContains("尚未发送")
+            rule.runOnIdle { assertTrue(vm.messages.isEmpty()) }
+        } finally {
+            rule.runOnIdle { vm.updateChatInput("") }
+        }
+    }
+
     @Test fun slowHomeDragSettlesByPositionWhenReleasedAfterAPause() {
         val vm = readyForChat()
         val modes = ClawdModeStore(rule.activity)

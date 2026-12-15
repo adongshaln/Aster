@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -92,6 +93,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -110,18 +112,35 @@ fun ChatScreen(
         return
     }
     val clawd = rememberClawdMode()
-    val isUnconfigured = vm.turnProfile.needsChatSetup()
+    val profile = vm.turnProfile
+    val isUnconfigured = remember(profile) { profile.needsChatSetup() }
     var showTurnSwitcher by remember { mutableStateOf(false) }
     val composerFocusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val activeConversationId = vm.activeConversationId
     var promptsOpen by rememberSaveable(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
+    // A panel is a separate window. Requesting focus inside its dismiss callback can be
+    // undone by Android as the activity regains focus, especially on API 26.
+    var focusAfterPrompt by remember(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
+    if (focusAfterPrompt && !promptsOpen && LocalWindowInfo.current.isWindowFocused) {
+        val ime = WindowInsets.ime
+        val target = WindowInsets.imeAnimationTarget
+        val density = LocalDensity.current
+        LaunchedEffect(composerFocusRequester, activeConversationId) {
+            // The closing panel's keyboard can still be animating in the parent window.
+            // A falling inset here would be mistaken for Back by ConversationComposer.
+            withFrameNanos { }
+            snapshotFlow { ime.getBottom(density) == 0 || target.getBottom(density) > 0 }
+                .first { it }
+            if (composerFocusRequester.requestFocus()) keyboard?.show()
+            focusAfterPrompt = false
+        }
+    }
     if (promptsOpen && !vm.isTemporaryChat) {
         PromptDesk(activeConversationId, vm.chatInput, onDismiss = { promptsOpen = false }) { text, wrapped ->
             if (vm.activeConversationId == activeConversationId && !vm.isTemporaryChat) {
                 vm.updateChatInput(com.adong.adchat.data.promptDraft(vm.chatInput, text, wrapped))
-                composerFocusRequester.requestFocus()
-                keyboard?.show()
+                focusAfterPrompt = true
             }
         }
     }
@@ -379,7 +398,7 @@ fun ChatScreen(
 
     Column(Modifier.fillMaxSize().background(asterPageBackgroundColor()).statusBarsPadding()) {
         ChatHeader(
-            vm, onOpenDrawer, onSwitchModel = {
+            vm, onOpenDrawer, isUnconfigured, onSwitchModel = {
                 if (isUnconfigured && vm.profiles.none { !it.needsChatSetup() }) onOpenSettings()
                 else if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
             },
@@ -747,6 +766,7 @@ private fun ChatClawdContent(
 private fun ChatHeader(
     vm: MainViewModel,
     onOpenDrawer: () -> Unit,
+    needsConnection: Boolean,
     onSwitchModel: () -> Unit,
     onProjects: () -> Unit,
     onLibrary: () -> Unit,
@@ -767,8 +787,8 @@ private fun ChatHeader(
     }
     ConversationHeader(
         title = headerTitle,
-        model = if (vm.turnProfile.needsChatSetup()) "未连接模型" else vm.turnProfile.chatModel,
-        needsConnection = vm.turnProfile.needsChatSetup(),
+        model = if (needsConnection) "未连接模型" else vm.turnProfile.chatModel,
+        needsConnection = needsConnection,
         oneTurn = vm.turn.profileId != null,
         onOpenDrawer = onOpenDrawer, onModelClick = onSwitchModel
     ) {

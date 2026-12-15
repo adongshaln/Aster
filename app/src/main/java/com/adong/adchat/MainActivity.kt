@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.contentDescription
@@ -150,6 +151,14 @@ class MainActivity : ComponentActivity() {
         if (viewModel.screenProtected) window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
         applyIncomingIntent(intent)
         enableEdgeToEdge()
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.P) {
+            // Oreo assigns default focus even in touch mode. Let the non-editable host
+            // receive it instead of expanding the composer or opening a hidden search.
+            findViewById<android.view.ViewGroup>(android.R.id.content).apply {
+                isFocusableInTouchMode = true
+                requestFocus()
+            }
+        }
         // The theme sync below starts an enabled service once with its final appearance.
         setContent {
             val protected = viewModel.screenProtected
@@ -368,6 +377,15 @@ private fun AsterApp(
         ensurePageViewModelLoaded(page)
     }
 
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(isDrawerOpen) {
+        // Includes edge drags and programmatic opens. Older IMEs can remain on screen
+        // after clearFocus(), which would otherwise immediately hide all destinations.
+        if (isDrawerOpen) {
+            focusManager.clearFocus(force = true)
+            keyboard?.hide()
+        }
+    }
     val openDrawer = {
         focusManager.clearFocus()
         scope.launch { drawerState.open() }
@@ -1413,6 +1431,15 @@ internal fun AppDrawer(
     history: DrawerHistory = remember(vm) { DrawerHistory.chat(vm) },
     activityRow: @Composable () -> Unit = {}
 ) {
+    // Keep the real width for Material's drag anchors, without creating a hidden search
+    // input, lazy history and workspace grid on cold start. Retain them after first use.
+    val sheetSize = Modifier.fillMaxWidth(.90f).widthIn(max = 360.dp).fillMaxHeight()
+    var mounted by remember { mutableStateOf(false) }
+    if (!mounted && !isDrawerOpen) {
+        Spacer(sheetSize)
+        return
+    }
+    if (!mounted) SideEffect { mounted = true }
     var arranging by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var deleteCandidate by remember { mutableStateOf<Conversation?>(null) }
@@ -1519,7 +1546,7 @@ internal fun AppDrawer(
         drawerContentColor = Ink,
         drawerShape = RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp),
         windowInsets = WindowInsets(0, 0, 0, 0),
-        modifier = Modifier.fillMaxWidth(.90f).widthIn(max = 360.dp).fillMaxHeight()
+        modifier = sheetSize
             .asterGlass(RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp), backdrop = false)
     ) {
         Column(
