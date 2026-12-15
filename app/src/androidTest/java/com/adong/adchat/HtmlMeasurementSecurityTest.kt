@@ -86,6 +86,41 @@ class HtmlMeasurementSecurityTest {
         }
     }
 
+    @Test fun positionedContentKeepsItsHeightAfterTheFrameCatchesUp() {
+        val heights = CopyOnWriteArrayList<Int>()
+        val failures = AtomicInteger()
+        lateinit var view: OfflineArtifactView
+        val scenario = ActivityScenario.launch(SharedUiTestActivity::class.java)
+        try {
+            scenario.onActivity { activity ->
+                val density = activity.resources.displayMetrics.density
+                view = OfflineArtifactView(activity)
+                activity.setContentView(FrameLayout(activity).apply {
+                    addView(view, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, (160 * density).toInt()))
+                })
+                val source = """
+                    <style>body{margin:0;position:relative}</style>
+                    <div style="height:44px">正文</div>
+                    <div style="position:absolute;top:196px;height:52px">定位的页脚</div>
+                """.trimIndent()
+                view.render(HtmlPreviewDocument.wrap(source, allowScripts = false, reportHeight = true),
+                    false, HtmlPreviewDocument.ORIGIN + "/", { failures.incrementAndGet() },
+                    { height ->
+                        heights += height
+                        view.layoutParams = view.layoutParams.apply { this.height = (height * density).toInt() }
+                    }, null, activity.lifecycle, onReady = {}) { failures.incrementAndGet() }
+            }
+            await("positioned footer measurement") { heights.isNotEmpty() }
+            // Cover both scheduled remeasurements, also on engines without ResizeObserver.
+            SystemClock.sleep(1_450)
+            assertTrue("Unexpected height sequence: $heights", heights.all { it in 247..249 })
+            assertEquals(0, failures.get())
+        } finally {
+            scenario.onActivity { view.release() }
+            scenario.close()
+        }
+    }
+
     private fun tap(view: OfflineArtifactView, x: Float, y: Float) {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         instrumentation.waitForIdleSync()

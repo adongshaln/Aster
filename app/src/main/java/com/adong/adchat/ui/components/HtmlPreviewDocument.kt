@@ -216,12 +216,25 @@ function flush(){var ws=frames();while(q.length){var p=q.shift();for(var i=0;i!=
 window.__thDeliver=function(p){q.push(p);if(ready()){flush();return;}if(!timer){timer=setInterval(function(){if(ready()){clearInterval(timer);timer=0;flush();}},50);}};
 })();</script>"""
 
-    // Inside the srcdoc iframe: report body height (rAF-coalesced) so the native card can size itself.
+    // Old WebViews floor body.scrollHeight at the iframe viewport, even in standards
+    // mode. At that floor, measure the actual contents as well as the flow box:
+    // absolutely positioned footers can extend below the last in-flow line. Include
+    // body margins on engines that cannot apply the zero-specificity :where defaults.
     // No '<' characters: presenters strip injected scripts with a [^<]* token regex.
     private const val HEIGHT_REPORT_SCRIPT =
         """<script data-aster-height="1">(function(){/*$PANEL_TOKEN*/
 var scheduled=false,lastH=0;
-var measure=function(){scheduled=false;var b=document.body;var h=b?Math.ceil(Math.max(b.scrollHeight,b.getBoundingClientRect().height)):0;
+var measure=function(){scheduled=false;var b=document.body;if(!b)return;
+var bounds=b.getBoundingClientRect(),scroll=b.scrollHeight;
+var natural=Math.max(b.offsetHeight,bounds.height);
+var content=Math.max(natural,scroll);
+if(scroll===window.innerHeight&&scroll>natural){
+var range=document.createRange();range.selectNodeContents(b);
+content=Math.max(natural,range.getBoundingClientRect().bottom-bounds.top);
+}
+var bottom=parseFloat(getComputedStyle(b).marginBottom)||0;
+var extra=natural===window.innerHeight?0:Math.max(0,bounds.top+window.pageYOffset)+Math.max(0,bottom);
+var h=Math.ceil(content+extra);
 if(h>0&&Math.abs(h-lastH)>1){lastH=h;try{window.parent.postMessage({asterHeight:h},'*');}catch(e){}}};
 var send=function(){if(scheduled)return;scheduled=true;(window.requestAnimationFrame||setTimeout)(measure);};
 window.addEventListener('load',send);
