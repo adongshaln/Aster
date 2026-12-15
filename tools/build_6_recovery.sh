@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the last pre-6 application as an offline, forward-installable rescue APK.
+# Build the offline, forward-installable 5.3.1 rescue with the Oreo Liquid fix.
 # Never tag, publish or offer this file via the updater.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -14,7 +14,17 @@ name=Aster-recovery-5.3.1-98.apk
 test ! -e "$output/$name" || { echo "Recovery APK already exists. Verify or move it before rebuilding." >&2; exit 1; }
 temp="$(mktemp -d "${TMPDIR:-/tmp}/aster-recovery.XXXXXXXX")"
 trap 'rm -rf -- "$temp"' EXIT
+# 5.3.1 can crash at startup when a user has selected Liquid on Oreo. Backport
+# exactly one verified drawing file; do not pull other 6.0 behavior into a rescue.
+fix=c02618df6f755f1823872d9d3f371ed1e5cd89c9
+glass=app/src/main/java/com/adong/adchat/ui/theme/AsterGlass.kt
+test "$(git diff --name-only "$fix^" "$fix")" = "$glass"
+test "$(git rev-parse "$base:$glass")" = "$(git rev-parse "$fix^:$glass")"
+test "$(git rev-parse "$fix:$glass")" = 610ae4b3623366efaa9314645cd20b3c2db9a7c8
 git archive "$base" | tar -xf - -C "$temp"
+git show "$fix:$glass" > "$temp/$glass"
+test "$(git hash-object "$temp/$glass")" = "$(git rev-parse "$fix:$glass")"
+echo "Recovery base $base with Liquid compatibility fix $fix"
 cd "$temp"
 ln -s "$root/keystore.properties" keystore.properties
 ln -s "$root/keystore" keystore
