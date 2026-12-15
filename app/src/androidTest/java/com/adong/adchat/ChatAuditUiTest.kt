@@ -154,6 +154,9 @@ class ChatAuditUiTest {
     private fun openSearch() {
         rule.onNodeWithContentDescription("对话操作").performClick()
         rule.onNodeWithText("会话内查找").performClick()
+        rule.waitUntil(5_000) {
+            rule.onAllNodes(hasContentDescription("搜索关键词") and isFocused()).fetchSemanticsNodes().isNotEmpty()
+        }
         search.assertIsFocused()
     }
 

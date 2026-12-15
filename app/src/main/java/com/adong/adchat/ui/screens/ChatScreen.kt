@@ -96,6 +96,31 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/** A dismissed sheet can leave its keyboard moving in the activity window. Wait for
+ * the actual hand-off so the outgoing IME isn't mistaken for Back on the next editor. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun FocusEditorAfterPanel(requester: FocusRequester, onReady: () -> Unit = {}) {
+    val window = LocalWindowInfo.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val ime = WindowInsets.ime
+    val target = WindowInsets.imeAnimationTarget
+    val density = LocalDensity.current
+    val complete by rememberUpdatedState(onReady)
+    LaunchedEffect(requester) {
+        withFrameNanos { }
+        snapshotFlow {
+            window.isWindowFocused && (ime.getBottom(density) == 0 || target.getBottom(density) > 0)
+        }.first { it }
+        if (requester.requestFocus()) {
+            // The input connection is installed by the focused field on the next frame.
+            withFrameNanos { }
+            keyboard?.show()
+        }
+        complete()
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
@@ -119,22 +144,9 @@ fun ChatScreen(
     val keyboard = LocalSoftwareKeyboardController.current
     val activeConversationId = vm.activeConversationId
     var promptsOpen by rememberSaveable(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
-    // A panel is a separate window. Requesting focus inside its dismiss callback can be
-    // undone by Android as the activity regains focus, especially on API 26.
     var focusAfterPrompt by remember(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
-    if (focusAfterPrompt && !promptsOpen && LocalWindowInfo.current.isWindowFocused) {
-        val ime = WindowInsets.ime
-        val target = WindowInsets.imeAnimationTarget
-        val density = LocalDensity.current
-        LaunchedEffect(composerFocusRequester, activeConversationId) {
-            // The closing panel's keyboard can still be animating in the parent window.
-            // A falling inset here would be mistaken for Back by ConversationComposer.
-            withFrameNanos { }
-            snapshotFlow { ime.getBottom(density) == 0 || target.getBottom(density) > 0 }
-                .first { it }
-            if (composerFocusRequester.requestFocus()) keyboard?.show()
-            focusAfterPrompt = false
-        }
+    if (focusAfterPrompt && !promptsOpen) {
+        FocusEditorAfterPanel(composerFocusRequester) { focusAfterPrompt = false }
     }
     if (promptsOpen && !vm.isTemporaryChat) {
         PromptDesk(activeConversationId, vm.chatInput, onDismiss = { promptsOpen = false }) { text, wrapped ->
@@ -862,14 +874,14 @@ private fun InChatSearchBar(
             wasVisible = imeVisible
         }
     }
-    LaunchedEffect(visible) {
-        if (visible) {
-            withFrameNanos { }
-            focusRequester.requestFocus()
-            keyboard?.show()
-        } else if (searchFocused) {
-            focusManager.clearFocus()
-            keyboard?.hide()
+    if (visible) {
+        FocusEditorAfterPanel(focusRequester)
+    } else {
+        LaunchedEffect(Unit) {
+            if (searchFocused) {
+                focusManager.clearFocus()
+                keyboard?.hide()
+            }
         }
     }
     AnimatedVisibility(
