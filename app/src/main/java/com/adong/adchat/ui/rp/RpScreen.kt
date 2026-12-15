@@ -119,6 +119,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.Bookmarks
 import androidx.compose.material.icons.rounded.BookmarkBorder
@@ -214,6 +215,12 @@ fun RpScreen(
     var personaOpen by remember { mutableStateOf(false) }
     var noteOpen by remember { mutableStateOf(false) }
     var actionsOpen by remember { mutableStateOf(false) }
+    val saveExport = com.adong.adchat.ui.screens.rememberFileExport(mainVm, "roleplay")
+    var exporting by remember(session?.id) { mutableStateOf(false) }
+    if (exporting && session != null) com.adong.adchat.ui.screens.TranscriptExport(
+        story = true, source = { com.adong.adchat.ui.Transcript.story(session) },
+        close = { exporting = false }, save = saveExport, notify = mainVm::showNotice
+    )
     var reviewOpen by androidx.compose.runtime.saveable.rememberSaveable(session?.id) { mutableStateOf(false) }
     var worldOpen by remember { mutableStateOf(false) }
     var toolsOpen by remember { mutableStateOf(false) }
@@ -649,6 +656,8 @@ fun RpScreen(
                     session.memoryEnabled -> "查看或修订自动摘要"
                     else -> "仅使用原始对话，未启用自动摘要"
                 }, Icons.Rounded.AutoStories),
+                AdActionOption("export", "导出剧情", "可选片段，不含隐藏内容和其他候选", Icons.Rounded.FileDownload,
+                    enabled = session.messages.isNotEmpty() && !vm.generating),
                 AdActionOption("model", "切换剧情模型", session.model.ifBlank { "尚未选择模型" }, Icons.Rounded.Hub),
                 AdActionOption("tools", "更多剧情工具", "预设、世界书、身份、继续写与生成选项", Icons.Rounded.AutoAwesome)
             ),
@@ -656,6 +665,7 @@ fun RpScreen(
                 actionsOpen = false
                 when (action.id) {
                     "review" -> reviewOpen = true
+                    "export" -> exporting = true
                     "sessions" -> onOpenDrawer()
                     "config" -> openConfig()
                     "library" -> newSession()

@@ -1,7 +1,5 @@
 package com.adong.adchat.ui.screens
 
-import android.app.Activity
-import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -213,13 +211,13 @@ fun ChatScreen(
             }
         }
     }
-    var pendingFileExport by remember { mutableStateOf<ChatFileAttachment?>(null) }
-    val fileExportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val file = pendingFileExport
-        pendingFileExport = null
-        if (result.resultCode == Activity.RESULT_OK && file != null) {
-            result.data?.data?.let { target -> vm.exportGeneratedFile(file, target) }
-        }
+    val saveExport = rememberFileExport(vm, "chat")
+    var exportOpen by remember(activeConversationId, vm.isTemporaryChat) { mutableStateOf(false) }
+    if (exportOpen && !vm.isTemporaryChat) {
+        val title = vm.conversations.firstOrNull { it.id == activeConversationId }?.title ?: "Aster 对话"
+        val snapshot = remember { vm.messages.toList() }
+        TranscriptExport(story = false, source = { com.adong.adchat.ui.Transcript.chat(title, snapshot) },
+            close = { exportOpen = false }, save = saveExport, notify = vm::showNotice)
     }
     val chatDocumentPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(vm::attachChatDocument)
@@ -391,21 +389,7 @@ fun ChatScreen(
             canExportMarkdown = hasMessages && !vm.isViewingGeneration && !vm.isTemporaryChat,
             onLibrary = onLibrary, onProjects = onProjects,
             onSearch = { searchOpen = true },
-            onExportMarkdown = {
-                vm.buildConversationMarkdownExport()?.let { (filename, bytes) ->
-                    val file = ChatFileAttachment(
-                        name = filename,
-                        mimeType = "text/markdown",
-                        content = String(bytes, Charsets.UTF_8)
-                    )
-                    pendingFileExport = file
-                    fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "text/markdown"
-                        putExtra(Intent.EXTRA_TITLE, filename)
-                    })
-                }
-            }
+            onExportMarkdown = { exportOpen = true }
         )
         InChatSearchBar(
             visible = searchOpen,
@@ -516,14 +500,7 @@ fun ChatScreen(
                                                     composerFocusRequester.requestFocus()
                                                 }
                                             },
-                                            onSaveFile = { file ->
-                                                pendingFileExport = file
-                                                fileExportLauncher.launch(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                                    type = file.mimeType
-                                                    putExtra(Intent.EXTRA_TITLE, file.name)
-                                                })
-                                            },
+                                            onSaveFile = saveExport,
                                             onStreamingTextAdvanced = { streamScrollSignals.tryEmit(Unit) },
                                             onPreviousLaidOut = { top, height ->
                                                 val area = chatAnchorState.value
@@ -820,7 +797,7 @@ private fun ChatHeader(
                 AdActionOption("search", "会话内查找", "在当前对话中查找关键词并定位", icon = Icons.Rounded.Search)
             )
             if (canExportMarkdown) add(
-                AdActionOption("export_md", "导出为 Markdown", "保存包含思考过程与参考来源的完整问答记录", icon = Icons.Rounded.FileDownload)
+                AdActionOption("export_md", "导出对话", "选择消息，预览 Markdown 或纯文本", icon = Icons.Rounded.FileDownload)
             )
         },
         onAction = {

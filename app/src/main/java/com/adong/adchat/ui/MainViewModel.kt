@@ -2485,33 +2485,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return true
     }
 
-    /** Build a clean Markdown document for the active conversation. */
+    /** Legacy full-document export. Interactive exports use explicit privacy options. */
     fun buildConversationMarkdownExport(): Pair<String, ByteArray>? {
-        if (messages.isEmpty()) return null
-        val title = conversations.firstOrNull { it.id == activeConversationId }?.title?.let(::stripNameMarks)
-            ?.takeIf { it.isNotBlank() } ?: "Aster-对话记录"
-        val safeFileName = title.replace(Regex("[\\\\/:*?\"<>|\\s]+"), "_").take(36).ifBlank { "Aster-对话记录" } + ".md"
-        val md = buildString {
-            append("# ").append(title).append("\n\n")
-            messages.filterNot { it.isContinuation }.forEach { msg ->
-                val roleHeader = if (msg.role == "user") "## 提问" else "## 回答${msg.model.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()}"
-                append(roleHeader).append("\n\n")
-                if (msg.reasoning.isNotBlank()) {
-                    append("<details><summary>思考过程</summary>\n\n")
-                    append(stripNameMarks(msg.reasoning.trim())).append("\n\n</details>\n\n")
-                }
-                append(stripNameMarks(msg.content.trim())).append("\n\n")
-                if (msg.citations.isNotEmpty()) {
-                    append("**参考来源：**\n")
-                    msg.citations.forEachIndexed { idx, c ->
-                        append("${idx + 1}. [${stripNameMarks(c.title)}](${c.url})\n")
-                    }
-                    append("\n")
-                }
-                append("---\n\n")
-            }
-        }
-        return safeFileName to md.toByteArray(Charsets.UTF_8)
+        if (isTemporaryChat || messages.isEmpty()) return null
+        val title = conversations.firstOrNull { it.id == activeConversationId }?.title.orEmpty()
+        val file = Transcript.chat(title, messages.toList()).file(
+            TranscriptOptions(reasoning = true, references = true, models = true))
+        return file.name to file.bytes()
     }
 
     fun selectConversation(id: String) {
