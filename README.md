@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.0.0%20(build%2097)-D97757?style=flat-square&labelColor=262624" alt="Release 6.0.0 (build 97)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.1.0%20(build%2099)-D97757?style=flat-square&labelColor=262624" alt="Release 6.1.0 (build 99)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -11,13 +11,15 @@
 
 ---
 
-**[下载 Aster 6.0.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.0.0/Aster-v6.0.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
+**[下载 Aster 6.1.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.1.0/Aster-v6.1.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
+
+**6.1 · [Super Mode](docs/ASTER_SUPER_MODE.md)**　从「设置 → Super Mode」开启个人助手，按需使用记忆、购物代办、上班提醒和主动建议。升级后默认关闭。购物代办处于预览阶段，需要每次确认。
 
 **6.0 · 从想法到作品**　打开应用就能离线写作和试读角色卡。用全局查找定位对话原句、剧情台词或文稿草稿，选取片段导出，也可以给文字资料制作加密备份。
 
 [剧情创作指南](docs/ASTER_5_3_RP.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md) · [验收与已知限制](docs/ASTER_6_ACCEPTANCE.md) · [开发回退记录](docs/ASTER_6_ROLLBACK.md)
 
-**从 5.3.1 升级**　保留原应用，先保存正在编辑的内容。在「设置 → 软件更新」依次点「检查更新」「下载更新」「安装更新」，按系统提示确认。独立预览版使用不同包名，数据与正式版分开保存。
+**从 6.0.0 或更早的正式版升级**　保留原应用，先保存正在编辑的内容。在「设置 → 软件更新」依次点「检查更新」「下载更新」「安装更新」，按系统提示确认。独立调试预览包使用不同包名，数据与正式版分开保存。
 
 自建 HTTPS 服务原有的跳过证书校验选项已停用。受影响的连接请在「设置 → 网络与安全」核对证书。加密文字备份不包含原图、二进制附件或服务凭据。
 
@@ -110,7 +112,8 @@ Aster 的所有界面遵循同一套物理与材质法则，不允许任何生�
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **零后台窥探**：星岛绝不后台轮询剪贴板，绝不读取或遍历其他应用的界面节点树（`canRetrieveWindowContent="false"` 硬件级强制关闭）。
+- **星岛触摸兼容** 只在点按时读取剪贴板，系统配置禁止该服务读取界面节点树（`canRetrieveWindowContent="false"`）。启用主动建议后，按所选应用的窗口切换在本机计数。
+- **购物代办预览** 使用独立的无障碍服务。经单次确认后，最多一分钟内读取目标购物应用的可见控件并操作。通知可随时停止，详情见 [Super Mode](docs/ASTER_SUPER_MODE.md)。
 - **阅后即焚的屏幕选区**：长按截屏的原图与裁剪框仅暂存于内存，不写相册、不落磁盘；仅在你点击「发送」时，才将**裁剪后的选区局部图像**（最长边 ≤ 1600px）发往你自己配置的对话接口。
 - **计费安全保护**：所有模型生成请求采用 One-Shot 传输标记，收到首字节或服务端已受理后断连绝不隐式重放 POST，杜绝弱网环境下的重复扣费。
 

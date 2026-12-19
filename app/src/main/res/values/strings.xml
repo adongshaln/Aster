@@ -1,5 +1,6 @@
 ﻿<resources>
     <string name="app_name">Aster</string>
     <string name="island_touch_label">Aster · 星岛触摸兼容</string>
-    <string name="island_touch_description">让摄像头旁的星岛正常接收触摸。点按处理剪贴板；长按时截取一次当前屏幕，由你框选需要提问的区域。截图仅暂存在内存，只有点发送才将选区图片与问题交给你配置的对话模型。服务不持续读取屏幕，不读取其他应用的界面结构，不监听按键、不执行自动点击。</string>
+    <string name="island_touch_description">让摄像头旁的星岛正常接收触摸。点按处理剪贴板；长按时截取一次当前屏幕，由你框选需要提问的区域。截图仅暂存在内存，只有点发送才将选区图片与问题交给你配置的对话模型。服务仅在另行开启主动建议后，在本机按选定应用的窗口切换统计打开次数。不持续读取屏幕，不读取其他应用的界面结构，不监听按键、不执行自动点击。</string>
+    <string name="shopping_assist_description">仅在你发起一次代办后，读取美团外卖或京东当前可见的购物控件，填写搜索词、选商品和规格，可加购并前往结算。遇到登录、提交或付款时停止。请留意通知，可随时停止。不会上传界面或保存界面内容。</string>
 </resources>

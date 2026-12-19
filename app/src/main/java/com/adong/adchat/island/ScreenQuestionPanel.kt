@@ -235,6 +235,12 @@ internal class ScreenQuestionPanel(
         })
 
         val chipHeight = scaledRowHeight(48, 13f, 12)
+        if (com.adong.adchat.supermode.SuperStore(context).enabled) {
+            val learn = pillButton("记偏好", compact = true) { if (!working) callbacks.onLearnSelection() }
+            learn.contentDescription = "从选区提取偏好，发送前核对"
+            quickChips += learn
+            quickChipsRow.addView(learn, LayoutParams(LayoutParams.WRAP_CONTENT, chipHeight).apply { marginEnd = dp(7) })
+        }
         QUICK_PROMPTS.forEachIndexed { index, (chipLabel, promptText) ->
             val chip = pillButton(chipLabel, compact = true) {
                 if (!working) {

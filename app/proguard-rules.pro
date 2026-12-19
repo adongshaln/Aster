@@ -71,3 +71,6 @@
 -dontwarn org.w3c.dom.**
 -dontwarn okio.**
 -dontwarn org.codehaus.mojo.animal_sniffer.*
+
+# Shizuku creates the short-lived capture endpoint by class name.
+-keep class com.adong.adchat.supermode.SelectionCapture { *; }

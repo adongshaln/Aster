@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/shopping_assist_description"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:packageNames="com.sankuai.meituan.takeoutnew,com.jingdong.app.mall"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:canRetrieveWindowContent="true"
+    android:canTakeScreenshot="false"
+    android:canPerformGestures="false" />

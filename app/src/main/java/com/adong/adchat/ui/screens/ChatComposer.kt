@@ -160,6 +160,9 @@ internal fun ChatBottomOverlay(
     ) {
         val motionEnabled = LocalAsterMotionEnabled.current
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
+            if (!vm.isTemporaryChat && vm.activeProject == null && vm.pendingQuestion == null && !vm.isChatLoading) {
+                com.adong.adchat.supermode.SuperDraftAction(vm.superMode, vm.chatInput)
+            }
             AnimatedVisibility(
                 visible = vm.pendingQuestion != null,
                 enter = if (motionEnabled) fadeIn(AsterSpring.editorial()) + expandVertically(AsterSpring.spatial()) else EnterTransition.None,
@@ -656,6 +659,10 @@ private fun ChatToolsSheet(
                 }
             }
         }
+        val superContext = androidx.compose.ui.platform.LocalContext.current
+        ConversationSheetAction(Icons.Rounded.AutoAwesome, "Super Mode", true, rememberSheetAction({
+            superContext.startActivity(com.adong.adchat.supermode.SuperModeActivity.intent(superContext))
+        }), Modifier.fillMaxWidth(), "记忆 · 购物代办 · 上班提醒")
         ConversationSheetAction(Icons.Rounded.Bookmarks, "提示词", true, rememberSheetAction(onPrompts),
             Modifier.fillMaxWidth(), "常用模板 · 自定义填空")
         com.adong.adchat.ui.components.AsterSectionLabel("本轮调整")

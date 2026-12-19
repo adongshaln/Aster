@@ -88,6 +88,7 @@ class IslandView(
         fun onScreenDraftChanged(draft: String) {}
         fun onScreenQuestionStopped() {}
         fun onScreenQuestionClosed() {}
+        fun onLearnSelection() {}
         fun onScreenAnswerCopyRequested() {}
         fun onScreenContinueInChatRequested() {}
         fun onImmersiveModeChanged(hidden: Boolean) {}
