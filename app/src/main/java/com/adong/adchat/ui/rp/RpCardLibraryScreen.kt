@@ -112,7 +112,7 @@ internal fun RpCardDeskHost(vm: RpViewModel) {
                         val existing = remember { desk.editingSession }
                         val value = desk.editor ?: last[0] ?: return@AnimatedContent
                         SideEffect { last[0] = value }
-                        Box(Modifier.fillMaxSize().then(pageFold(10f))) {
+                        Box(Modifier.fillMaxSize().pageFold(this, 10f)) {
                             RpCardEditor(
                                 config = value, onChange = desk::change, userName = vm.cachedUserName,
                                 editingSession = existing, onSave = { desk.save(vm) }, onStart = { desk.save(vm, play = true) },

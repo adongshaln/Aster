@@ -52,7 +52,7 @@ internal fun <T> AsterScene(
     ) { value ->
         // Titles and status labels stay planar. The workspace, prompt editor and backup
         // wizard provide nonzero depth for their secondary screens.
-        if (depth(value) != 0) Box(pageFold(7.5f), propagateMinConstraints = true) { content(value) }
+        if (depth(value) != 0) Box(Modifier.pageFold(this, 7.5f), propagateMinConstraints = true) { content(value) }
         else content(value)
     }
 }

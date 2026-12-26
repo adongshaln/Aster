@@ -126,8 +126,11 @@ internal fun Modifier.liquidSelection(
 
 /** Bind the hinge to AnimatedContent's own clock. Swipes can retarget it mid-flight. */
 @Composable
-internal fun AnimatedVisibilityScope.pageFold(degrees: Float = 8f, vertical: Boolean = false): Modifier {
-    if (!LocalAsterMotionEnabled.current || degrees == 0f) return Modifier
+internal fun Modifier.pageFold(
+    scope: AnimatedVisibilityScope, degrees: Float = 8f, vertical: Boolean = false
+): Modifier {
+    if (!LocalAsterMotionEnabled.current || degrees == 0f) return this
+    val transition = scope.transition
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val bend by transition.animateFloat(
         transitionSpec = {
@@ -141,8 +144,8 @@ internal fun AnimatedVisibilityScope.pageFold(degrees: Float = 8f, vertical: Boo
             EnterExitState.PostExit -> -.55f
         }
     }
-    if (transition.currentState == transition.targetState && !transition.isRunning) return Modifier
-    return Modifier.graphicsLayer {
+    if (transition.currentState == transition.targetState && !transition.isRunning) return this
+    return graphicsLayer {
         val angle = bend * degrees
         cameraDistance = maxOf(size.width, size.height, 1f) * 2.4f
         val end = if (bend > 0f) 0f else 1f

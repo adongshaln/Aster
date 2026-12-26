@@ -534,7 +534,7 @@ private fun SettingsHome(
                                 appliedQuery = query
                             }
                         }
-                        Column(Modifier.fillMaxSize().then(pageFold(7.5f))) {
+                        Column(Modifier.fillMaxSize().pageFold(this, 7.5f)) {
                             if (target == SettingsDestination.Home) {
                                 AsterTextField(
                                     value = query,

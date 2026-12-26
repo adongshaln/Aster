@@ -889,7 +889,7 @@ private fun AsterApp(
                             }
                         }
                     ) { target ->
-                        val hinge = pageFold(if (predictiveBackCommitActive) 0f else 9f)
+                        val hinge = Modifier.pageFold(this, if (predictiveBackCommitActive) 0f else 9f)
                         val pageBackground = asterPageBackgroundColor()
                         val readingPage = target == AppPage.Chat || target == AppPage.Rp
                         val pageBottomPadding = if (readingPage) 0.dp else bottomInset
