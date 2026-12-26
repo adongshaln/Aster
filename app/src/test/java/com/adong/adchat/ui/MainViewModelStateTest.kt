@@ -19,6 +19,9 @@ import com.adong.adchat.data.Conversation
 import com.adong.adchat.data.ConversationStore
 import com.adong.adchat.data.IllustrationStatus
 import com.adong.adchat.data.InputSuggester
+import com.adong.adchat.data.PromptInjectionEntry
+import com.adong.adchat.data.PromptInjectionPreset
+import com.adong.adchat.data.PromptInjectionStore
 import kotlinx.coroutines.Job
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -62,6 +65,255 @@ class MainViewModelStateTest {
         stores.forEach(ViewModelStore::clear)
         shadowOf(Looper.getMainLooper()).idle()
         server.shutdown()
+    }
+
+    private fun requestBody(): JSONObject =
+        JSONObject(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
+
+    private fun useTestPreset() {
+        PromptInjectionStore(application).apply {
+            setEnabled(false)
+            savePreset(PromptInjectionPreset(
+                id = "test", name = "测试", description = "", pureMode = false, zeroWidthObfuscation = false,
+                entries = listOf(PromptInjectionEntry(id = "style", name = "语言", content = "INJECTION_FIRST",
+                    position = "before_history"))
+            ))
+        }
+    }
+
+    @Test fun manualRegenerationUsesFreshSystemAndInjectionSettingsOnEveryRequest() {
+        useTestPreset()
+        val vm = createViewModel()
+        fun checkTurn(system: String, injection: String?) {
+            await { !vm.isChatLoading }
+            val sent = requestBody().getJSONArray("messages").toString()
+            assertTrue(sent.contains("同一个问题"))
+            assertTrue(sent.contains(system))
+            for (marker in listOf("SYSTEM_A", "SYSTEM_B", "INJECTION_FIRST", "INJECTION_SECOND")) {
+                assertEquals(marker, marker == system || marker == injection, sent.contains(marker))
+            }
+        }
+        repeat(4) { server.enqueue(completion("第 ${it + 1} 次")) }
+        vm.updateSystemPrompt("SYSTEM_A")
+        vm.updateChatInput("同一个问题")
+        vm.sendMessage()
+        checkTurn("SYSTEM_A", null)
+        vm.updateSystemPrompt("SYSTEM_B")
+        vm.setChatPromptInjectionEnabled(true)
+        vm.regenerateMessage(vm.messages.last().id)
+        checkTurn("SYSTEM_B", "INJECTION_FIRST")
+        vm.updatePromptInjectionEntry("style", "语言", "system", "before_history", "INJECTION_SECOND")
+        vm.regenerateMessage(vm.messages.last().id)
+        checkTurn("SYSTEM_B", "INJECTION_SECOND")
+        vm.setChatPromptInjectionEnabled(false)
+        vm.regenerateMessage(vm.messages.last().id)
+        checkTurn("SYSTEM_B", null)
+    }
+
+    @Test fun manualRetryUsesNewModelAndInjectionWithoutSendingTheNextDraft() {
+        useTestPreset()
+        server.enqueue(MockResponse().setResponseCode(400).setBody("""{"error":{"message":"first attempt"}}"""))
+        server.enqueue(completion("重试成功"))
+        val vm = createViewModel()
+        vm.updateChatInput("原问题")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        assertTrue(vm.messages.last().isError)
+        assertFalse(requestBody().toString().contains("INJECTION_FIRST"))
+        vm.updateChatInput("保留草稿")
+        vm.selectChatModel("test", "gemini-second")
+        vm.setChatPromptInjectionEnabled(true)
+        vm.retryMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        val retry = requestBody()
+        assertTrue(retry.toString().contains("INJECTION_FIRST"))
+        assertTrue(retry.toString().contains("原问题"))
+        assertFalse(retry.toString().contains("保留草稿"))
+        assertEquals("gemini-second", retry.getString("model"))
+        assertEquals("gemini-second", vm.messages.last().model)
+        assertEquals("重试成功", vm.messages.last().content)
+        assertEquals("保留草稿", vm.chatInput)
+    }
+
+    @Test fun manualRegenerationCanSwitchProviderAndRefreshTheDestinationGuard() {
+        val vm = createViewModel()
+        val other = vm.chatProfile.copy(id = "other", name = "另一服务", baseUrl = server.url("/other/").toString())
+        assertTrue(vm.saveProfile(other))
+        server.enqueue(completion("原回答"))
+        server.enqueue(completion("新回答"))
+        vm.updateChatInput("换个模型")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        vm.selectChatModel("other", "gemini-new")
+        vm.regenerateMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        val next = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertTrue(next.path.orEmpty(), next.path.orEmpty().startsWith("/other/"))
+        assertEquals("gemini-new", JSONObject(next.body.readUtf8()).getString("model"))
+        val reply = vm.messages.last()
+        assertEquals("原回答", reply.previousContent)
+        assertEquals("other", reply.requestSelection?.profileId)
+        assertTrue(reply.requestSelection!!.matches(other, null))
+        assertTrue(vm.saveProfile(other.copy(baseUrl = server.url("/changed/").toString())))
+        vm.regenerateMessage(reply.id)
+        assertEquals(reply, vm.messages.last())
+        assertFalse(vm.isChatLoading)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun manualRegenerationFreezesTheNewInjectionBeforePreparingHistory() {
+        useTestPreset()
+        val vm = createViewModel()
+        server.enqueue(completion("原回答"))
+        server.enqueue(completion("新版"))
+        vm.updateChatInput("原问题")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        vm.setChatPromptInjectionEnabled(true)
+        vm.regenerateMessage(vm.messages.last().id)
+        // The next toggle is for a future submission, even if the current request is still preparing.
+        vm.setChatPromptInjectionEnabled(false)
+        await { !vm.isChatLoading }
+        assertTrue(requestBody().toString().contains("INJECTION_FIRST"))
+        assertFalse(vm.promptInjectionEnabled)
+    }
+
+    @Test fun manualRegenerationRespectsAnExplicitReturnToBaseAfterASingleTurnChoice() {
+        val vm = createViewModel()
+        server.enqueue(completion("原回答"))
+        server.enqueue(completion("临时模型回答"))
+        server.enqueue(completion("对话模型回答"))
+        vm.updateChatInput("第一条")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        val draft = ChatFileAttachment(name = "draft.txt", mimeType = "text/plain", content = "DO_NOT_SEND")
+        assertTrue(vm.appendReference(draft))
+        vm.selectTurnModel("test", "gemini-once")
+        vm.regenerateMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        val once = requestBody()
+        assertEquals("gemini-once", once.getString("model"))
+        assertFalse(once.toString().contains("DO_NOT_SEND"))
+        assertEquals("gemini-test", vm.turnProfile.chatModel)
+        assertEquals(listOf(draft), vm.turn.selected)
+        val previous = vm.messages.last()
+        vm.selectChatModel("test", "gemini-test")
+        assertEquals("gemini-once", vm.messages.last().model)
+        assertEquals(previous.id, vm.messages.last().id)
+        vm.regenerateMessage(previous.id)
+        await { !vm.isChatLoading }
+        assertEquals("gemini-test", requestBody().getString("model"))
+        assertEquals(listOf(draft), vm.turn.selected)
+    }
+
+    @Test fun manualContinuationCanSwitchToResponsesAndEnableInjection() {
+        useTestPreset()
+        val vm = createViewModel()
+        server.enqueue(completion("暂停在这里"))
+        server.enqueue(MockResponse().setHeader("Content-Type", "application/json")
+            .setBody("""{"id":"resp_1","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"继续"}]}]}"""))
+        vm.updateChatInput("写一段故事")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        val interrupted = vm.messages.last().copy(isInterrupted = true)
+        vm.messages[vm.messages.lastIndex] = interrupted
+        vm.setChatPromptInjectionEnabled(true)
+        vm.selectChatModel("test", "gpt-5.4")
+        vm.retryMessage(interrupted.id)
+        await { !vm.isChatLoading }
+        val next = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+        assertEquals("/v1/responses", next.path)
+        val body = JSONObject(next.body.readUtf8())
+        assertEquals("gpt-5.4", body.getString("model"))
+        assertTrue(body.getString("instructions").contains("INJECTION_FIRST"))
+        assertTrue(body.getJSONArray("input").toString().contains("暂停在这里"))
+        assertEquals("继续", vm.messages.last().content)
+        assertTrue(vm.messages[2].isContinuation)
+    }
+
+    @Test fun manualRetryDoesNotRemoveMessagesOrFallBackWhenOneOffServiceIsMissing() {
+        val vm = createViewModel()
+        server.enqueue(completion("保留原文"))
+        vm.updateChatInput("只发往选中的服务")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        vm.selectTurnModel("missing", "not-available")
+        val before = vm.messages.toList()
+        vm.regenerateMessage(before.last().id)
+        assertFalse(vm.isChatLoading)
+        assertEquals(before, vm.messages.toList())
+        assertEquals("missing", vm.turn.profileId)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun manualRegenerationNeverSendsAnOldConversationToAnAutomaticFallback() {
+        val vm = createViewModel()
+        val fallback = vm.chatProfile.copy(id = "fallback", name = "备用服务", baseUrl = server.url("/backup/").toString())
+        assertTrue(vm.saveProfile(fallback))
+        server.enqueue(completion("保留回复"))
+        vm.updateChatInput("服务私有内容")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        val before = vm.messages.toList()
+        vm.deleteProfile("test")
+        assertEquals("fallback", vm.chatProfile.id)
+        vm.regenerateMessage(before.last().id)
+        assertEquals(before, vm.messages.toList())
+        assertFalse(vm.isChatLoading)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun manualRegenerationOfTemporaryChatUsesItsOwnRouteAndSkipsGlobalInjection() {
+        useTestPreset()
+        val vm = createViewModel()
+        server.enqueue(completion("第一次"))
+        server.enqueue(completion("第二次"))
+        vm.startTemporaryChat()
+        vm.updateChatInput("临时提问")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        vm.setChatPromptInjectionEnabled(true)
+        vm.selectChatModel("test", "gemini-private")
+        vm.regenerateMessage(vm.messages.last().id)
+        await { !vm.isChatLoading }
+        val second = requestBody()
+        assertEquals("gemini-private", second.getString("model"))
+        assertFalse(second.toString().contains("INJECTION_FIRST"))
+        assertTrue(vm.conversations.isEmpty())
+        vm.endTemporaryChat()
+        assertEquals("gemini-test", vm.chatProfile.chatModel)
+    }
+
+    @Test fun manualRegenerationOfAFileUsesTheSelectedModelAndLeavesTheDraftInTheOriginalChat() {
+        val vm = createViewModel()
+        server.enqueue(completion("第一版"))
+        server.enqueue(completion("第二版"))
+        vm.updateChatInput("写一份文稿")
+        vm.sendMessage()
+        await { !vm.isChatLoading }
+        requestBody()
+        val originalId = requireNotNull(vm.activeConversationId)
+        val file = ChatFileAttachment(name = "原件.txt", mimeType = "text/plain", content = "第一版文件")
+        val reply = vm.messages.last().copy(generatedFiles = listOf(file))
+        vm.messages[vm.messages.lastIndex] = reply
+        vm.updateChatInput("不要重发这个草稿")
+        vm.selectTurnModel("test", "gemini-branch")
+        vm.regenerateMessage(reply.id)
+        await { !vm.isChatLoading }
+        val body = requestBody()
+        assertNotEquals(originalId, vm.activeConversationId)
+        assertEquals("gemini-branch", body.getString("model"))
+        assertFalse(body.toString().contains("不要重发这个草稿"))
+        assertEquals("第二版", vm.messages.last().content)
+        vm.selectConversation(originalId)
+        assertEquals("不要重发这个草稿", vm.chatInput)
+        assertEquals("gemini-test", vm.turnProfile.chatModel)
+        assertEquals(file, vm.messages.last().generatedFiles.single())
     }
 
     @Test fun regenerateImageOnlyTurnPreservesTheImageAndSendsANewRequest() {

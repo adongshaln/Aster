@@ -662,7 +662,7 @@ fun ChatScreen(
         QuickModelSwitcher(
             kind = RouteKind.Chat, vm = vm, onDismiss = { showTurnSwitcher = false }, onManageApis = onOpenSettings,
             routeProfileId = vm.turnProfile.id, routeModel = vm.turnProfile.chatModel,
-            onSelectChatModel = vm::selectTurnModel, selectionHint = "仅下一条消息使用，发送后恢复当前模型"
+            onSelectChatModel = vm::selectTurnModel, selectionHint = "用于下一次发送、重试或重新生成，随后恢复当前模型"
         )
     }
     if (showSwitcher) {

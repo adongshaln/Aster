@@ -11,11 +11,14 @@ data class ChatRequestSelection(
     val projectId: String?,
     val materials: List<String>,
     val books: List<String>,
-    val projectDigest: String
+    val projectDigest: String,
+    // A one-off model can be reused for this reply until the user explicitly picks another route.
+    val retryWithTurnModel: Boolean = false
 ) {
     internal fun encode() = JSONObject()
         .put("profile", profileId).put("destination", destination).put("project", projectId)
         .put("materials", JSONArray(materials)).put("books", JSONArray(books)).put("digest", projectDigest)
+        .apply { if (retryWithTurnModel) put("turnModel", true) }
 
     internal fun matches(profile: ApiProfile, project: WorkspaceProject?): Boolean =
         profileId == profile.id && destination == destinationOf(profile) &&
@@ -34,8 +37,11 @@ data class ChatRequestSelection(
             return fingerprint(project.contextText(materials.toSet()) + "\n" + JSONArray(project.skillSources))
         }
 
-        internal fun capture(profile: ApiProfile, project: WorkspaceProject?, materials: List<String>, books: List<String>) =
-            ChatRequestSelection(profile.id, destinationOf(profile), project?.id, materials, books, digestOf(project, materials))
+        internal fun capture(
+            profile: ApiProfile, project: WorkspaceProject?, materials: List<String>, books: List<String>,
+            retryWithTurnModel: Boolean = false
+        ) = ChatRequestSelection(profile.id, destinationOf(profile), project?.id, materials, books,
+            digestOf(project, materials), retryWithTurnModel)
 
         internal fun decode(value: JSONObject): ChatRequestSelection {
             fun ids(key: String): List<String> {
@@ -43,7 +49,8 @@ data class ChatRequestSelection(
                 return List(array.length()) { array.getString(it) }
             }
             return ChatRequestSelection(value.getString("profile"), value.getString("destination"),
-                value.optString("project").ifBlank { null }, ids("materials"), ids("books"), value.getString("digest"))
+                value.optString("project").ifBlank { null }, ids("materials"), ids("books"), value.getString("digest"),
+                value.optBoolean("turnModel", false))
         }
     }
 }

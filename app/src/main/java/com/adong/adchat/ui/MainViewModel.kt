@@ -837,6 +837,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val stylePack: NarrativeStylePack
     )
 
+    /** Per dispatch only. Never attach prompt text to a persisted reply or reuse it on retry. */
+    private data class ChatInjection(val preset: PromptInjectionPreset?, val style: NarrativeStylePack?)
+
+    private fun currentChatInjection(): ChatInjection {
+        val style = narrativeStylePack.takeIf { narrativeStylePackEnabled }
+        return ChatInjection(
+            PromptInjectionRuntime.resolveEffectivePreset(promptInjectionEnabled, promptInjectionPreset, style),
+            style
+        )
+    }
+
     /** Immutable snapshot captured on the main thread for off-thread context estimation. */
     data class ContextUsageInput(
         val profile: ApiProfile,
@@ -1531,24 +1542,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
     }
 
-    fun sendMessage(
-        textOverride: String? = null,
+    fun sendMessage(textOverride: String? = null, attachmentsOverride: List<ChatImageAttachment>? = null) {
+        submitMessage(textOverride, attachmentsOverride = attachmentsOverride)
+    }
+
+    private fun submitMessage(
+        textOverride: String?,
         assistantSeed: ChatMessage? = null,
         systemNote: Boolean = false,
         attachmentsOverride: List<ChatImageAttachment>? = null,
         referenceOverride: List<ChatFileAttachment> = emptyList(),
-        replay: ChatMessage? = assistantSeed
+        retry: Resubmission? = null
     ) {
         if (!conversationsLoaded) return
         val temporary = isTemporaryChat
         val fromComposer = textOverride == null
-        val snapshot = replay?.requestSelection
-        val currentTurn = when {
-            fromComposer -> turn
-            snapshot != null -> TurnContext(profileId = snapshot.profileId, model = replay.model,
-                effort = replay.reasoningEffort, search = replay.requestWebSearchEnabled, files = replay.requestFileCreationEnabled)
-            else -> TurnContext()
-        }
+        val snapshot = retry?.reply?.requestSelection
+        val currentTurn = if (fromComposer) turn else TurnContext()
         val references = if (fromComposer) currentTurn.selected else referenceOverride
         val text = (textOverride ?: chatInput).trim().ifBlank { if (references.isEmpty()) "" else "请阅读所附资料。" }
         val project = activeProject
@@ -1560,7 +1570,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if ((text.isEmpty() && attachments.isEmpty()) || isChatLoading || isChatAttachmentLoading) return
         // 发送即作废上一条建议：在途请求直接取消，建议条也不能撑到新回复生成期间。
         clearInputSuggestion()
-        val route = currentTurn.resolve(chatProfile, profiles)
+        val route = retry?.profile ?: currentTurn.resolve(chatProfile, profiles)
         val profile = if (temporary) route.copy(promptCacheEnabled = false) else route
         val selectedService = currentTurn.profileId ?: temporaryRoute?.profileId
         if (selectedService != null && selectedService != profile.id) {
@@ -1577,6 +1587,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             profile.usesAnthropicMessages() -> "Anthropic Messages"
             profile.usesResponses() -> "OpenAI Responses"
             else -> "OpenAI-compatible Chat Completions"
+        }
+        // A file-preserving regeneration may already have opened a branch. Consume a one-off
+        // choice on its original draft only, leaving unsent text, files and exclusions intact.
+        retry?.draftKey?.let { key ->
+            turnDrafts[key] = turnDrafts[key].copy(
+                profileId = null, model = null, effort = null, search = null, files = null
+            )
         }
         if (fromComposer) {
             if (!temporary && currentTurn != TurnContext()) turnDrafts[currentChatKey()] = currentTurn.afterSend()
@@ -1602,7 +1619,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val streamingMessage = ChatMessage(
             id = assistantId, role = "assistant", content = "", isStreaming = true,
             profileName = profile.name, model = model,
-            requestSelection = snapshot ?: ChatRequestSelection.capture(profile, project, materialIds, bookIds),
+            requestSelection = ChatRequestSelection.capture(
+                profile, project, materialIds, bookIds,
+                retryWithTurnModel = retry?.oneOff ?: (currentTurn.profileId != null)
+            ),
             requestProtocol = requestProtocol,
             reasoningEffort = profile.reasoningEffort,
             requestWebSearchEnabled = profile.webSearchEnabled,
@@ -1623,6 +1643,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             COVER_IMAGE_INSTRUCTION.takeIf { profile.webSearchEnabled }.orEmpty()
         ).filter(String::isNotBlank).joinToString("\n\n")
         val searchBackend = searchBackendConfig(profile)
+        // Bind prompts to the same submission as the model, before any history or image I/O.
+        val injectionAtSend = if (!temporary && promptInjectionLoaded) currentChatInjection() else null
+        val userName = appConfig.userName
+        val worldPlacement = chatWorldBookPlacement
         val requestCacheKey = "adchat-$recoveryConversationId"
         generatingConversationId = recoveryConversationId
         generatingProfileId = profile.id
@@ -1673,16 +1697,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             try {
+                val injection = if (temporary) null else injectionAtSend ?: run {
+                    awaitPromptInjectionLoaded()
+                    currentChatInjection()
+                }
+                val activeStylePack = injection?.style
                 awaitLorebooksLoaded()
-                awaitPromptInjectionLoaded()
-                val activeStylePack = if (!temporary && narrativeStylePackEnabled) {
-                    narrativeStylePack ?: withContext(Dispatchers.IO) {
-                        promptInjectionStore.loadNarrativeStylePack(narrativeStylePackVariant)
-                    }.also { narrativeStylePack = it }
-                } else null
                 val activeBooks = bookIds.mapNotNull { id -> lorebooks.firstOrNull { it.id == id }?.book }
-                val userName = appConfig.userName
-                val worldPlacement = chatWorldBookPlacement
                 val worldBudgetTokens = profile.contextLimits(model)?.inputTokens?.let {
                     (it - (activeStylePack?.estimatedTokens ?: 0)).coerceAtLeast(1024)
                 }
@@ -1716,11 +1737,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     notice = "历史消息中有 ${preparedHistory.skippedUnavailableImages} 张图片已失效，已自动跳过并继续发送"
                 }
                 val requestHistory = preparedHistory.history
-                val activeInjection = PromptInjectionRuntime.resolveEffectivePreset(
-                    injectionEnabled = !temporary && promptInjectionEnabled,
-                    preset = promptInjectionPreset,
-                    stylePack = activeStylePack
-                )
                 val result = repository.streamChat(
                     profile = profile,
                     model = model,
@@ -1730,7 +1746,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     skillsAllowed = !temporary,
                     projectSkills = project?.skillSources.orEmpty().toSet(),
                     searchBackend = searchBackend,
-                    injectionPreset = activeInjection,
+                    injectionPreset = injection?.preset,
                     worldEntries = worldActivation.entries,
                     userName = userName.ifBlank { "User" },
                     onContextTrim = { count -> withContext(Dispatchers.Main) { notice = "本次已省略最早的 $count 轮对话以适配模型上下文；本地记录仍保留。" } },
@@ -2276,50 +2292,76 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun canResubmit(messageId: Long): Boolean {
-        if (!conversationsLoaded || isChatLoading || isChatAttachmentLoading) return false
-        val reply = messages.lastOrNull()?.takeIf { it.id == messageId } ?: return false
+    private data class Resubmission(
+        val reply: ChatMessage,
+        val profile: ApiProfile,
+        val oneOff: Boolean,
+        val draftKey: String?
+    )
+
+    /** Resolve while the original conversation and its draft are still active, before removing
+     * either message or branching for generated files. Never use a fallback for a missing service. */
+    private fun prepareResubmission(messageId: Long): Resubmission? {
+        if (!conversationsLoaded || isChatLoading || isChatAttachmentLoading) return null
+        val reply = messages.lastOrNull()?.takeIf {
+            it.id == messageId && it.role == "assistant" && !it.isStreaming
+        } ?: return null
         val selection = reply.requestSelection
-        if (selection != null) {
-            val original = profiles.firstOrNull { it.id == selection.profileId }
-            if (original == null || !original.hasValidBaseUrl() || reply.model.isBlank() ||
-                !selection.matches(original, activeProject)) {
-                notice = "原服务或项目资料已变更，请编辑原问题并确认后再发送"
-                return false
-            }
-            return true
+        val original = selection?.let { saved -> profiles.firstOrNull { it.id == saved.profileId } }
+        if (selection != null && (original == null || !selection.matches(original, activeProject))) {
+            notice = "原服务或项目资料已变更，请检查后再发送，原回复已保留"
+            return null
         }
-        val profile = chatProfile
+        val base = chatProfile
+        val pending = turn
+        val draftKey = if (pending.profileId != null) currentChatKey() else null
+        val keepTurnModel = selection?.retryWithTurnModel == true
+        val sameModel = selection?.profileId == base.id && reply.model == base.chatModel
+        val route = when {
+            draftKey != null -> pending
+            // Preserve prior tool permissions on an unchanged route. A newly selected model
+            // gets its own settings, never the previous provider's tool flags or reasoning level.
+            keepTurnModel || sameModel -> TurnContext(
+                profileId = selection?.profileId, model = reply.model,
+                effort = reply.reasoningEffort, search = reply.requestWebSearchEnabled,
+                files = reply.requestFileCreationEnabled
+            )
+            else -> TurnContext()
+        }
+        val profile = route.resolve(base, profiles)
+        val expectedService = route.profileId ?: temporaryRoute?.profileId
         if (!profile.hasValidBaseUrl() || profile.chatModel.isBlank() ||
-            (isTemporaryChat && temporaryRoute?.profileId != profile.id)) {
+            (expectedService != null && profile.id != expectedService)) {
             notice = "请先连接服务并选择模型，原回复已保留"
-            return false
+            return null
         }
-        return true
+        return Resubmission(reply, profile, draftKey != null || keepTurnModel, draftKey)
     }
 
     fun regenerateMessage(messageId: Long) {
-        if (!canResubmit(messageId)) return
-        val assistantIndex = messages.indexOfFirst { it.id == messageId }
-        if (assistantIndex < 0 || assistantIndex != messages.lastIndex) return
-        val assistant = messages[assistantIndex]
-        // 中断/停止的回复也允许重新回答：不少用户不想看不连贯的续写，
-        // 宁可整轮重问。isStreaming 守卫保留，生成中仍不可操作。
-        if (assistant.role != "assistant" || assistant.isStreaming) return
-        val userIndex = (assistantIndex - 1 downTo 0).firstOrNull { messages[it].role == "user" } ?: return
-        val user = messages[userIndex]
-        // 旧回复整体带进新消息，详情里可回看，避免「重试更差」时无从比较。
-        val stash = assistant.copy(previousContent = assistant.content, previousReasoning = assistant.reasoning)
+        val retry = prepareResubmission(messageId) ?: return
+        repeatQuestion(retry, keepPrevious = true)
+    }
+
+    private fun repeatQuestion(retry: Resubmission, keepPrevious: Boolean) {
+        val assistant = retry.reply
+        val userIndex = messages.indexOfLast { it.role == "user" }
+        val user = messages.getOrNull(userIndex) ?: return
+        if (user.content.isBlank() && user.attachments.isEmpty() && user.references.isEmpty()) return
+        val seed = if (keepPrevious) assistant.copy(
+            previousContent = assistant.content, previousReasoning = assistant.reasoning
+        ) else assistant
         if (!isTemporaryChat && (assistant.illustration != null || assistant.generatedFiles.isNotEmpty())) {
             persistCurrentConversation()
             val source = conversations.firstOrNull { it.id == activeConversationId } ?: return
             openBranch(source, messages.take(userIndex))
             notice = "已在分支中重新生成，原文件和插图留在原对话"
         } else {
-            messages.removeAt(assistantIndex)
+            messages.removeAt(messages.lastIndex)
             messages.removeAt(userIndex)
         }
-        sendMessage(user.content, assistantSeed = stash, systemNote = user.isContinuation, attachmentsOverride = user.attachments, referenceOverride = user.references)
+        submitMessage(user.content, assistantSeed = seed, systemNote = user.isContinuation,
+            attachmentsOverride = user.attachments, referenceOverride = user.references, retry = retry)
     }
 
     /** A local edit never consumes the composer, rewinds history, or dispatches a request. */
@@ -2358,23 +2400,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun retryMessage(messageId: Long) {
-        if (!canResubmit(messageId)) return
-        val index = messages.indexOfFirst { it.id == messageId }
-        if (index < 0) return
-        // 只接受最后一条：重试会把该问答追加到列表末尾，对中间消息操作会打乱顺序。
-        // UI 已只为最后一条开放入口，这里是兜底。
-        if (index != messages.lastIndex) return
-        if (messages[index].isInterrupted || messages[index].isStopped) {
-            messages[index] = messages[index].copy(isInterrupted = false, isStopped = false)
-            // 这句是应用代发的指令，不是用户打的字：标成 continuation，界面渲染成状态条。
-            sendMessage("请从上一条回复中断的位置继续，直接续写，不要重复已生成的内容。", systemNote = true, replay = messages[index])
+        val retry = prepareResubmission(messageId) ?: return
+        val reply = retry.reply
+        if (reply.isInterrupted || reply.isStopped) {
+            messages[messages.lastIndex] = reply.copy(isInterrupted = false, isStopped = false)
+            submitMessage("请从上一条回复中断的位置继续，直接续写，不要重复已生成的内容。",
+                systemNote = true, retry = retry)
             return
         }
-        if (!messages[index].isError) return
-        val previousUser = messages.take(index).lastOrNull { it.role == "user" } ?: return
-        val failedReply = messages.removeAt(index)
-        messages.indexOfLast { it.id == previousUser.id }.takeIf { it >= 0 }?.let(messages::removeAt)
-        sendMessage(previousUser.content, assistantSeed = failedReply, systemNote = previousUser.isContinuation, attachmentsOverride = previousUser.attachments, referenceOverride = previousUser.references)
+        if (reply.isError) repeatQuestion(retry, keepPrevious = false)
     }
 
     fun startTemporaryChat() {
@@ -3725,7 +3759,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val index = conversations.indexOfFirst { it.id == conversationId }
         if (index < 0) return
-        conversations[index] = conversations[index].copy(profileId = profile.id, model = model)
+        // Selecting even the current base model supersedes a previous single-turn choice.
+        // Keep the historical reply's actual model, destination and document scope intact.
+        val current = conversations[index]
+        val reply = messages.lastOrNull()
+        val selection = reply?.requestSelection
+        val history = if (selection?.retryWithTurnModel == true && current.messages.lastOrNull()?.id == reply.id) {
+            val updated = reply.copy(requestSelection = selection.copy(retryWithTurnModel = false))
+            messages[messages.lastIndex] = updated
+            current.messages.dropLast(1) + updated
+        } else current.messages
+        conversations[index] = current.copy(profileId = profile.id, model = model, messages = history)
         scheduleConversationSave(conversations.toList())
     }
 
