@@ -11,6 +11,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.background
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,8 +143,10 @@ internal fun RpReview(vm: RpViewModel, session: RpSession, onClose: () -> Unit) 
                         if (marks) "在全部消息里点按书签，或长按正文添加。" else "试试更短的关键词，或换个筛选范围。")
                 }
                 items(results, key = { it.messageId }) { entry ->
+                    val mark by animateColorAsState(if (entry.bookmarked) AccentSoft else Canvas,
+                        AsterSpring.motion(motion) { AsterSpring.snappy() }, label = "bookmark-paper")
                     Row(Modifier.fillMaxWidth().then(if (motion) Modifier.animateItem() else Modifier)
-                        .clip(AsterShape.content).clickable(role = Role.Button) {
+                        .padding(vertical = 2.dp).clip(AsterShape.content).background(mark).clickable(role = Role.Button) {
                             focus.clearFocus()
                             finish { vm.jumpTo(session.id, entry.messageId) }
                         }.padding(start = 10.dp, top = 12.dp, bottom = 12.dp),

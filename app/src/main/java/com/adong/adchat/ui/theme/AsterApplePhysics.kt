@@ -235,6 +235,11 @@ private class AppleSpringPressableNode(
     private var interactionJob: Job? = null
     private var animationJob: Job? = null
     private var revealJob: Job? = null
+    private companion object {
+        val bounceX = spring(dampingRatio = .65f, stiffness = 790f, visibilityThreshold = .0006f)
+        val bounceY = spring(dampingRatio = .56f, stiffness = 655f, visibilityThreshold = .0008f)
+    }
+
     private val activePresses = ArrayList<PressInteraction.Press>(2)
     private var pointerPressed = false
     private var isPressed = false
@@ -328,7 +333,7 @@ private class AppleSpringPressableNode(
                     }
                     is PressInteraction.Release -> {
                         activePresses.remove(interaction.press)
-                        applyPressedState(fromInteractionSource = true)
+                        applyPressedState(fromInteractionSource = true, released = true)
                     }
                     is PressInteraction.Cancel -> {
                         activePresses.remove(interaction.press)
@@ -387,7 +392,7 @@ private class AppleSpringPressableNode(
         }
     }
 
-    private fun applyPressedState(fromInteractionSource: Boolean) {
+    private fun applyPressedState(fromInteractionSource: Boolean, released: Boolean = false) {
         if (!isAttached) return
         val nowPressed = enabled && if (interactionSource != null) activePresses.isNotEmpty() else pointerPressed
         if (nowPressed == isPressed) return
@@ -396,10 +401,10 @@ private class AppleSpringPressableNode(
         if (!wasPressed && nowPressed && enableHaptics && fromInteractionSource) {
             currentValueOf(LocalView).performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        animateToCurrentTarget()
+        animateToCurrentTarget(released)
     }
 
-    private fun animateToCurrentTarget() {
+    private fun animateToCurrentTarget(released: Boolean = false) {
         if (!isAttached) return
         val motion = currentValueOf(LocalAsterMotionEnabled)
         cachedMotionEnabled = motion
@@ -438,15 +443,25 @@ private class AppleSpringPressableNode(
             invalidatePlacement()
         }
 
-        val sxSpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseHorizontal()
-        val sySpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseVertical()
+        // A clickable inside a scrollable can emit both events in one frame. Complete
+        // only the missing compression, never play a delayed bump for a cancelled drag.
+        val rebound = released && !activePress && jellySquish
+        val shortTap = rebound && delta > 0f && sy.value > 1f - delta * .54f
+        val sxSpec = if (rebound) bounceX else if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseHorizontal()
+        val sySpec = if (rebound) bounceY else if (activePress) AsterSpring.press<Float>() else AsterSpring.releaseVertical()
         val alSpec = if (activePress) AsterSpring.press<Float>() else AsterSpring.editorial()
 
         animationJob?.cancel()
         animationJob = coroutineScope.launch {
             coroutineScope {
-                launch { sx.animateTo(targetScaleX, sxSpec) }
-                launch { sy.animateTo(targetScaleY, sySpec) }
+                launch {
+                    if (shortTap) sx.animateTo(1f + delta * .15f, tween(44))
+                    sx.animateTo(targetScaleX, sxSpec)
+                }
+                launch {
+                    if (shortTap) sy.animateTo(1f - delta * .76f, tween(44))
+                    sy.animateTo(targetScaleY, sySpec)
+                }
                 if (al != null) {
                     launch { al.animateTo(targetAlpha, alSpec) }
                 }

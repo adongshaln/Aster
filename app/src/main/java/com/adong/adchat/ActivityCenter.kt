@@ -23,6 +23,7 @@ import com.adong.adchat.update.LocalUpdater
 import com.adong.adchat.update.UpdatePhase
 import com.adong.adchat.update.UpdateState
 import com.adong.adchat.ui.components.AsterOptionsSheet
+import com.adong.adchat.ui.components.asterFlowBorder
 import com.adong.adchat.ui.components.rememberSheetAction
 import com.adong.adchat.ui.media.*
 import com.adong.adchat.ui.rp.RpViewModel
@@ -32,7 +33,8 @@ import com.adong.adchat.ui.theme.Surface
 /** Live view of in-process work. No second task database or stored copy of the prompts. */
 internal data class ActivityItem(
     val page: AppPage, val title: String, val status: String, val icon: ImageVector,
-    val percent: Int? = null, val attention: Boolean = false, val conversationId: String? = null, val messageId: Long? = null
+    val percent: Int? = null, val attention: Boolean = false, val conversationId: String? = null, val messageId: Long? = null,
+    val running: Boolean = !attention
 )
 
 internal fun imageActivity(task: ImageTaskUiState): ActivityItem {
@@ -63,7 +65,8 @@ internal fun mediaActivity(state: MediaDownloadUiState): ActivityItem? {
         else -> if (state.savingToGallery) "保存至相册" else if (queue > 0) "等待处理" else return null
     }
     return ActivityItem(AppPage.Media, "媒体下载", if (queue > 0) "$phase · 排队 $queue 项" else phase,
-        Icons.Rounded.FileDownload, percent, attention = state.phase in listOf(MediaWorkspacePhase.Verification, MediaWorkspacePhase.Error))
+        Icons.Rounded.FileDownload, percent, attention = state.phase in listOf(MediaWorkspacePhase.Verification, MediaWorkspacePhase.Error),
+        running = state.phase == MediaWorkspacePhase.Downloading || state.phase == MediaWorkspacePhase.Resolving || state.savingToGallery)
 }
 
 private fun activities(vm: MainViewModel, rp: RpViewModel, media: MediaDownloadViewModel): List<ActivityItem> =
@@ -124,14 +127,17 @@ internal fun ActivityCenter(
         val description = "任务动态，$label ${first.count} 项"
         if (compact) {
             IconButton(onClick = { expanded = true }, enabled = current != null, modifier = Modifier.size(48.dp).semantics { contentDescription = description }) {
-                Box(contentAlignment = Alignment.TopEnd) {
+                Box(Modifier.size(32.dp).background(if (first.attention) DangerSoft else AccentSoft, CircleShape)
+                    .asterFlowBorder(items.firstOrNull()?.running == true && !first.attention, CircleShape),
+                    contentAlignment = Alignment.Center) {
                     Icon(Icons.Rounded.Timeline, null, tint = AccentInk, modifier = Modifier.size(23.dp))
-                    Box(Modifier.size(7.dp).background(if (first.attention) Danger else Accent, CircleShape))
+                    Box(Modifier.align(Alignment.TopEnd).size(7.dp).background(if (first.attention) Danger else Accent, CircleShape))
                 }
             }
         } else {
             Surface(color = SurfaceInset, shape = AsterShape.content,
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp).fillMaxWidth()) {
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 3.dp).fillMaxWidth()
+                    .asterFlowBorder(items.firstOrNull()?.running == true && !first.attention, AsterShape.content)) {
                 Row(Modifier.clickable(enabled = current != null) { expanded = true }.heightIn(min = 48.dp).padding(horizontal = 13.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     Icon(Icons.Rounded.Timeline, null, tint = AccentInk, modifier = Modifier.size(19.dp))
@@ -194,5 +200,7 @@ internal fun updateActivity(state: UpdateState): ActivityItem? {
     }
     return ActivityItem(AppPage.Settings, "Aster " + release.versionName, text, Icons.Rounded.SystemUpdate,
         percent = if (state.phase == UpdatePhase.Downloading) (state.progress * 100).toInt() else null,
-        attention = state.phase == UpdatePhase.Failed || state.phase == UpdatePhase.Permission)
+        attention = state.phase == UpdatePhase.Failed || state.phase == UpdatePhase.Permission,
+        running = state.phase == UpdatePhase.Downloading || state.phase == UpdatePhase.Verifying ||
+            state.phase == UpdatePhase.Installing)
 }

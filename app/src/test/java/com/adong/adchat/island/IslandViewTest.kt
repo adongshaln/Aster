@@ -91,6 +91,21 @@ class IslandViewTest {
     private val ring get() = view.getChildAt(1) as IslandInkRingView
     private val surface get() = view.getChildAt(0) as IslandSurfaceView
 
+    @Test fun fluidSeamHitTestingFollowsTheMovingInkAndReturnsToTheClosedLens() {
+        val painter = IslandSurfacePainter(1f)
+        painter.applyPalette(IslandPalette.LiquidDark)
+        painter.body.configure(200f, 32f, 13f, 18f, 11f, 382f, 171f, 40f)
+        painter.body.open(0.0)
+        painter.render(0.075)
+        val insideDrop = painter.body.bottom + 3f
+        assertTrue(painter.containsPoint(200f, insideDrop))
+        assertFalse(painter.containsPoint(200f, painter.body.bottom + 16f))
+        painter.body.snap(false, 0.076)
+        painter.render(0.076)
+        assertFalse(painter.containsPoint(200f, insideDrop))
+        assertTrue(painter.containsPoint(200f, 32f))
+    }
+
     @Test @Config(sdk = [35])
     fun longPressCapturesOnceWithoutAlsoReadingClipboard() {
         view.attach()

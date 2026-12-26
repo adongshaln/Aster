@@ -2,15 +2,78 @@ package com.adong.adchat.island
 
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Shader
 import android.os.Build
 import android.widget.FrameLayout
 
 /** One evolving outline owns the pen stroke, paper fill and content clipping. */
 internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
+    private val sheet = IslandSurfacePainter(resources.displayMetrics.density)
+    val body get() = sheet.body
+    internal val currentPalette get() = sheet.palette
+    var active = false
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidate()
+            }
+        }
+    var borderClayMix: Float
+        get() = sheet.borderClayMix
+        set(value) {
+            sheet.borderClayMix = value
+            invalidate()
+        }
+    var borderAlphaDrop: Float
+        get() = sheet.borderAlphaDrop
+        set(value) {
+            sheet.borderAlphaDrop = value
+            invalidate()
+        }
+
+    init {
+        setWillNotDraw(false)
+        clipChildren = false
+        clipToPadding = false
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+    }
+
+    fun setPalette(palette: IslandPalette) {
+        sheet.applyPalette(palette)
+        invalidate()
+    }
+
+    fun setInkState(weight: Float, bounce: Float, alpha: Float) {
+        if (sheet.setInkState(weight, bounce, alpha)) invalidate()
+    }
+
+    fun render(now: Double) {
+        sheet.render(now)
+        invalidate()
+    }
+
+    fun containsPoint(x: Float, y: Float) = active && sheet.containsPoint(x, y)
+
+    override fun onDraw(canvas: Canvas) {
+        if (active) sheet.drawPaper(canvas)
+    }
+
+    override fun dispatchDraw(canvas: Canvas) {
+        if (!active) return
+        val save = sheet.beginClip(canvas)
+        super.dispatchDraw(canvas)
+        canvas.restoreToCount(save)
+        sheet.drawInk(canvas)
+    }
+}
+
+/** The settings rehearsal and the overlay draw the same shape, at their own physical scale. */
+internal class IslandSurfacePainter(private val density: Float) {
     val body = IslandJellyBody()
-    private val density = resources.displayMetrics.density
     private val contour = IslandInkContour()
     private val clip = Path()
     private val inkPath = Path()
@@ -19,25 +82,25 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
     private val glassTintPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glassStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
-    private var palette = IslandPalette.Light
+    var palette = IslandPalette.Light
+        private set
+    private val caustic = LinearGradient(
+        0f, 0f, 0f, 1f, intArrayOf(0x00FFAB75, 0xFFFF9557.toInt(), 0xFFFFF3DA.toInt(), 0x00FFBC8F),
+        floatArrayOf(0f, 0.35f, 0.64f, 1f), Shader.TileMode.CLAMP
+    )
+    private val lightMatrix = Matrix()
+    private val lightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = caustic }
     private var shadowStep = -1
     private var shapeDirty = true
     private var inkWeight = 1f
     private var inkBounce = 1f
     private var inkAlpha = 1f
-    internal val currentPalette: IslandPalette get() = palette
-    var active = false
-        set(value) {
-            field = value
-            invalidate()
-        }
     var borderClayMix = 0.58f
         set(value) {
             val bounded = value.coerceIn(0f, 1f)
             if (field != bounded) {
                 field = bounded
                 shapeDirty = true
-                invalidate()
             }
         }
     var borderAlphaDrop = 0.16f
@@ -46,19 +109,14 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
             if (field != bounded) {
                 field = bounded
                 shapeDirty = true
-                invalidate()
             }
         }
 
     init {
-        setWillNotDraw(false)
-        clipChildren = false
-        clipToPadding = false
-        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
-        setPalette(IslandPalette.Light)
+        applyPalette(IslandPalette.Light)
     }
 
-    fun setPalette(palette: IslandPalette) {
+    fun applyPalette(palette: IslandPalette) {
         this.palette = palette
         paperPaint.color = palette.paper
         glassTintPaint.color = palette.glassTint
@@ -68,23 +126,21 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
         highlightPaint.strokeWidth = 2f * density
         shadowStep = -1
         shapeDirty = true
-        invalidate()
     }
 
-    fun setInkState(weight: Float, bounce: Float, alpha: Float) {
-        if (inkWeight == weight && inkBounce == bounce && inkAlpha == alpha) return
+    fun setInkState(weight: Float, bounce: Float, alpha: Float): Boolean {
+        if (inkWeight == weight && inkBounce == bounce && inkAlpha == alpha) return false
         inkWeight = weight
         inkBounce = bounce
         inkAlpha = alpha
         shapeDirty = true
-        invalidate()
+        return true
     }
 
     /** Geometry changes, never the measured card. All paths and arrays are reused. */
     fun render(now: Double) {
         body.update(now)
         shapeDirty = true
-        invalidate()
     }
 
     private fun updateShape() {
@@ -110,6 +166,21 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
         paperPaint.alpha = (body.paperAlpha * 255f).toInt().coerceIn(0, 255)
         inkPaint.color = mixColor(palette.clay, palette.edge, body.inkTransfer * borderClayMix)
         inkPaint.alpha = (inkAlpha * (1f - body.inkTransfer * borderAlphaDrop) * 255f).toInt().coerceIn(0, 255)
+        if (palette.glass) {
+            // Glass must arrive with the paper, even on the first nearly transparent frame.
+            glassTintPaint.alpha = ((palette.glassTint ushr 24) * body.paperAlpha).toInt()
+            glassStrokePaint.alpha = ((palette.glassStroke ushr 24) * body.paperAlpha).toInt()
+            highlightPaint.alpha = ((palette.highlight ushr 24) * body.paperAlpha).toInt()
+        }
+        val p = body.edgeTravel
+        lightPaint.alpha = (4f * p * (1f - p) * inkAlpha * 222f).toInt().coerceIn(0, 255)
+        if (lightPaint.alpha > 0) {
+            // A pair of glints follows the growing sides. One shader and matrix per surface.
+            val span = (body.bottom - body.top) * 0.42f + 14f * density
+            lightMatrix.setScale(1f, span)
+            lightMatrix.postTranslate(0f, body.top + (body.bottom - body.top) * p - span * 0.55f)
+            caustic.setLocalMatrix(lightMatrix)
+        }
         applyShadow()
     }
 
@@ -129,7 +200,6 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
 
     /** Match the winding fill, including the pen's small overlap at the upper-right shoulder. */
     fun containsPoint(x: Float, y: Float): Boolean {
-        if (!active) return false
         updateShape()
         var winding = 0
         var previous = IslandInkRing.SAMPLES
@@ -146,8 +216,7 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
         return winding != 0
     }
 
-    override fun onDraw(canvas: Canvas) {
-        if (!active) return
+    fun drawPaper(canvas: Canvas) {
         updateShape()
         if (paperPaint.alpha > 0) {
             canvas.drawPath(clip, paperPaint)
@@ -163,14 +232,17 @@ internal class IslandSurfaceView(context: Context) : FrameLayout(context) {
         }
     }
 
-    override fun dispatchDraw(canvas: Canvas) {
-        if (!active) return
+    fun beginClip(canvas: Canvas): Int {
         updateShape()
         val save = canvas.save()
         canvas.clipPath(clip)
-        super.dispatchDraw(canvas)
-        canvas.restoreToCount(save)
+        return save
+    }
+
+    fun drawInk(canvas: Canvas) {
+        updateShape()
         canvas.drawPath(inkPath, inkPaint)
+        if (lightPaint.alpha > 0) canvas.drawPath(inkPath, lightPaint)
     }
 
     private fun mixColor(from: Int, to: Int, amount: Float): Int {

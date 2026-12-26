@@ -59,6 +59,14 @@ internal class IslandInkContour {
                 body.contourWave * 0.45f * wobbleX[index]
             y[index] = cy + s * radius - body.contourLean * c * 0.65f +
                 body.contourWave * 0.55f * wobbleY[index]
+            if (body.dropDepth > 0f && s > 0f) {
+                // Solve the bulge on the actual outline, so the fill, hit area and ink all
+                // stretch together. Both the value and slope vanish at the side walls.
+                val u = (c * radius / hw.coerceAtLeast(1f)).coerceIn(-1f, 1f)
+                val shoulder = 1f - u * u
+                val depth = (s * radius / hh.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                y[index] += body.dropDepth * depth * (1f - 6f * u * u) * shoulder * shoulder
+            }
         }
         for (index in 0..IslandInkRing.SAMPLES) {
             val i = index + 1

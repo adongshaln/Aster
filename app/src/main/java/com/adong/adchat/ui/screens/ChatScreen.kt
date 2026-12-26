@@ -5,7 +5,6 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.outlined.AddComment
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -58,6 +58,7 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -450,7 +451,11 @@ fun ChatScreen(
             .onGloballyPositioned { chatAnchorState.value = it.boundsInWindow() }) {
             val reserveQuestionNav = questionIndices.size > 1
             val hasPendingQuestion = vm.pendingQuestion != null
-            val showPile = clawd.showComposer && (hasMessages || composerFocused) && !hasPendingQuestion
+            // D-pad navigation and physical keyboards can focus the editor on launch.
+            // Keep offline actions accessible until typing starts or the soft keyboard opens.
+            val hasDraft by remember(vm) { derivedStateOf { vm.chatInput.isNotEmpty() } }
+            val compactHome = composerFocused && (hasDraft || WindowInsets.isImeVisible)
+            val showPile = clawd.showComposer && (hasMessages || compactHome) && !hasPendingQuestion
             val clawdExtraClearance = if (showPile) ClawdPileBandHeight else 0.dp
             Box(Modifier.fillMaxSize().transcriptArrival(activeConversationId to hasMessages)) {
                 if (!hasMessages) {
@@ -459,7 +464,7 @@ fun ChatScreen(
                         model = if (isUnconfigured) "" else vm.turnProfile.chatModel,
                         onConfigure = onOpenSettings,
                         onStart = { if (vm.chatInput.isBlank()) vm.updateChatInput(it); composerFocusRequester.requestFocus() },
-                        compact = composerFocused,
+                        compact = compactHome,
                         userName = vm.appConfig.userName,
                         draftTextProvider = emptyDraftProvider,
                         onProjects = onProjects.takeUnless { vm.isTemporaryChat },
@@ -1016,14 +1021,14 @@ internal fun EmptyChat(
     val clawd = rememberClawdMode()
     val caption = when {
         temporary -> "退出后本机不保留聊天记录。发送的内容仍会提供给模型服务商。"
-        !hasModel -> "连接你常用的 AI 服务，或先在本机写点东西。"
+        !hasModel -> "连接模型开始对话，或先在本机写点东西。"
         projectName != null -> "已应用项目设置。发送前可在「本轮资料」中调整引用。"
         !clawd.showGreeting -> "从一个问题开始，或接着上次的作品继续。"
         else -> subtitle
     }
 
     val topInset by androidx.compose.animation.core.animateDpAsState(
-        if (compact) 14.dp else if (hasModel) 32.dp else 22.dp,
+        if (compact) 14.dp else if (hasModel) 26.dp else 20.dp,
         AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "welcome-inset"
     )
@@ -1032,6 +1037,20 @@ internal fun EmptyChat(
         AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "welcome-stage-gap"
     )
+    // Keep the animation outside the keyboard-driven reveal. Closing the keyboard
+    // should uncover the same scene, without running the sunrise a second time.
+    val personal = !temporary && projectName == null
+    val landscape = if (personal) Modifier.welcomeLandscape(band) else Modifier
+    val greetingAction = if (hasModel && personal) {
+        Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null, role = Role.Button, onClickLabel = "换一句问候语",
+            onClick = rememberAsterClick({
+                roll = if (roll == Int.MAX_VALUE) 0 else roll + 1
+                greetingController.notifyGreetingTapped()
+            })
+        )
+    } else Modifier
     Box(modifier, contentAlignment = Alignment.TopCenter) {
         Column(
             modifier = Modifier.widthIn(max = 620.dp).fillMaxWidth().verticalScroll(rememberScrollState())
@@ -1039,7 +1058,7 @@ internal fun EmptyChat(
             horizontalAlignment = Alignment.Start
         ) {
             AsterReveal(!compact, label = "home-identity") {
-                if (clawd.showGreeting && !temporary && projectName == null) ClawdGreetingMascotStage(
+                if (clawd.showGreeting && personal) ClawdGreetingMascotStage(
                     band = band,
                     roll = roll,
                     hasModel = hasModel,
@@ -1049,26 +1068,17 @@ internal fun EmptyChat(
                     controller = greetingController,
                     onCycleGreeting = { roll = if (roll == Int.MAX_VALUE) 0 else roll + 1 },
                     onSubtitleChanged = { subtitle = it },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.fillMaxWidth().then(landscape)
                 )
-                else if (!temporary && projectName == null) AsterMark(Modifier.size(42.dp))
+                else if (personal) Box(
+                    Modifier.fillMaxWidth().heightIn(min = 68.dp).then(landscape),
+                    contentAlignment = Alignment.BottomStart
+                ) { AsterMark(Modifier.size(46.dp)) }
                 else Icon(if (temporary) Icons.Rounded.HistoryToggleOff else Icons.Rounded.FolderOpen,
                     null, Modifier.size(32.dp), tint = AccentInk)
             }
             Spacer(Modifier.height(stageGap))
-            Box(
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Button,
-                    enabled = hasModel && !temporary && projectName == null,
-                    onClickLabel = "换一句问候语",
-                    onClick = rememberAsterClick({
-                        roll = if (roll == Int.MAX_VALUE) 0 else roll + 1
-                        greetingController.notifyGreetingTapped()
-                    })
-                )
-            ) {
+            Box(greetingAction.semantics { heading() }) {
                 AnimatedContent(
                     targetState = greetingText,
                     transitionSpec = {
@@ -1076,7 +1086,7 @@ internal fun EmptyChat(
                             (fadeIn(AsterSpring.editorial()) + slideInVertically(AsterSpring.editorial()) { it / 4 }) togetherWith
                                 fadeOut(AsterSpring.fadeOutSpec())
                         } else {
-                            fadeIn(snap()) togetherWith fadeOut(snap())
+                            ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
                         }
                     },
                     label = "welcome-greeting-text"
@@ -1102,7 +1112,7 @@ internal fun EmptyChat(
                             if (motionEnabled) {
                                 fadeIn(AsterSpring.editorial()) togetherWith fadeOut(AsterSpring.fadeOutSpec())
                             } else {
-                                fadeIn(snap()) togetherWith fadeOut(snap())
+                                ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
                             }
                         },
                         label = "welcome-greeting-subtitle"
@@ -1222,7 +1232,7 @@ private fun ChatMessageItem(
                 if (message.content.isNotBlank()) add(AdActionOption("copy", "复制", icon = Icons.Rounded.ContentCopy))
                 if (user && canEdit) add(AdActionOption("edit", "编辑", "修改这条消息，保留后续回复", Icons.Rounded.Edit))
                 if (!user && !message.isError && message.content.isNotBlank()) {
-                    add(AdActionOption("read", "沉浸阅读", icon = Icons.Rounded.MenuBook))
+                    add(AdActionOption("read", "沉浸阅读", icon = Icons.AutoMirrored.Rounded.MenuBook))
                     add(AdActionOption("quote", "引用追问", icon = Icons.Rounded.FormatQuote))
                     if (onSaveWork != null) add(AdActionOption("save", "存为作品", icon = Icons.Rounded.BookmarkAdd))
                 }
@@ -1316,7 +1326,7 @@ private fun ChatMessageItem(
                             ConversationAuthor(error = message.isError)
                         }
                         if (!message.isStreaming && !message.isError && message.content.length > 360) {
-                            AsterIconButton(Icons.Rounded.MenuBook, "沉浸阅读", { reading = true }, tint = MutedInk)
+                            AsterIconButton(Icons.AutoMirrored.Rounded.MenuBook, "沉浸阅读", { reading = true }, tint = MutedInk)
                         }
                     }
                 }

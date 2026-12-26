@@ -75,6 +75,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -144,6 +145,11 @@ import com.adong.adchat.ui.components.AdSelectionSheet
 import com.adong.adchat.ui.components.RouteKind
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.theme.*
+import com.adong.adchat.ui.components.pageFold
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalView
 import java.util.UUID
 import kotlin.math.roundToInt
 
@@ -528,7 +534,7 @@ private fun SettingsHome(
                                 appliedQuery = query
                             }
                         }
-                        Column(Modifier.fillMaxSize()) {
+                        Column(Modifier.fillMaxSize().then(pageFold(7.5f))) {
                             if (target == SettingsDestination.Home) {
                                 AsterTextField(
                                     value = query,
@@ -1469,7 +1475,10 @@ private fun SettingsActionRow(
         border = null
     ) {
         Row(Modifier.heightIn(min = 68.dp).padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(icon, null, Modifier.size(22.dp), tint = AccentInk)
+            Box(Modifier.size(36.dp).background(AccentSoft, RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center) {
+                Icon(icon, null, Modifier.size(20.dp), tint = AccentInk)
+            }
             Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                 Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
                 Text(summary, color = MutedInk, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -1540,6 +1549,8 @@ private fun ColumnScope.AssistantSettings(vm: MainViewModel) {
 
 @Composable
 private fun ColumnScope.AppearanceSettings(vm: MainViewModel) {
+    val mirror = LocalThemeMirror.current
+    DisposableEffect(mirror) { onDispose { mirror?.clear() } }
     val family = themeFamilyOf(vm.appConfig.themeFamily)
     val liquid = family == ThemeFamily.Liquid
     Text("主题家族", style = MaterialTheme.typography.labelLarge, color = Ink)
@@ -2371,7 +2382,7 @@ private fun ProfileEditor(
                 AsterIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", { if (isDirty) confirmDiscard = true else onBack() })
                 Column(Modifier.weight(1f).padding(start = 4.dp)) {
                     Text(if (storySetup) "连接剧情服务" else if (onboarding) "连接对话服务" else if (illustrationOnly) "剧情插图服务" else if (isNew) "添加 API" else "编辑 API", style = MaterialTheme.typography.titleLarge)
-                    Text(if (storySetup) "保存后返回剧情，草稿不会自动发送" else if (illustrationOnly) "配置绘图地址与密钥" else "连接服务，选择默认模型", color = MutedInk, style = MaterialTheme.typography.labelMedium)
+                    Text(if (storySetup) "保存后返回剧情，草稿不会自动发送" else if (illustrationOnly) "配置绘图地址与密钥" else "设置默认模型", color = MutedInk, style = MaterialTheme.typography.labelMedium)
                 }
                 AsterReveal(isDirty && !onboarding, label = "profile-changed") {
                     StatusBadge("未保存", AccentSoft, OnAccentSoft)
@@ -3089,25 +3100,31 @@ private fun ThemeModeCard(
     val motionEnabled = LocalAsterMotionEnabled.current
     val isSelected = currentMode == mode
     val interaction = remember { MutableInteractionSource() }
-    val handleSelect = rememberAsterClick({ onSelect(mode) })
+    val mirror = LocalThemeMirror.current
+    val screen = LocalView.current
+    val origin = remember { floatArrayOf(0f) }
+    val paper = Canvas.toArgb()
+    val handleSelect = rememberAsterClick({
+        if (!isSelected) {
+            mirror?.prepare(screen, origin[0], paper)
+            onSelect(mode)
+        }
+    })
     val borderColor by animateColorAsState(
         targetValue = if (isSelected) Accent else Hairline.copy(alpha = 0.55f),
         animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
         label = "theme-card-border"
     )
-    Column(modifier) {
+    Column(modifier.onGloballyPositioned { origin[0] = it.boundsInRoot().center.x }
+        .selectable(selected = isSelected, interactionSource = interaction, indication = null,
+            role = androidx.compose.ui.semantics.Role.RadioButton, onClick = handleSelect)
+        .semantics { stateDescription = if (isSelected) "已选择" else "未选择" }) {
         Surface(
-            onClick = handleSelect,
-            interactionSource = interaction,
             color = Canvas,
             shape = AsterShape.control,
             border = BorderStroke(2.dp, borderColor),
             modifier = Modifier.fillMaxWidth()
                 .appleSpringPressable(pressedScale = 0.975f, enableHaptics = false, interactionSource = interaction)
-                .semantics {
-                    selected = isSelected
-                    stateDescription = if (isSelected) "已选择" else "未选择"
-                }
         ) {
             if (palette == null) {
                 Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {

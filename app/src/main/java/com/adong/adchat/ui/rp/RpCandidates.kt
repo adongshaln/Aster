@@ -85,10 +85,15 @@ internal fun RpCandidateBody(
                 }
             )
         } else Modifier
-    val size = if (motion && enabled && count > 1) Modifier.animateContentSize(AsterSpring.spatial()) else Modifier
-    Box(Modifier.fillMaxWidth().then(touch).then(size).graphicsLayer {
-        translationX = held + direction * (1f - reveal.value) * 22.dp.toPx()
-        alpha = (0.36f + 0.64f * reveal.value - abs(held) / 160.dp.toPx()).coerceIn(0.2f, 1f)
+    val sizeMotion = if (motion && enabled && count > 1) Modifier.animateContentSize(AsterSpring.spatial()) else Modifier
+    Box(Modifier.fillMaxWidth().then(touch).then(sizeMotion).graphicsLayer {
+        if (motion) {
+            val tilt = (held / 36.dp.toPx() + direction * (1f - reveal.value)).coerceIn(-1f, 1f)
+            translationX = held + direction * (1f - reveal.value) * 22.dp.toPx()
+            cameraDistance = maxOf(size.height, size.width, 1f) * 3f
+            rotationY = -tilt * 5f
+            alpha = (0.48f + 0.52f * reveal.value - abs(held) / 160.dp.toPx()).coerceIn(0.35f, 1f)
+        }
     }) { key(index) { content() } }
 }
 

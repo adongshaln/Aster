@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.NoteAdd
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -425,6 +426,18 @@ private fun ChatComposer(
         }
     }
     val effortChoices = remember(model) { ReasoningPolicy.choices(model) }
+    // A real submit appends the user's message synchronously. Tapping setup, returning
+    // to an ongoing reply or failing validation must not suggest the draft was sent.
+    val motion = LocalAsterMotionEnabled.current
+    val trail = remember(motion) { if (motion) ChatSendTrail() else null }
+    fun submit(action: () -> Unit) {
+        val before = vm.messages.size
+        val busy = vm.isChatLoading
+        action()
+        if (!busy && trail != null && vm.messages.getOrNull(before)?.role == "user") {
+            trail.release(scope)
+        }
+    }
     ConversationComposer(
         value = value, attachments = attachments, loading = loading, attachmentLoading = attachmentLoading,
         configureRequired = onConfigure != null || vm.isChatLoading && !loading,
@@ -434,10 +447,13 @@ private fun ChatComposer(
             TurnSummary(vm, contextUsage, { showTurn = true })
         },
         onValueChange = onValueChange, onOptionsClick = { showToolsSheet = true }, onRemoveImage = onRemoveImage,
-        onSend = onSend, onStop = onStop, onFocusChange = onFocusChange,
-        suggestion = suggestion, onSuggestionClick = onSuggestionClick,
-        focusRequester = focusRequester, modifier = modifier,
-        enterToSend = enterToSend, onSurfaceBounds = onSurfaceBounds,
+        onSend = { submit(onSend) }, onStop = onStop, onFocusChange = onFocusChange,
+        suggestion = suggestion, onSuggestionClick = { submit(onSuggestionClick) },
+        focusRequester = focusRequester, modifier = modifier.chatSendTrail(trail),
+        enterToSend = enterToSend, onSurfaceBounds = { bounds ->
+            trail?.shellWidth = bounds.width
+            onSurfaceBounds(bounds)
+        },
         onExpandedChange = { expanded ->
             composerExpanded = expanded
             if (!expanded) showReasoning = false
@@ -666,7 +682,7 @@ private fun ChatToolsSheet(
                 Modifier.weight(1f), if (reasoningSupported) "调整思考深度" else "当前模型不支持")
         }
         ComposerToolToggle(Icons.Rounded.TravelExplore, "联网搜索", "仅本次 · 回答时参考网页", webSearchEnabled, onWebSearchToggle)
-        ComposerToolToggle(Icons.Rounded.NoteAdd, "创建文件", "仅本次 · 生成可下载的文档", fileCreationEnabled, onFileCreationToggle)
+        ComposerToolToggle(Icons.AutoMirrored.Rounded.NoteAdd, "创建文件", "仅本次 · 生成可下载的文档", fileCreationEnabled, onFileCreationToggle)
         if (exclusiveSearch) Text("当前模型使用原生搜索，不能与文件和技能同时开启。",
             style = MaterialTheme.typography.labelSmall, color = MutedInk)
         var advanced by remember { mutableStateOf(false) }

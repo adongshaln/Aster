@@ -68,6 +68,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import com.adong.adchat.ui.screens.ChatSendTrail
+import com.adong.adchat.ui.screens.chatSendTrail
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -968,6 +970,9 @@ private fun RpComposerBar(
     onFocusChange: (Boolean) -> Unit
 ) {
     val generatingSession = vm.generating && vm.generatingSessionId == session.id
+    val motion = LocalAsterMotionEnabled.current
+    val trail = remember(session.id, motion) { if (motion) ChatSendTrail() else null }
+    val scope = rememberCoroutineScope()
     ConversationComposer(
         value = vm.draft,
         attachments = emptyList(),
@@ -982,12 +987,16 @@ private fun RpComposerBar(
             } else {
                 onAutoFollow()
                 val text = vm.draft
-                if (vm.sendMessage(text) && vm.draft == text) vm.draft = ""
+                if (vm.sendMessage(text)) {
+                    trail?.release(scope)
+                    if (vm.draft == text) vm.draft = ""
+                }
             }
         },
         onStop = { vm.stopGeneration() },
         onFocusChange = onFocusChange,
-        modifier = Modifier.fillMaxWidth(),
+        onSurfaceBounds = { trail?.shellWidth = it.width },
+        modifier = Modifier.fillMaxWidth().chatSendTrail(trail),
         focusRequester = focusRequester,
         reasoningAction = if (needsModel || com.adong.adchat.data.ReasoningPolicy.choices(session.model).isEmpty()) null else {
             {
@@ -1717,9 +1726,7 @@ private fun RpEmpty(
                 .padding(horizontal = 32.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            com.adong.adchat.ui.components.AsterMark(
-                Modifier.size(48.dp).claudeBreathingFloat(amplitudeDp = 1.5.dp, durationMillis = 2000)
-            )
+            StoryFolio(Modifier.size(196.dp, 120.dp))
             Spacer(Modifier.height(16.dp))
             Text(title, style = MaterialTheme.typography.headlineMedium, color = Ink, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             Spacer(Modifier.height(8.dp))

@@ -1,7 +1,10 @@
 package com.adong.adchat.ui.workspace
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -182,7 +186,7 @@ fun WorkspaceScreen(
             }
         }
         AsterReveal(workspace.busy, Modifier.align(Alignment.TopCenter), "workspace-busy") {
-            LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp), color = Accent, trackColor = Hairline)
+            AsterProgressBar(height = 2.dp, color = Accent, trackColor = Hairline)
         }
     }
 }
@@ -264,14 +268,16 @@ private fun WorkspaceIndex(
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 listOf("项目", "作品库").forEachIndexed { index, label ->
                     val chosen = library == (index == 1)
-                    Text(label, Modifier.clip(AsterShape.control).semantics { selected = chosen }
+                    val tint by animateColorAsState(if (chosen) AccentSoft else Color.Transparent,
+                        AsterSpring.motion(LocalAsterMotionEnabled.current) { AsterSpring.editorial() }, label = "workspace-tab")
+                    Text(label, Modifier.clip(AsterShape.control).background(tint).semantics { selected = chosen }
                         .clickable(enabled = !chosen, role = Role.Tab) {
                             focus.clearFocus()
                             if (onSwitchSection != null) onSwitchSection(!library)
                             else if (library) workspace.showProjects() else workspace.showLibrary()
-                        }.padding(horizontal = 9.dp, vertical = 12.dp), maxLines = 1,
-                        style = if (chosen) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
-                        color = if (chosen) Ink else MutedInk)
+                        }.padding(horizontal = 11.dp, vertical = 10.dp), maxLines = 1,
+                        style = MaterialTheme.typography.titleMedium, fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (chosen) AccentInk else MutedInk)
                 }
             }
             AsterIconButton(Icons.Rounded.DashboardCustomize, if (library) "文稿模板" else "项目模板",
@@ -323,21 +329,23 @@ private fun WorkspaceIndex(
                 item {
                     if (drafts == null) return@item
                     val filtered = query.isNotEmpty() || library && kind != 0
-                    AsterEmptyState(
-                        if (filtered) Icons.Rounded.Search else if (library) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
-                        when {
-                            filtered -> "没有找到匹配内容"
-                            scoped -> "当前项目还没有作品"
-                            library -> "把好回答留下来"
-                            else -> "为长期任务建个项目"
-                        },
-                        when {
-                            filtered -> "试试其他关键词，或清除筛选。"
-                            scoped -> "可以先写一份文稿，或切换到全部项目引用已有作品。"
-                            library -> "对话中保存的回答、文件和绘图会出现在这里。"
-                            else -> "把对话、资料和写作要求放在一起，下次从这里继续。"
-                        }
-                    )
+                    if (filtered) {
+                        AsterEmptyState(Icons.Rounded.Search, "没有找到匹配内容", "试试其他关键词，或清除筛选。")
+                    } else {
+                        EmptyPortfolio(
+                            if (library) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
+                            title = when {
+                                scoped -> "当前项目还没有作品"
+                                library -> "把好回答留下来"
+                                else -> "为长期任务建个项目"
+                            },
+                            description = when {
+                                scoped -> "可以先写一份文稿，或切换到全部项目引用已有作品。"
+                                library -> "对话中保存的回答、文件和绘图会出现在这里。"
+                                else -> "把对话、资料和写作要求放在一起，下次从这里继续。"
+                            }
+                        )
+                    }
                     AsterPillButton(
                         if (filtered) "清除筛选" else if (library) "新建文稿" else "创建项目",
                         { if (filtered) { workspace.query = ""; setKind(0) } else create() },
@@ -346,9 +354,11 @@ private fun WorkspaceIndex(
                 }
             } else if (library) {
                 items(visibleWorks, key = { it.id }) { work ->
-                    WorkRow(work, workspace.detail?.entry?.id == work.id) {
-                        focus.clearFocus()
-                        workspace.openWork(work)
+                    Box(if (LocalAsterMotionEnabled.current) Modifier.animateItem() else Modifier) {
+                        WorkRow(work, workspace.detail?.entry?.id == work.id) {
+                            focus.clearFocus()
+                            workspace.openWork(work)
+                        }
                     }
                 }
             } else {
@@ -357,7 +367,7 @@ private fun WorkspaceIndex(
                     val workCount = worksByProject[p.id].orEmpty().size
                     WorkspaceRow(Icons.Rounded.FolderOpen, p.name,
                         "$chatCount 段对话 · ${p.materials.size} 份资料 · $workCount 件作品",
-                        selected = workspace.projectId == p.id,
+                        selected = workspace.projectId == p.id, layers = 1 + p.materials.size + workCount + chatCount,
                         onClick = {
                             focus.clearFocus()
                             workspace.openProject(p.id)
@@ -430,17 +440,32 @@ internal fun WorkspaceRow(
     onClick: () -> Unit,
     selected: Boolean = false,
     trailing: @Composable (() -> Unit)? = null,
-    thumbnail: GeneratedImage? = null
+    thumbnail: GeneratedImage? = null,
+    layers: Int = 1
 ) {
+    val source = remember { MutableInteractionSource() }
+    val selection by animateColorAsState(if (selected) AccentSoft else Color.Transparent,
+        AsterSpring.motion(LocalAsterMotionEnabled.current) { AsterSpring.editorial() }, label = "workspace-selection")
     Row(
-        Modifier.fillMaxWidth().clip(AsterShape.content)
-            .background(if (selected) AccentSoft else androidx.compose.ui.graphics.Color.Transparent)
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 13.dp),
+        Modifier.fillMaxWidth().clip(AsterShape.content).background(selection)
+            .clickable(interactionSource = source, indication = ripple(), role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        if (thumbnail == null) Icon(icon, null, Modifier.size(22.dp), tint = AccentInk)
-        else {
+        if (thumbnail == null) {
+            Box(Modifier.size(40.dp, 44.dp).appleSpringPressable(.93f, interactionSource = source),
+                contentAlignment = Alignment.BottomCenter) {
+                val depth = layers.coerceIn(1, 3)
+                for (i in depth - 1 downTo 1) {
+                    Box(Modifier.width((38 - i * 6).dp).height((37 + i * 3).dp)
+                        .background(Accent.copy(alpha = if (i == 2) .2f else .4f), AsterShape.icon))
+                }
+                Box(Modifier.size(38.dp).background(if (selected) Surface else AccentSoft, AsterShape.icon)
+                    .border(1.dp, Accent.copy(alpha = .12f), AsterShape.icon), contentAlignment = Alignment.Center) {
+                    Icon(icon, null, Modifier.size(21.dp), tint = AccentInk)
+                }
+            }
+        } else {
             val context = LocalContext.current
             val picture by produceState<java.io.File?>(null, thumbnail.source) {
                 value = withContext(Dispatchers.IO) {
@@ -449,7 +474,8 @@ internal fun WorkspaceRow(
             }
             if (picture == null) Icon(icon, null, Modifier.size(22.dp), tint = AccentInk)
             else AsyncImage(model = picture, contentDescription = null,
-                modifier = Modifier.size(50.dp).clip(AsterShape.icon), contentScale = ContentScale.Crop)
+                modifier = Modifier.size(50.dp).appleSpringPressable(.96f, interactionSource = source)
+                    .clip(AsterShape.icon), contentScale = ContentScale.Crop)
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
@@ -476,7 +502,7 @@ internal fun WorkRow(work: WorkEntry, selected: Boolean = false, onClick: () -> 
         work.image != null -> work.image.model.ifBlank { "插图" }
         else -> "摘录"
     }
-    WorkspaceRow(icon, header.title, "${work.kind} · $source", onClick, selected, thumbnail = work.image)
+    WorkspaceRow(icon, header.title, "${work.kind} · $source", onClick, selected, thumbnail = work.image, layers = header.version)
 }
 
 @Composable

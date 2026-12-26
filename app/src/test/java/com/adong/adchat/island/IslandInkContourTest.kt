@@ -111,6 +111,56 @@ class IslandInkContourTest {
         }
     }
 
+    @Test fun theLowerSeamFormsAContinuousDropAndRetracesOnQuickReversal() {
+        for (density in listOf(0.75f, 1f, 3f)) {
+            val body = body(density)
+            val contour = IslandInkContour()
+            body.open(0.0)
+            body.update(0.075)
+            contour.update(body, density, 1f, 1f)
+            assertTrue(body.edgeTravel in 0.2f..0.4f)
+            assertTrue(body.dropDepth > 8f * density)
+            assertEquals(0f, body.contentAlpha, 0f)
+            val center = (body.left + body.right) * 0.5f
+            val halfWidth = (body.right - body.left) * 0.5f
+            fun lowerEdge(from: Float, to: Float): Float = contour.outerY.indices
+                .filter { (contour.outerX[it] - center) / halfWidth in from..to }
+                .maxOf { contour.outerY[it] }
+            val low = lowerEdge(-0.10f, 0.10f)
+            assertTrue(low > lowerEdge(-0.69f, -0.50f) + 5f * density)
+            assertTrue(low > lowerEdge(0.50f, 0.69f) + 5f * density)
+            val before = points(contour)
+            val travel = body.edgeTravel
+            body.close(0.075)
+            body.update(0.075)
+            contour.update(body, density, 1f, 1f)
+            assertEquals(travel, body.edgeTravel, 1e-5f)
+            points(contour).forEachIndexed { i, axis ->
+                org.junit.Assert.assertArrayEquals(before[i], axis, 0.01f * density)
+            }
+            body.snap(false, 0.076)
+            body.update(0.076)
+            assertEquals(0f, body.edgeTravel, 0f)
+            assertEquals(0f, body.dropDepth, 0f)
+        }
+    }
+
+    @Test fun settledAndLiveResizingCardsDoNotReplayTheLiquidEntrance() {
+        val body = body(1f)
+        body.snap(true, 0.0)
+        body.update(0.0)
+        for ((index, bottom) in listOf(488f, 166f, 412f).withIndex()) {
+            body.configure(200f, 32f, 13f, 18f, 11f, 382f, bottom, 40f)
+            body.open(index.toDouble())
+            for (ms in 0..1000 step 8) {
+                body.update(index + ms / 1000.0)
+                assertEquals(1f, body.edgeTravel, 0f)
+                assertEquals(0f, body.dropDepth, 0f)
+                assertEquals(1f, body.contentAlpha, 0f)
+            }
+        }
+    }
+
     private fun points(contour: IslandInkContour) = listOf(
         contour.innerX.copyOf(), contour.innerY.copyOf(), contour.outerX.copyOf(), contour.outerY.copyOf()
     )

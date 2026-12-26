@@ -5,6 +5,9 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalDensity
@@ -25,6 +28,7 @@ internal fun <T> AsterScene(
     content: @Composable (T) -> Unit
 ) {
     val motion = LocalAsterMotionEnabled.current
+    val sign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
     val travel = with(LocalDensity.current) { 22.dp.roundToPx() }
     AnimatedContent(
         targetState = target, modifier = modifier, contentKey = identity,
@@ -35,17 +39,22 @@ internal fun <T> AsterScene(
                 !motion -> EnterTransition.None
                 direction == 0 -> fadeIn(AsterSpring.editorial()) +
                     slideInVertically(AsterSpring.spatial()) { minOf(it / 5, travel / 2) }
-                else -> fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { direction * travel }
+                else -> fadeIn(AsterSpring.editorial()) + slideInHorizontally(AsterSpring.spatial()) { sign * direction * travel }
             }
             val exit = when {
                 !motion -> ExitTransition.None
                 direction == 0 -> fadeOut(AsterSpring.fadeOutSpec())
                 else -> fadeOut(AsterSpring.fadeOutSpec()) +
-                    slideOutHorizontally(androidx.compose.animation.core.tween(110)) { -direction * travel / 2 }
+                    slideOutHorizontally(androidx.compose.animation.core.tween(110)) { -sign * direction * travel / 2 }
             }
             ContentTransform(enter, exit, sizeTransform = null)
         }
-    ) { value -> content(value) }
+    ) { value ->
+        // Titles and status labels stay planar. The workspace, prompt editor and backup
+        // wizard provide nonzero depth for their secondary screens.
+        if (depth(value) != 0) Box(pageFold(7.5f), propagateMinConstraints = true) { content(value) }
+        else content(value)
+    }
 }
 
 @Composable

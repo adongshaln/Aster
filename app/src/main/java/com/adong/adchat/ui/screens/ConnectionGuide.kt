@@ -1,5 +1,8 @@
 package com.adong.adchat.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -7,7 +10,17 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.*
 import com.adong.adchat.ui.components.*
@@ -39,12 +52,23 @@ internal enum class ConnectionPreset(val label: String, val endpoint: String) {
 internal val ApiProfile.missingCredential: Boolean
     get() = ConnectionPreset.forUrl(baseUrl) != ConnectionPreset.Custom && apiKey.isBlank() && extraHeaders.isBlank()
 
-internal fun ApiProfile.connectionHint(): String = when {
-    !hasValidBaseUrl() -> "填写服务提供的完整地址"
-    missingCredential -> "填写 API Key"
-    invalidExtraHeaderLines().isNotEmpty() -> "检查额外请求头"
-    chatModel.isBlank() -> "同步或手填模型 ID"
-    else -> "保存后即可开始对话"
+/** Count complete form sections only. Credentials need not have been tested yet. */
+internal enum class SetupStep(val hint: String, val completed: Int) {
+    Address("填写服务提供的完整地址", 0),
+    Name("填写配置名称", 0),
+    Credential("填写 API Key", 1),
+    Headers("检查额外请求头", 1),
+    Model("同步或手填模型 ID", 2),
+    Ready("信息已填好，可以保存", 3)
+}
+
+internal fun ApiProfile.setupStep(): SetupStep = when {
+    !hasValidBaseUrl() -> SetupStep.Address
+    name.isBlank() -> SetupStep.Name
+    missingCredential -> SetupStep.Credential
+    invalidExtraHeaderLines().isNotEmpty() -> SetupStep.Headers
+    chatModel.isBlank() -> SetupStep.Model
+    else -> SetupStep.Ready
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -81,20 +105,53 @@ internal fun ConnectionGuide(
                 else "使用自己的 API Key，费用由服务商收取。测试连接只获取模型列表。",
                 style = MaterialTheme.typography.bodySmall, color = MutedInk, modifier = Modifier.fillMaxWidth())
         }
-        val hint = profile.connectionHint()
-        AsterScene(hint, "connection-step", Modifier.fillMaxWidth()) { step ->
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (step == "保存后即可开始对话") Icons.Rounded.CheckCircle else Icons.Rounded.Adjust,
-                    null, Modifier.size(17.dp), tint = AccentInk)
-                Text(step, color = AccentInk, style = MaterialTheme.typography.labelLarge)
-            }
-        }
+        ConnectionProgress(profile.setupStep())
     }
     pending?.let { preset ->
         AdConfirmDialog("改用${preset.label}？", "将重置表单中的地址、模型与凭据。原服务在保存前保持不变。",
             "切换服务", "取消", Icons.Rounded.SwapHoriz, { pending = null; onApply(preset.fresh(profile.id)) },
             { pending = null })
+    }
+}
+
+@Composable
+private fun ConnectionProgress(step: SetupStep) {
+    val motion = LocalAsterMotionEnabled.current
+    val ready = step == SetupStep.Ready
+    val ink = if (ready) OnSageSoft else OnAccentSoft
+    val fill by animateColorAsState(if (ready) SageSoft else AccentSoft,
+        AsterSpring.motion<Color>(motion) { AsterSpring.editorial() }, label = "connection-fill")
+    val amount by animateFloatAsState(step.completed.toFloat(),
+        AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "connection-progress")
+    Row(Modifier.fillMaxWidth().background(fill, AsterShape.control)
+        .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+        .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        AsterScene(step, "connection-step", Modifier.weight(1f)) { instruction ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                val icon = when (instruction) {
+                    SetupStep.Ready -> Icons.Rounded.CheckCircle
+                    SetupStep.Credential -> Icons.Rounded.Key
+                    SetupStep.Address -> Icons.Rounded.Link
+                    SetupStep.Model -> Icons.Rounded.Tune
+                    else -> Icons.Rounded.Edit
+                }
+                Icon(icon, null, Modifier.size(17.dp), tint = ink)
+                Text(instruction.hint, color = ink, style = MaterialTheme.typography.labelLarge)
+            }
+        }
+        Spacer(Modifier.size(53.dp, 4.dp).drawBehind {
+            val gap = 3.dp.toPx()
+            val segment = (size.width - 2f * gap) / 3f
+            if (segment <= 0f) return@drawBehind
+            repeat(3) { index ->
+                val order = if (layoutDirection == LayoutDirection.Ltr) index else 2 - index
+                val tint = lerp(ink.copy(alpha = .18f), ink, (amount - index).coerceIn(0f, 1f))
+                drawRoundRect(tint, Offset((segment + gap) * order, 0f), Size(segment, size.height),
+                    cornerRadius = CornerRadius(size.height / 2f))
+            }
+        })
     }
 }
 

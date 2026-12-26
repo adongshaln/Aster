@@ -11,6 +11,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.snap
@@ -70,6 +71,7 @@ import com.adong.adchat.media.*
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.media.*
 import com.adong.adchat.ui.theme.*
+import com.adong.adchat.ui.workspace.EmptyPortfolio
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -188,7 +190,8 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
             val focus = LocalFocusManager.current
             LaunchedEffect(phase, split) {
                 if (phase == MediaWorkspacePhase.Resolving || phase == MediaWorkspacePhase.Verification) {
-                    target.scrollToItem(if (split) 0 else if (queuedLinks.isEmpty()) 1 else 2)
+                    val index = if (split) 0 else if (queuedLinks.isEmpty()) 1 else 2
+                    if (motionEnabled) target.animateScrollToItem(index) else target.scrollToItem(index)
                 }
             }
             val editor: LazyListScope.() -> Unit = {
@@ -256,12 +259,14 @@ fun MediaDownloadScreen(vm: MediaDownloadViewModel, onOpenDrawer: () -> Unit) {
                         record = record,
                         selectionMode = selectionMode,
                         selected = isSelected,
-                        modifier = Modifier.animateItem(),
+                        modifier = if (motionEnabled) Modifier.animateItem() else Modifier,
                         onOpen = { vm.openDownload(record) },
                         onShare = { vm.shareDownload(record) },
                         onResolveSource = {
                             vm.acceptSharedText(record.sourceUrl)
-                            gifScope.launch { listState.animateScrollToItem(0) }
+                            gifScope.launch {
+                                if (motionEnabled) listState.animateScrollToItem(0) else listState.scrollToItem(0)
+                            }
                         },
                         onCopyLink = record.sourceUrl.takeIf(String::isNotBlank)?.let { url ->
                             {
@@ -616,7 +621,8 @@ private fun BilibiliHdAuthChip(
 
 @Composable
 private fun RemoteResolverCard(platform: MediaPlatform?, message: String, onCancel: () -> Unit) {
-    Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline)) {
+    Surface(modifier = Modifier.asterFlowBorder(true, AsterShape.card, platformColor(platform)),
+        color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline)) {
         Column(Modifier.padding(15.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(40.dp).clip(AsterShape.control).background(platformSoftColor(platform)), contentAlignment = Alignment.Center) {
@@ -650,7 +656,7 @@ private fun DouyinResolverCard(
     Surface(
         color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline),
         shadowElevation = if (verificationVisible) 4.dp else 0.dp,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().asterFlowBorder(!verificationVisible, AsterShape.card, Sage)
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -710,7 +716,8 @@ private fun ResolvedMediaCard(
     BackHandler(enabled = previewVisible) { previewVisible = false }
     LaunchedEffect(downloading) { if (downloading) previewVisible = false }
 
-    Surface(color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline), shadowElevation = 1.dp) {
+    Surface(modifier = Modifier.asterFlowBorder(downloading, AsterShape.card, platformColor(media.platform)),
+        color = Surface, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline), shadowElevation = 1.dp) {
         Column {
             AnimatedContent(
                 targetState = previewVisible,
@@ -847,21 +854,29 @@ private fun ResolvedMediaCard(
                 Spacer(Modifier.height(10.dp))
             }
 
-            Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
-                if (downloading) DownloadProgressSection(vm, onCancel)
+            val action = when {
+                downloading -> MediaAction.Transfer
+                alreadyDownloaded -> MediaAction.Open
+                else -> MediaAction.Download
+            }
+            AsterScene(action, "media-action", Modifier.fillMaxWidth()
+                .padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
+                .then(if (motionEnabled) Modifier.animateContentSize(AsterSpring.spatial()) else Modifier)) { shown ->
+                if (shown == MediaAction.Transfer) DownloadProgressSection(vm, onCancel, shown == action)
                 else Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
                     AsterPillButton(
                         text = "预览",
                         icon = Icons.Rounded.PlayArrow,
+                        enabled = shown == action,
                         onClick = { previewVisible = true },
-                        modifier = Modifier.weight(.4f).height(48.dp)
+                        modifier = Modifier.weight(.4f).heightIn(min = 48.dp)
                     )
                     AsterPillButton(
-                        text = if (alreadyDownloaded) "打开" else "下载",
-                        icon = if (alreadyDownloaded) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Download,
-                        primary = true,
-                        onClick = { if (alreadyDownloaded) downloadedRecord?.let(onOpenDownloaded) else onDownload() },
-                        modifier = Modifier.weight(.6f).height(48.dp)
+                        text = if (shown == MediaAction.Open) "打开" else "下载",
+                        icon = if (shown == MediaAction.Open) Icons.AutoMirrored.Rounded.OpenInNew else Icons.Rounded.Download,
+                        primary = true, enabled = shown == action,
+                        onClick = { if (shown == MediaAction.Open) downloadedRecord?.let(onOpenDownloaded) else onDownload() },
+                        modifier = Modifier.weight(.6f).heightIn(min = 48.dp)
                     )
                 }
             }
@@ -869,15 +884,17 @@ private fun ResolvedMediaCard(
     }
 }
 
+private enum class MediaAction { Download, Transfer, Open }
+
 @Composable
-private fun DownloadProgressSection(vm: MediaDownloadViewModel, onCancel: () -> Unit) {
+private fun DownloadProgressSection(vm: MediaDownloadViewModel, onCancel: () -> Unit, active: Boolean) {
     val progress by remember(vm) { derivedStateOf { vm.state.value.downloadProgress } }
     val savingToGallery by remember(vm) { derivedStateOf { vm.state.value.savingToGallery } }
-    DownloadProgressBlock(progress, savingToGallery, onCancel)
+    DownloadProgressBlock(progress, savingToGallery, onCancel, active)
 }
 
 @Composable
-private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGallery: Boolean, onCancel: () -> Unit) {
+private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGallery: Boolean, onCancel: () -> Unit, active: Boolean) {
     Column {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
@@ -904,7 +921,7 @@ private fun DownloadProgressBlock(progress: MediaDownloadProgress, savingToGalle
                 )
             }
             if (!savingToGallery) {
-                AsterIconButton(Icons.Rounded.Close, "取消", onCancel, tint = Danger)
+                AsterIconButton(Icons.Rounded.Close, "取消", onCancel, enabled = active, tint = Danger)
             }
         }
         Spacer(Modifier.height(9.dp))
@@ -998,11 +1015,7 @@ private fun DownloadSectionHeader(
 
 @Composable
 private fun EmptyDownloadHistory() {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 28.dp),
-        horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(Icons.Rounded.VideoLibrary, null, Modifier.size(32.dp), tint = AccentInk)
-        Text("保存的视频和 GIF 会显示在这里", color = MutedInk, style = MaterialTheme.typography.bodyMedium)
-    }
+    EmptyPortfolio(Icons.Rounded.VideoLibrary, "保存的视频和 GIF 会显示在这里")
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1028,10 +1041,13 @@ private fun DownloadHistoryItem(
     val gifFile = remember(record.filePath, isGif) {
         if (isGif) File(record.filePath).takeIf { it.isFile && it.length() > 0L } else null
     }
+    val motion = LocalAsterMotionEnabled.current
+    val tint by animateColorAsState(if (selectionMode && selected) AccentSoft else Surface,
+        AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "download-tint")
+    val line by animateColorAsState(if (selectionMode && selected) Accent.copy(alpha = .45f) else Hairline,
+        AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "download-border")
     Surface(
-        color = if (selectionMode && selected) AccentSoft else Surface,
-        shape = AsterShape.content,
-        border = BorderStroke(1.dp, if (selectionMode && selected) Accent.copy(alpha = 0.45f) else Hairline),
+        color = tint, shape = AsterShape.content, border = BorderStroke(1.dp, line),
         modifier = modifier
             .fillMaxWidth()
             .clip(AsterShape.content)
@@ -1254,7 +1270,7 @@ private fun PlatformDot(platform: MediaPlatform) {
 }
 
 @Composable
-private fun PlatformIcon(platform: MediaPlatform?, modifier: Modifier, tint: Color) {
+internal fun PlatformIcon(platform: MediaPlatform?, modifier: Modifier, tint: Color) {
     Icon(
         when (platform) {
             MediaPlatform.Douyin -> Icons.Rounded.MusicNote
@@ -1267,7 +1283,7 @@ private fun PlatformIcon(platform: MediaPlatform?, modifier: Modifier, tint: Col
 }
 
 @Composable
-private fun platformColor(platform: MediaPlatform?): Color = when (platform) {
+internal fun platformColor(platform: MediaPlatform?): Color = when (platform) {
     MediaPlatform.Douyin -> if (LocalThemeDark.current) Color(0xFF87C6AF) else Color(0xFF2F6F62)
     MediaPlatform.Twitter -> if (LocalThemeDark.current) Color(0xFFA9C1D5) else Color(0xFF3D586E)
     MediaPlatform.Bilibili -> if (LocalThemeDark.current) Color(0xFFF0A1B4) else Color(0xFFAC3D5A)
@@ -1276,7 +1292,7 @@ private fun platformColor(platform: MediaPlatform?): Color = when (platform) {
 }
 
 @Composable
-private fun platformSoftColor(platform: MediaPlatform?): Color = when (platform) {
+internal fun platformSoftColor(platform: MediaPlatform?): Color = when (platform) {
     MediaPlatform.Douyin -> if (LocalThemeDark.current) Color(0xFF20392F) else Color(0xFFE4F1EC)
     MediaPlatform.Twitter -> if (LocalThemeDark.current) Color(0xFF28343D) else Color(0xFFE8EEF3)
     MediaPlatform.Bilibili -> if (LocalThemeDark.current) Color(0xFF402830) else Color(0xFFF9E8ED)

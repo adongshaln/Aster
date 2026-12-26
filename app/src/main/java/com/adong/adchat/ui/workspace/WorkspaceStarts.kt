@@ -68,6 +68,8 @@ internal fun WorkspaceStarts(
     Box(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(28.dp),
         contentAlignment = Alignment.Center) {
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            PortfolioCover(if (library) Icons.Rounded.AutoStories else Icons.Rounded.FolderOpen,
+                Modifier.align(Alignment.CenterHorizontally).padding(bottom = 10.dp))
             Text(title, style = MaterialTheme.typography.headlineSmall, color = Ink)
             Text(hint, style = MaterialTheme.typography.bodyMedium, color = MutedInk)
             Spacer(Modifier.height(12.dp))

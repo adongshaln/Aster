@@ -103,9 +103,22 @@ internal fun WorkWriter(workspace: WorkspaceViewModel, detail: WorkDetail, onBac
                 val status = warning ?: workspace.draftStatus.label
                 val failed = workspace.draftStatus == DraftState.Error && warning == null
                 AsterScene(status, "work-draft-status", Modifier.weight(1f)) { value ->
-                    Text(value, color = if (value == DraftState.Error.label || warning != null) Danger else MutedInk,
-                        style = MaterialTheme.typography.labelMedium, modifier = Modifier.fillMaxWidth()
-                            .clickable(enabled = failed, onClick = workspace::retryWriting).padding(vertical = 10.dp))
+                    val saved = value == DraftState.Stored.label
+                    val retry = value == DraftState.Error.label
+                    val (stateIcon, tone) = when (value) {
+                        DraftState.Stored.label -> Icons.Rounded.CheckCircle to MutedInk
+                        DraftState.Pending.label -> Icons.Rounded.Schedule to MutedInk
+                        DraftState.Local.label -> Icons.Rounded.Description to MutedInk
+                        DraftState.Error.label -> Icons.Rounded.Refresh to Danger
+                        else -> Icons.Rounded.Info to Danger
+                    }
+                    Row(Modifier.fillMaxWidth()
+                        .then(if (failed && retry) Modifier.clickable(onClick = workspace::retryWriting) else Modifier)
+                        .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(stateIcon, null, Modifier.size(16.dp), tint = if (saved) Sage else tone)
+                        Text(value, color = tone, style = MaterialTheme.typography.labelMedium)
+                    }
                 }
                 Text("${draft.text.length} 字符", color = MutedInk, style = MaterialTheme.typography.labelMedium)
             }

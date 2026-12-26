@@ -210,8 +210,9 @@ internal fun QuickFind(
                 AsterIconButton(Icons.Rounded.Close, "关闭全局查找", { finish {} })
                 Text("全局查找", style = MaterialTheme.typography.titleLarge, color = Ink,
                     modifier = Modifier.weight(1f).padding(horizontal = 6.dp))
-                Text("仅在本机", color = MutedInk, style = MaterialTheme.typography.labelMedium,
-                    modifier = Modifier.padding(end = 12.dp))
+                Text("仅在本机", color = OnSageSoft, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.padding(end = 8.dp).background(SageSoft, AsterShape.pill)
+                        .padding(horizontal = 10.dp, vertical = 5.dp))
             }
             AsterTextField(query, { query = it.take(240) }, Modifier.fillMaxWidth().padding(horizontal = 18.dp)
                 .focusRequester(focus).testTag("global-query"), placeholder = "搜索内容或操作",
@@ -253,8 +254,11 @@ internal fun QuickFind(
                             .clip(AsterShape.content).clickable(role = Role.Button, enabled = !searching) { open(item) }
                             .padding(horizontal = 10.dp, vertical = 11.dp).testTag("find-${item.key}"),
                             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Box(Modifier.size(38.dp).background(SurfaceInset, AsterShape.control), contentAlignment = Alignment.Center) {
-                                Icon(item.action?.icon ?: category.icon, null, Modifier.size(20.dp), tint = AccentInk)
+                            val quick = category == FindGroup.Action
+                            Box(Modifier.size(38.dp).background(if (quick) AccentSoft else SurfaceInset, AsterShape.control),
+                                contentAlignment = Alignment.Center) {
+                                Icon(item.action?.icon ?: category.icon, null, Modifier.size(20.dp),
+                                    tint = if (quick) OnAccentSoft else Ink)
                             }
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                 Text(highlightFind(item.title, query), color = Ink, style = MaterialTheme.typography.titleSmall,

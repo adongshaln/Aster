@@ -1,5 +1,7 @@
 package com.adong.adchat.ui.screens
 
+import com.adong.adchat.ui.components.asterFlowBorder
+
 import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.compose.animation.*
@@ -167,7 +169,9 @@ private fun UpdateStatus(state: UpdateState, installationBlocked: Boolean) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Box(Modifier.size(42.dp).background(if (failed) DangerSoft else AccentSoft, CircleShape),
+        Box(Modifier.size(42.dp).background(if (failed) DangerSoft else AccentSoft, CircleShape)
+            .asterFlowBorder(phase == UpdatePhase.Checking || phase == UpdatePhase.Verifying ||
+                phase == UpdatePhase.Installing || phase == UpdatePhase.Downloading, CircleShape),
             contentAlignment = Alignment.Center) {
             Icon(icon, null, Modifier.size(23.dp), tint = if (failed) Danger else AccentInk)
         }

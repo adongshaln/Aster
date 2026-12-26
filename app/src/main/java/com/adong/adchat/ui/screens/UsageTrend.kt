@@ -4,13 +4,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.SwapVert
@@ -20,6 +19,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -89,7 +96,7 @@ internal fun UsageTrend(series: UsageTimeline, export: (UsageTimeline) -> Unit) 
     val current = entries.getOrNull(selected) ?: entries[last]
     val maximum = entries.maxOf { if (requests) it.requests else it.tokens }.coerceAtLeast(1L)
     Surface(Modifier.fillMaxWidth().testTag("usage-trend"), color = Surface,
-        contentColor = Ink, shape = AsterShape.content) {
+        contentColor = Ink, shape = AsterShape.card, border = BorderStroke(1.dp, Hairline)) {
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 AsterScene(requests, "usage-unit", Modifier.weight(1f)) { byCount ->
@@ -109,22 +116,44 @@ internal fun UsageTrend(series: UsageTimeline, export: (UsageTimeline) -> Unit) 
                         val magnitude = if (requests) bucket.requests else bucket.tokens
                         val fraction by animateFloatAsState(magnitude.toFloat() / maximum,
                             AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "usage-height")
-                        val fill by animateColorAsState(if (active) AccentInk else MutedInk.copy(alpha = .58f),
+                        val unknown = !requests && bucket.requests > 0L && bucket.reported == 0L
+                        val fill by animateColorAsState(when {
+                            active -> AccentInk
+                            magnitude == 0L && !unknown -> Hairline
+                            else -> MutedInk.copy(alpha = .58f)
+                        },
                             AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "usage-tint")
                         val emphasis by animateColorAsState(if (active) AccentSoft else Surface,
                             AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "usage-selection")
                         Column(Modifier.width(width).testTag("usage-slot-$i").clip(AsterShape.control)
-                            .background(emphasis).selectable(active, role = Role.Tab) { selected = i }
+                            .drawBehind { drawRect(emphasis) }.selectable(active, role = Role.Tab) { selected = i }
                             .semantics(mergeDescendants = true) {
                                 contentDescription = "${bucket.description}，${bucket.status()}"
                             }.padding(vertical = 8.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Box(Modifier.width(18.dp).height(76.dp), contentAlignment = Alignment.BottomCenter) {
-                                val height = if (magnitude == 0L) 2.dp else (76.dp * fraction.coerceIn(0f, 1f)).coerceAtLeast(5.dp)
-                                Box(Modifier.fillMaxWidth().height(height).background(
-                                    if (magnitude > 0L || active) fill else Hairline, RoundedCornerShape(5.dp)))
-                            }
+                            // Animate the drawing only: the chart and its touch targets never remeasure.
+                            val ring by animateFloatAsState(if (unknown) 1f else 0f,
+                                AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "usage-unknown")
+                            Spacer(Modifier.size(18.dp, 76.dp).drawWithCache {
+                                val wash = Brush.horizontalGradient(listOf(Color.White.copy(alpha = .18f), Color.Transparent))
+                                val rim = Stroke(1.7.dp.toPx())
+                                val baseline = 2.dp.toPx()
+                                val minimum = 5.dp.toPx()
+                                val radius = 5.dp.toPx()
+                                onDrawBehind {
+                                    val value = fraction.coerceIn(0f, 1f)
+                                    val amount = if (value > 0f) (size.height * value).coerceAtLeast(minimum) else baseline
+                                    val origin = Offset(0f, size.height - amount)
+                                    val extent = Size(size.width, amount)
+                                    val corner = CornerRadius(minOf(radius, amount * .5f))
+                                    val opacity = 1f - ring.coerceIn(0f, 1f)
+                                    drawRoundRect(fill, origin, extent, corner, alpha = opacity)
+                                    drawRoundRect(wash, origin, extent, corner, alpha = opacity)
+                                    if (ring > 0f) drawCircle(fill, 3.dp.toPx(), Offset(center.x, size.height - 5.dp.toPx()),
+                                        alpha = ring.coerceIn(0f, 1f), style = rim)
+                                }
+                            })
                             Text(bucket.label, color = if (active) AccentInk else MutedInk, style = MaterialTheme.typography.labelMedium)
                         }
                     }

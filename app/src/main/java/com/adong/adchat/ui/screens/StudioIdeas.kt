@@ -1,6 +1,9 @@
 package com.adong.adchat.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.border
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -18,6 +21,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.data.StudioDraft
@@ -64,6 +68,15 @@ private fun Landscape(index: Int, modifier: Modifier) {
                 .94f to .42f, 1f to .33f)
         }
         drawRect(Color(if (index == 2) 0xFF5B6C90 else 0xFFCFD6BC), Offset(0f, h * .63f), Size(w, .37f * h))
+        // Reflected light on the water, clipped behind the near shore.
+        if (index != 1) repeat(8) { i ->
+            val dx = ((i * 7 % 5) - 2) * .023f
+            val x = ((if (index == 2) .32f else .66f) + dx) * w
+            val y = h * (.65f + i * .032f)
+            val half = w * (.024f + (i * 3 % 7) * .008f)
+            drawLine(Color(0xFFFFF2CD).copy(alpha = .56f - i * .05f),
+                Offset(x - half, y), Offset(x + half, y), h * .009f)
+        }
         if (index == 0) {
             drawRect(Color(0xFFFFF4DF), Offset(w * .24f, h * .31f), Size(w * .054f, h * .39f))
             drawRect(Color(0xFFA04C35), Offset(w * .23f, h * .27f), Size(w * .074f, h * .07f))
@@ -93,11 +106,15 @@ private fun Landscape(index: Int, modifier: Modifier) {
 internal fun StudioIdeas(onUse: (StudioDraft) -> Unit) {
     Row(Modifier.fillMaxWidth().testTag("studio-ideas"), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         ideas.forEachIndexed { index, idea ->
+            val press = remember { MutableInteractionSource() }
             Column(Modifier.weight(1f).clip(AsterShape.control)
-                .clickable(role = Role.Button, onClickLabel = "使用示例", onClick = rememberAsterClick({ onUse(idea.draft) }))
-                .padding(bottom = 6.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                Landscape(index, Modifier.fillMaxWidth().height(56.dp))
-                Text(idea.name, color = MutedInk, style = MaterialTheme.typography.labelMedium,
+                .clickable(interactionSource = press, indication = ripple(), role = Role.Button,
+                    onClickLabel = "使用示例", onClick = rememberAsterClick({ onUse(idea.draft) }))
+                .appleSpringPressable(pressedScale = .955f, interactionSource = press)
+                .background(Surface, AsterShape.control).border(1.dp, Hairline, AsterShape.control)
+                .padding(4.dp).padding(bottom = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Landscape(index, Modifier.fillMaxWidth().height(62.dp))
+                Text(idea.name, color = Ink, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
                     modifier = Modifier.align(Alignment.CenterHorizontally))
             }
         }
@@ -126,15 +143,33 @@ internal fun StudioRecipes(
         var incoming by remember { mutableStateOf<StudioDraft?>(null) }
         val closeWithIdea = rememberSheetAction { incoming?.let { dismiss(); use(it) } }
         StudioIdeas { incoming = it; closeWithIdea() }
+        val motion = LocalAsterMotionEnabled.current
         AsterReveal(shelf.saved.isNotEmpty(), label = "studio-presets") {
-            Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth()
+                .then(if (motion) Modifier.animateContentSize(AsterSpring.spatial()) else Modifier)) {
                 AsterSectionLabel("我的配方")
                 shelf.saved.forEach { item ->
                     key(item) {
                         HorizontalDivider(color = Hairline)
+                        val press = remember { MutableInteractionSource() }
                         Row(Modifier.fillMaxWidth().clip(AsterShape.control)
-                            .clickable(role = Role.Button, onClick = rememberSheetAction { dismiss(); use(item) })
-                            .padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            .clickable(interactionSource = press, indication = ripple(), role = Role.Button,
+                                onClick = rememberSheetAction { dismiss(); use(item) })
+                            .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            val format = when (item.ratio) {
+                                "3:2" -> Modifier.size(32.dp, 21.dp)
+                                "2:3" -> Modifier.size(21.dp, 32.dp)
+                                else -> Modifier.size(26.dp)
+                            }
+                            val tint = if (item == current) AccentInk else MutedInk
+                            Box(Modifier.size(42.dp).appleSpringPressable(.92f, interactionSource = press),
+                                contentAlignment = Alignment.Center) {
+                                Box(format.background(if (item == current) AccentSoft else SurfaceInset, AsterShape.icon)
+                                    .border(1.dp, tint.copy(alpha = .55f), AsterShape.icon), contentAlignment = Alignment.Center) {
+                                    if (item == current) Icon(Icons.Rounded.Check, null, Modifier.size(15.dp), tint = tint)
+                                }
+                            }
+                            Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                                 Text(item.prompt, color = Ink, style = MaterialTheme.typography.bodyMedium,
                                     maxLines = 3, overflow = TextOverflow.Ellipsis)

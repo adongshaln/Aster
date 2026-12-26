@@ -32,6 +32,7 @@ import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -39,6 +40,7 @@ import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyColumn
@@ -100,6 +102,7 @@ import com.adong.adchat.ui.components.QuickModelSwitcher
 import com.adong.adchat.ui.components.RouteKind
 import com.adong.adchat.ui.components.*
 import com.adong.adchat.ui.theme.*
+import com.adong.adchat.ui.workspace.EmptyPortfolio
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -322,11 +325,15 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
     }
     val results: LazyListScope.() -> Unit = {
         items(activeTasks, key = { "generation:${it.id}" }) { task ->
-            GenerationStatus(task, onStop = { vm.stopImageGeneration(task.id) })
+            Box(if (animated) Modifier.animateItem() else Modifier) {
+                GenerationStatus(task, onStop = { vm.stopImageGeneration(task.id) })
+            }
         }
         items(vm.failedImageTasks, key = { "failed:${it.task.id}" }) { failure ->
-            ImageFailureCard(failure, onRetry = { retryCandidate = failure },
-                onDismiss = { vm.dismissFailedImageTask(failure.task.id) })
+            Box(if (animated) Modifier.animateItem() else Modifier) {
+                ImageFailureCard(failure, onRetry = { retryCandidate = failure },
+                    onDismiss = { vm.dismissFailedImageTask(failure.task.id) })
+            }
         }
         if (vm.images.isEmpty()) {
             item(key = "empty-gallery") { EmptyGallery() }
@@ -367,7 +374,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                             collection = collection,
                             expanded = entry.expanded,
                             saveStatus = seriesSaveProgress[collection.seriesId],
-                            modifier = Modifier.animateItem(),
+                            modifier = if (animated) Modifier.animateItem() else Modifier,
                             onToggleExpand = {
                                 expandedSeriesIds = if (entry.expanded) {
                                     expandedSeriesIds - collection.seriesId
@@ -382,7 +389,7 @@ fun DrawScreen(vm: MainViewModel, onOpenDrawer: () -> Unit, onOpenSettings: () -
                         val image = entry.image
                         ArtworkCard(
                             image = image,
-                            modifier = Modifier.animateItem(),
+                            modifier = if (animated) Modifier.animateItem() else Modifier,
                             onPreview = { rect -> selectedArtwork = image to rect },
                             onSave = { vm.saveImageToGallery(image) },
                             onShare = {
@@ -998,10 +1005,11 @@ private fun GenerationStatus(task: ImageTaskUiState, onStop: () -> Unit) {
     val seconds = elapsedMs / 1000
     val elapsed = String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
     Surface(
+        modifier = Modifier.asterFlowBorder(true, AsterShape.card),
         color = AccentSoft,
         contentColor = Ink,
-        shape = AsterShape.control,
-        border = BorderStroke(1.dp, Accent.copy(alpha = 0.28f))
+        shape = AsterShape.card,
+        border = BorderStroke(1.dp, Accent.copy(alpha = 0.24f))
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1011,7 +1019,10 @@ private fun GenerationStatus(task: ImageTaskUiState, onStop: () -> Unit) {
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
                     Text(task.title, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("$title · $elapsed", color = AccentInk, style = MaterialTheme.typography.labelMedium)
+                    AsterScene(phase to title, "generation-stage", identity = { it.first }) { stage ->
+                        Text("${stage.second} · $elapsed", color = AccentInk, style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.fillMaxWidth())
+                    }
                     Text(task.model, color = MutedInk, style = MaterialTheme.typography.labelSmall,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -1149,6 +1160,10 @@ private fun CanvasChoiceCard(value: String, label: String, selected: Boolean, on
     val motionEnabled = LocalAsterMotionEnabled.current
     val interaction = remember { MutableInteractionSource() }
     val handleClick = rememberAsterClick(onClick)
+    val sizeScale by animateFloatAsState(if (selected) 1f else .85f,
+        AsterSpring.motion(motionEnabled) { AsterSpring.jelly() }, label = "canvas-ratio")
+    val frameColor by animateColorAsState(if (selected) Accent else SurfaceInset,
+        AsterSpring.motion(motionEnabled) { AsterSpring.editorial() }, label = "canvas-choice")
     val container by animateColorAsState(
         targetValue = if (selected) AccentSoft else Canvas,
         animationSpec = if (motionEnabled) AsterSpring.editorial() else snap(),
@@ -1174,7 +1189,11 @@ private fun CanvasChoiceCard(value: String, label: String, selected: Boolean, on
                     "2:3" -> Modifier.width(24.dp).height(34.dp)
                     else -> Modifier.size(30.dp)
                 }
-                Box(frame.clip(RoundedCornerShape(5.dp)).background(if (selected) Accent else SurfaceInset))
+                Box(frame.graphicsLayer {
+                    scaleX = sizeScale
+                    scaleY = sizeScale
+                }.clip(RoundedCornerShape(5.dp)).background(frameColor)
+                    .border(1.dp, Hairline.copy(alpha = .65f), RoundedCornerShape(5.dp)))
                 if (selected) {
                     AsterCheckCircle(
                         selected = true,
@@ -1192,7 +1211,7 @@ private fun CanvasChoiceCard(value: String, label: String, selected: Boolean, on
 
 @Composable
 private fun EmptyGallery() {
-    AsterEmptyState(Icons.Rounded.Collections, "留一处空间，给你的作品", "生成的图片与翻译作品会保存在这里")
+    EmptyPortfolio(Icons.Rounded.Collections, "生成的图片与翻译作品会保存在这里", "留一处空间，给你的作品")
 }
 
 @Composable
@@ -1213,6 +1232,12 @@ private fun MangaArtworkSeriesCard(
     val first = collection.images.first()
     val cardInteraction = remember { MutableInteractionSource() }
     val toggleExpand = rememberAsterClick(onToggleExpand)
+    val pressed by cardInteraction.collectIsPressedAsState()
+    val fan by animateFloatAsState(
+        targetValue = if (expanded || pressed) 0f else 1f,
+        animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.jelly() },
+        label = "series-fan"
+    )
     val saving = saveStatus?.startsWith("保存中") == true
     val saved = saveStatus?.startsWith("已保存") == true
     Surface(
@@ -1221,6 +1246,7 @@ private fun MangaArtworkSeriesCard(
         border = BorderStroke(1.dp, Hairline),
         modifier = modifier
             .fillMaxWidth()
+            .asterFlowBorder(saving, AsterShape.editor)
             .appleSpringPressable(pressedScale = 0.988f, enableHaptics = false, interactionSource = cardInteraction)
             .clickable(interactionSource = cardInteraction, indication = null, onClick = toggleExpand)
     ) {
@@ -1268,15 +1294,26 @@ private fun MangaArtworkSeriesCard(
                 val previewImages = remember(collection.images) { collection.images.take(4) }
                 val overflowCount = (collection.images.size - 4).coerceAtLeast(0)
                 Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 13.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth().height(148.dp).clip(RoundedCornerShape(18.dp)),
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
+                    // Offset the real page thumbnails inside a fixed viewport. All pages
+                    // remain one expand target, and no bitmap is duplicated while fanning.
+                    BoxWithConstraints(Modifier.fillMaxWidth().height(156.dp).padding(horizontal = 10.dp, vertical = 9.dp)) {
+                        val count = previewImages.size
+                        val overlap = minOf(17.dp, maxWidth / (count * 4))
+                        val cardWidth = (maxWidth + overlap * (count - 1)) / count
+                        val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                         previewImages.forEachIndexed { index, image ->
                             val thumbModel = rememberThumbImageRequest(image.source, maxPx = 480)
                             val showOverflow = index == 3 && overflowCount > 0
+                            val distance = index - (count - 1) * .5f
                             Box(
-                                Modifier.weight(1f).fillMaxHeight().background(SurfaceInset),
+                                Modifier.offset(x = (cardWidth - overlap) * index)
+                                    .width(cardWidth).fillMaxHeight()
+                                    .graphicsLayer {
+                                        rotationZ = distance * (if (rtl) -3.8f else 3.8f) * fan
+                                        translationY = abs(distance) * 2.dp.toPx() * fan
+                                    }
+                                    .border(2.dp, Surface, AsterShape.control)
+                                    .clip(AsterShape.control).background(SurfaceInset),
                                 contentAlignment = Alignment.Center
                             ) {
                                 AsyncImage(
@@ -1357,7 +1394,7 @@ private fun ArtworkCard(
         color = Surface,
         shape = RoundedCornerShape(24.dp),
         border = BorderStroke(1.dp, Hairline.copy(alpha = 0.85f)),
-        modifier = modifier
+        modifier = modifier.asterFlowBorder(fetchingOriginal, AsterShape.editor)
     ) {
         Column {
             BoxWithConstraints(Modifier.fillMaxWidth()) {

@@ -184,7 +184,7 @@ fun AsterIconButton(
             imageVector = icon,
             contentDescription = contentDescription,
             modifier = Modifier.appleSpringPressable(
-                pressedScale = 0.96f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource
+                pressedScale = 0.925f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource
             ),
             tint = if (enabled) tint else MutedInk.copy(alpha = 0.38f)
         )
@@ -229,7 +229,7 @@ fun AsterPrimaryButton(
             color = containerColor,
             contentColor = if (enabled) OnInk else MutedInk,
             shape = AsterShape.card,
-            border = null,
+            border = if (enabled) BorderStroke(1.dp, OnInk.copy(alpha = .11f)) else null,
             shadowElevation = elevation.coerceAtLeast(0.dp),
             modifier = Modifier.appleSpringPressable(
                 pressedScale = 0.96f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource
@@ -261,58 +261,28 @@ fun AsterSegmentedControl(
     if (labels.isEmpty()) return
     val selection = selectedIndex.coerceIn(labels.indices)
     val motionEnabled = LocalAsterMotionEnabled.current
-    val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     val transition = updateTransition(selection, label = "segment-selection")
     // Leading and trailing edges respond at different speeds, then reunite at rest.
     val start by transition.animateFloat(
         transitionSpec = {
-            if (targetState < initialState) AsterSpring.snappy() else AsterSpring.releaseVertical()
+            if (!motionEnabled) snap() else if (targetState < initialState) AsterSpring.press() else AsterSpring.releaseVertical()
         },
         label = "segment-start"
     ) { it.toFloat() }
     val end by transition.animateFloat(
         transitionSpec = {
-            if (targetState > initialState) AsterSpring.snappy() else AsterSpring.releaseVertical()
+            if (!motionEnabled) snap() else if (targetState > initialState) AsterSpring.press() else AsterSpring.releaseVertical()
         },
         label = "segment-end"
     ) { it.toFloat() }
-    BoxWithConstraints(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(SurfaceInset)
-            .selectableGroup()
-            .padding(4.dp)
+    Box(
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+            .background(SurfaceInset).selectableGroup().padding(4.dp)
+            .liquidSelection(labels.size, Surface, Hairline, Accent,
+                start = { if (motionEnabled) start else selection.toFloat() },
+                end = { if (motionEnabled) end else selection.toFloat() })
     ) {
         val gap = 4.dp
-        val itemWidth = ((maxWidth - gap * (labels.size - 1)) / labels.size).coerceAtLeast(1.dp)
-        val stridePx = with(LocalDensity.current) { (itemWidth + gap).toPx() }
-        val itemWidthPx = with(LocalDensity.current) { itemWidth.toPx() }
-        val insetPx = with(LocalDensity.current) { 4.dp.toPx() }
-        Box(Modifier.matchParentSize()) {
-            Surface(
-                color = Surface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(0.8.dp, Hairline.copy(alpha = 0.85f)),
-                shadowElevation = 2.dp,
-                modifier = Modifier
-                    .width(itemWidth)
-                    .fillMaxHeight()
-                    .graphicsLayer {
-                        val startPosition = if (motionEnabled) start else selection.toFloat()
-                        val endPosition = if (motionEnabled) end else selection.toFloat()
-                        val position = ((startPosition + endPosition) * 0.5f)
-                            .coerceIn(0f, labels.lastIndex.toFloat())
-                        val edgeRoom = minOf(position, labels.lastIndex - position) * stridePx + insetPx
-                        val stretch = (1f + (endPosition - startPosition) * stridePx / itemWidthPx)
-                            .coerceIn(0.94f, minOf(1.16f, 1f + 2f * edgeRoom / itemWidthPx))
-                        translationX = position * stridePx * (if (rtl) -1f else 1f)
-                        scaleX = stretch
-                        scaleY = 1f - (stretch - 1f) * 0.18f
-                        transformOrigin = TransformOrigin.Center
-                    }
-            ) {}
-        }
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             labels.forEachIndexed { index, label ->
                 val selected = index == selection

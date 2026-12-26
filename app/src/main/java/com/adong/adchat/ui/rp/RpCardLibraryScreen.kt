@@ -112,14 +112,16 @@ internal fun RpCardDeskHost(vm: RpViewModel) {
                         val existing = remember { desk.editingSession }
                         val value = desk.editor ?: last[0] ?: return@AnimatedContent
                         SideEffect { last[0] = value }
-                        RpCardEditor(
-                            config = value, onChange = desk::change, userName = vm.cachedUserName,
-                            editingSession = existing, onSave = { desk.save(vm) }, onStart = { desk.save(vm, play = true) },
-                            onBack = desk::back, onImport = ::chooseImport, draftStatus = desk.status,
-                            onExport = { desk.prepareExport { exporter.launch(it) } },
-                            onSaveCopy = { desk.save(vm, copy = true) },
-                            onDiscard = { confirm = ConfirmCardAction.Discard }
-                        )
+                        Box(Modifier.fillMaxSize().then(pageFold(10f))) {
+                            RpCardEditor(
+                                config = value, onChange = desk::change, userName = vm.cachedUserName,
+                                editingSession = existing, onSave = { desk.save(vm) }, onStart = { desk.save(vm, play = true) },
+                                onBack = desk::back, onImport = ::chooseImport, draftStatus = desk.status,
+                                onExport = { desk.prepareExport { exporter.launch(it) } },
+                                onSaveCopy = { desk.save(vm, copy = true) },
+                                onDiscard = { confirm = ConfirmCardAction.Discard }
+                            )
+                        }
                     }
                 }
                 SnackbarHost(messages, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(12.dp))
@@ -192,9 +194,9 @@ private fun RpCardLibraryScreen(
                         showClearButton = true, leadingIcon = { Icon(Icons.Rounded.Search, null, tint = MutedInk) }
                     )
                     if (desk.cards.isEmpty() && desk.unsaved == null) {
-                        Column(Modifier.fillMaxWidth().padding(top = 36.dp, bottom = 10.dp),
+                        Column(Modifier.fillMaxWidth().padding(top = 12.dp, bottom = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Icon(Icons.Rounded.AutoStories, null, tint = AccentInk, modifier = Modifier.size(36.dp))
+                            StoryFolio(Modifier.size(148.dp, 90.dp))
                             Text("写下第一个角色", style = MaterialTheme.typography.headlineMedium.copy(fontFamily = FontFamily.Serif),
                                 color = Ink)
                             Text("从一段人物描述或一句开场白开始。同一张角色卡可以开启多段独立的剧情。",

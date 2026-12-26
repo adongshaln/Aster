@@ -65,7 +65,7 @@ internal fun AsterPanel(
             ) {
                 val size = if (fullScreen) Modifier.fillMaxSize()
                     else Modifier.widthIn(max = 700.dp).heightIn(max = 860.dp).fillMaxSize()
-                Surface(size,
+                Surface(size.then(pageFold(7f, vertical = true)),
                     shape = if (fullScreen) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                     color = Canvas, contentColor = Ink, border = if (fullScreen) null else BorderStroke(1.dp, Hairline)) {
                     Box(if (fullScreen) Modifier else Modifier.navigationBarsPadding()) { content(::finish) }

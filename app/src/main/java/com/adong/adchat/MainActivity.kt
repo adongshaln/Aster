@@ -196,36 +196,38 @@ class MainActivity : ComponentActivity() {
                 LocalUpdater provides updater
             ) {
                 AsterTheme(themeMode = themeMode, themeFamily = themeFamily) {
-                    AsterApp(
-                        vm = viewModel,
-                        incomingMediaText = pendingMediaShare,
-                        incomingStream = pendingStream,
-                        onMediaTextConsumed = {
-                            pendingMediaShare = null
-                            pendingStream = null
-                            clearSharedMediaIntent(intent)
-                        },
-                        mediaHistoryRequest = pendingMediaHistory,
-                        onMediaHistoryConsumed = {
-                            pendingMediaHistory = null
-                            clearMediaHistoryIntent(intent)
-                        },
-                        findRequested = pendingFind,
-                        onFindConsumed = { pendingFind = false },
-                        openIslandSettings = pendingIslandSettings,
-                        onIslandSettingsConsumed = {
-                            pendingIslandSettings = false
-                            if (intent?.action == IslandService.ACTION_OPEN_SETTINGS) intent.action = null
-                        },
-                        islandChatHandoff = pendingIslandChats.firstOrNull(),
-                        onIslandChatHandoffConsumed = {
-                            pendingIslandChats.removeFirstOrNull()?.let { IslandChatTransfers.finish(it.token) }
-                            if (pendingIslandChats.isEmpty() && intent?.action == IslandService.ACTION_CONTINUE_IN_CHAT) {
-                                intent.action = null
-                                intent.removeExtra(IslandService.EXTRA_CHAT_TRANSFER)
+                    com.adong.adchat.ui.theme.ThemeMirrorHost(protected) {
+                        AsterApp(
+                            vm = viewModel,
+                            incomingMediaText = pendingMediaShare,
+                            incomingStream = pendingStream,
+                            onMediaTextConsumed = {
+                                pendingMediaShare = null
+                                pendingStream = null
+                                clearSharedMediaIntent(intent)
+                            },
+                            mediaHistoryRequest = pendingMediaHistory,
+                            onMediaHistoryConsumed = {
+                                pendingMediaHistory = null
+                                clearMediaHistoryIntent(intent)
+                            },
+                            findRequested = pendingFind,
+                            onFindConsumed = { pendingFind = false },
+                            openIslandSettings = pendingIslandSettings,
+                            onIslandSettingsConsumed = {
+                                pendingIslandSettings = false
+                                if (intent?.action == IslandService.ACTION_OPEN_SETTINGS) intent.action = null
+                            },
+                            islandChatHandoff = pendingIslandChats.firstOrNull(),
+                            onIslandChatHandoffConsumed = {
+                                pendingIslandChats.removeFirstOrNull()?.let { IslandChatTransfers.finish(it.token) }
+                                if (pendingIslandChats.isEmpty() && intent?.action == IslandService.ACTION_CONTINUE_IN_CHAT) {
+                                    intent.action = null
+                                    intent.removeExtra(IslandService.EXTRA_CHAT_TRANSFER)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
             }
         }
@@ -767,6 +769,11 @@ private fun AsterApp(
                 modifier = Modifier.graphicsLayer {
                     val progress = if (motionEnabled) drawerMotion.fraction else 0f
                     translationX = stageShiftPx * progress
+                    // Follow the gesture continuously, returning flat at both anchors.
+                    val lift = 4f * progress * (1f - progress)
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(if (rtl) 0f else 1f, .5f)
+                    cameraDistance = maxOf(1f, size.width, size.height) * 2.6f
+                    rotationY = lift * (if (rtl) 4.5f else -4.5f)
                     val radius = 24.dp * progress
                     if (radius > 0.dp) {
                         shape = RoundedCornerShape(radius)
@@ -860,7 +867,7 @@ private fun AsterApp(
                                 )
                             } else {
                                 zIndexHolder.current += 1f
-                                val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                                val direction = if ((targetState.ordinal > initialState.ordinal) != rtl) 1 else -1
                                 val enter = if (motionEnabled) {
                                     fadeIn(AsterSpring.editorial()) +
                                         slideInHorizontally(AsterSpring.spatial()) { width ->
@@ -882,6 +889,7 @@ private fun AsterApp(
                             }
                         }
                     ) { target ->
+                        val hinge = pageFold(if (predictiveBackCommitActive) 0f else 9f)
                         val pageBackground = asterPageBackgroundColor()
                         val readingPage = target == AppPage.Chat || target == AppPage.Rp
                         val pageBottomPadding = if (readingPage) 0.dp else bottomInset
@@ -891,6 +899,7 @@ private fun AsterApp(
                             Modifier.widthIn(max = if (readingPage) 900.dp else 1280.dp).fillMaxSize()
                                 .padding(bottom = pageBottomPadding)
                                 .consumeWindowInsets(PaddingValues(bottom = pageBottomPadding))
+                                .then(hinge)
                                 .graphicsLayer {
                                     val p = if (motionEnabled && receivesPredictiveBackLayer) {
                                         pageBackProgress.value.coerceIn(0f, 1f)
@@ -1375,7 +1384,8 @@ private fun buildDrawerListModel(
 private fun DrawerWorkspaceEntry(page: AppPage, selected: Boolean, onNavigate: (AppPage) -> Unit, modifier: Modifier) {
     val interaction = remember(page) { MutableInteractionSource() }
     val motionEnabled = LocalAsterMotionEnabled.current
-    val fill = if (selected) AccentSoft else Color.Transparent
+    val fill by animateColorAsState(if (selected) AccentSoft else Color.Transparent,
+        AsterSpring.motion(motionEnabled) { AsterSpring.snappy() }, label = "drawer-destination")
     val tint = if (selected) AccentInk else Ink
     val compact = LocalDensity.current.fontScale > 1.15f
     Surface(

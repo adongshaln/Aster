@@ -1,7 +1,6 @@
 package com.adong.adchat.ui.components
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -9,16 +8,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.adong.adchat.ui.theme.*
 
-/**
- * Aster v4.0 — Claude App 极简无框顶栏
- * 去掉上版多余的胶囊底框与圆点，保持顶栏纯粹通透，同时赋予模型切换行果冻按压与阻尼宽度自适应。
- */
 @Composable
 fun ConversationHeader(
     title: String,
@@ -67,10 +64,7 @@ fun ConversationHeader(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (needsConnection) {
-                        Icon(Icons.Rounded.AddLink, null, Modifier.size(16.dp), tint = AccentInk)
-                        Spacer(Modifier.width(4.dp))
-                        Text(model, modifier = Modifier.weight(1f, fill = false), color = AccentInk,
-                            style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        ConnectionStatus(model, Modifier.weight(1f, fill = false))
                     } else if (!modelUnavailable && model.isNotBlank()) {
                         AsterModelCombineLabel(
                             modelId = model,
@@ -101,5 +95,27 @@ fun ConversationHeader(
         }
 
         actions()
+    }
+}
+
+/** Keep the search and new-chat touch targets intact, even with a task indicator or large type. */
+@Composable
+private fun ConnectionStatus(model: String, modifier: Modifier) {
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    val fullWidth = measurer.measure(model, style, maxLines = 1).size.width
+    val iconWidth = with(density) { 20.dp.roundToPx() }
+    BoxWithConstraints(modifier) {
+        val showIcon = constraints.maxWidth >= fullWidth + iconWidth
+        val fits = constraints.maxWidth >= fullWidth
+        val label = if (!fits && model == "未连接模型") "未连接" else model
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (showIcon) {
+                Icon(Icons.Rounded.AddLink, null, Modifier.size(16.dp), tint = AccentInk)
+                Spacer(Modifier.width(4.dp))
+            }
+            Text(label, color = AccentInk, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }

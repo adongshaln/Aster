@@ -79,6 +79,12 @@ internal class IslandJellyBody {
         private set
     var contourWave = 0f
         private set
+    /** The drop underneath the lens stretches the sheet between two wider shoulders. */
+    var dropDepth = 0f
+        private set
+    /** Physical extent of the unfurling sheet, independent of elapsed time and direction. */
+    var edgeTravel = 0f
+        private set
     val expandedBorderScale: Float get() = borderWeightScale
     val seedRadius: Float get() = coreRadius
 
@@ -182,6 +188,12 @@ internal class IslandJellyBody {
         val widthFraction = ((w - seed) / travelW).coerceIn(0f, 1f)
         heightProgress = ((h - seed) / travelH).coerceIn(0f, 1f)
         progress = ((w - seed) / travelW + (h - seed) / travelH) / 2f
+        // Drive both effects from geometry so a reversal retraces the same seam. A keyboard
+        // resize or a growing answer keeps full width and must not replay the entrance.
+        val opening = smooth(0f, 0.22f, widthFraction)
+        dropDepth = if (fullScreenMode) 0f else coreRadius * 0.72f * opening *
+            (1f - smooth(0.26f, 0.80f, widthFraction)) * (1f - smooth(0.18f, 0.65f, heightProgress))
+        edgeTravel = widthFraction + (1f - widthFraction) * heightProgress * 0.36f
         val seedTop = centerY - coreRadius
         // Clear the camera ring within the first ~8 core radii of vertical drop so later card-height
         // expansions (e.g. compact prompt -> answer stream) keep the top edge anchored without jumping.
