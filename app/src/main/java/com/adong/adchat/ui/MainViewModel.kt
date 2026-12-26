@@ -101,7 +101,6 @@ data class ConnectionUiState(
 )
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
-    internal val superMode = com.adong.adchat.supermode.SuperStore(application)
     private val store = ConfigStore(application)
     private val repository = ApiRepository(skillLoader = SkillRuntime.persistent(application))
     private val conversationStore = ConversationStore(application)
@@ -858,8 +857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         draftAttachments: List<ChatImageAttachment> = emptyList()
     ): ContextUsageInput = ContextUsageInput(
         profile = turnProfile,
-        systemPrompt = listOf(appConfig.systemPrompt, projectPrompt(),
-            superMode.forChat(draft, isTemporaryChat, activeProject != null)).filter(String::isNotBlank).joinToString("\n\n"),
+        systemPrompt = listOf(appConfig.systemPrompt, projectPrompt()).filter(String::isNotBlank).joinToString("\n\n"),
         messages = messages.toList(),
         draft = withTurnReferences(draft, turn.selected),
         draftAttachments = draftAttachments.toList(),
@@ -1621,7 +1619,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val systemPrompt = listOf(
             appConfig.systemPrompt,
             projectContext,
-            if (fromComposer) superMode.forChat(text, temporary, project != null) else "",
             NARRATIVE_NAME_MARK_INSTRUCTION,
             COVER_IMAGE_INSTRUCTION.takeIf { profile.webSearchEnabled }.orEmpty()
         ).filter(String::isNotBlank).joinToString("\n\n")

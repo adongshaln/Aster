@@ -407,12 +407,10 @@ private fun SettingsHome(
         else destinations.filter { it != SettingsDestination.Home && it.matches(query) }
     }
     val motionEnabled = LocalAsterMotionEnabled.current
-    val localContext = LocalContext.current
     fun navigate(target: SettingsDestination) {
         focusManager.clearFocus()
         keyboard?.hide()
         when (target) {
-            SettingsDestination.SuperMode -> localContext.startActivity(com.adong.adchat.supermode.SuperModeActivity.intent(localContext))
             SettingsDestination.Skills -> showSkills = true
             SettingsDestination.Updates -> updater?.open()
             else -> destination = target
@@ -574,7 +572,6 @@ private fun SettingsHome(
                                             item {
                                                 SettingsNavigationGroup(listOf(
                                                     SettingsDestination.Appearance to settingsSummary(SettingsDestination.Appearance, vm),
-                                                    SettingsDestination.SuperMode to "记忆、购物代办、上班提醒和主动建议",
                                                     SettingsDestination.Assistant to settingsSummary(SettingsDestination.Assistant, vm),
                                                     SettingsDestination.Island to "文字处理、网页阅读与媒体下载",
                                                     SettingsDestination.Skills to "安装与管理助手技能"
@@ -769,7 +766,7 @@ private fun SettingsHome(
                                         item { SettingsActionRow("导入配置", "把 JSON 中的服务追加到当前配置", Icons.Rounded.FileUpload) { transferMode = "import"; importError = null } }
                                         item { SettingsActionRow("导出配置", "备份当前服务，可选择是否包含密钥", Icons.Rounded.FileDownload) { transferMode = "export"; importError = null } }
                                     }
-                                    SettingsDestination.SuperMode, SettingsDestination.Skills, SettingsDestination.Updates -> Unit // Sheets over the current destination.
+                                    SettingsDestination.Skills, SettingsDestination.Updates -> Unit // Sheets over the current destination.
                                 }
                             }
                         }
@@ -857,7 +854,6 @@ private enum class SettingsDestination(val title: String, val keywords: String =
     Search("联网搜索", "联网 搜索 网页 X Search 后端", 2),
     Suggestions("输入建议", "输入 建议 补全 预测", 2),
     Appearance("外观与阅读", "主题 深色 浅色 系统 阅读 动效 动画 减弱动态效果 Clawd 伙伴 玻璃 像素伙伴 吉祥物 安静 隐藏 装扮"),
-    SuperMode("Super Mode", "超级模式 系统助手 代办 记忆 偏好 美团 京东 排班 车控 提醒 Shizuku 主动建议"),
     Assistant("助手偏好", "称呼 姓名 角色 提示词 system prompt 风格 回车 发送 换行 键盘"),
     Island("星岛", "星岛 悬浮窗 通知 翻译 润色 解释 网页 下载"),
     Skills("技能", "技能 Skill 安装 ZIP"),
@@ -883,7 +879,6 @@ private fun settingsIcon(destination: SettingsDestination): ImageVector = when (
     SettingsDestination.Search -> Icons.Rounded.TravelExplore
     SettingsDestination.Suggestions -> Icons.Rounded.AutoAwesome
     SettingsDestination.Appearance -> Icons.Rounded.Palette
-    SettingsDestination.SuperMode -> Icons.Rounded.AutoAwesome
     SettingsDestination.Assistant -> Icons.Rounded.EditNote
     SettingsDestination.Island -> Icons.Rounded.WorkspacePremium
     SettingsDestination.Skills -> Icons.Rounded.Extension
@@ -910,7 +905,6 @@ private fun settingsSummary(destination: SettingsDestination, vm: MainViewModel,
         vm.profiles.any { it.serverTrust != null } -> "已为 ${vm.profiles.count { it.serverTrust != null }} 个服务设置证书"
         else -> "按服务管理 HTTPS 证书"
     }
-    SettingsDestination.SuperMode -> "记忆、购物代办、上班提醒和主动建议"
     SettingsDestination.Assistant -> if (vm.appConfig.enterToSend) "称呼、回答风格 · 已启用回车发送" else "称呼、回车发送与回答风格"
     SettingsDestination.Island -> "文字处理、网页阅读与媒体下载"
     SettingsDestination.Skills -> "安装与管理助手技能"

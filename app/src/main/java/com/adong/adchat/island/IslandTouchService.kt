@@ -56,13 +56,8 @@ class IslandTouchService : AccessibilityService() {
         IslandService.start(this)
     }
 
-    private val suggestions by lazy { com.adong.adchat.supermode.SuggestionHost(this) }
-
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         event ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-            suggestions.changed(event.packageName)
-        }
         if (event.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED
         ) {

@@ -768,7 +768,7 @@ class IslandService : Service(), IslandView.Callbacks {
             return
         }
         val host = IslandTouchService.connectedHost.value
-        if (host == null && !com.adong.adchat.supermode.ScreenBridge.allowed(this)) {
+        if (host == null) {
             Toast.makeText(this, "请先开启星岛无障碍服务，以便在长按时截取屏幕", Toast.LENGTH_LONG).show()
             openActivity(IslandPermissions.touchCompatibilitySettingsIntent())
             return
@@ -781,15 +781,13 @@ class IslandService : Service(), IslandView.Callbacks {
             var unownedLease: ManagedBitmap? = null
             try {
                 islandView?.prepareForScreenCapture()
-                val screenshot = withTimeout(5_000) {
-                    host?.captureScreen() ?: com.adong.adchat.supermode.ScreenBridge.capture(this@IslandService)
-                }
+                val screenshot = withTimeout(5_000) { host.captureScreen() }
                 val lease = ManagedBitmap(screenshot)
                 unownedLease = lease
                 if (generation != captureGeneration || shuttingDown) return@launch
                 lateinit var selector: ScreenSelectionView
                 selector = ScreenSelectionView(
-                    context = host ?: this@IslandService,
+                    context = host,
                     screenshot = screenshot,
                     palette = islandView?.islandPalette ?: IslandPalette.forNightMode(IslandPalette.isNight(resources.configuration)),
                     onConfirm = { crop ->
@@ -976,13 +974,6 @@ class IslandService : Service(), IslandView.Callbacks {
         screenSession = session.copy(task = task.stopped())
         islandView?.updateScreenQuestion(checkNotNull(screenSession))
         notifyStatus("屏幕问答已停止 · 点按星岛查看")
-    }
-
-    override fun onLearnSelection() {
-        val image = screenSession?.attachment ?: return
-        if (!com.adong.adchat.supermode.SuperStore(this).enabled) return
-        val intent = com.adong.adchat.supermode.SuperModeActivity.fromCrop(this, image)
-        if (openActivity(intent)) onScreenQuestionClosed()
     }
 
     override fun onScreenAnswerCopyRequested() {

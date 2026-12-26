@@ -1,7 +1,0 @@
-// Place the signed APK beside this file. Keep the app's own signature and UID.
-android_app_import {
-    name: "AsterSuper",
-    apk: "AsterSuper.apk",
-    preprocessed: true,
-    product_specific: true,
-}
