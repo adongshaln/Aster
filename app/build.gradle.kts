@@ -20,8 +20,8 @@ android {
         applicationId = "com.adong.adchat"
         minSdk = 26
         targetSdk = 36
-        versionCode = 97
-        versionName = "6.0.0"
+        versionCode = 100
+        versionName = "6.2.0"
         manifestPlaceholders["asterLabel"] = "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

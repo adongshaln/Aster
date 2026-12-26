@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.0.0%20(build%2097)-D97757?style=flat-square&labelColor=262624" alt="Release 6.0.0 (build 97)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.2.0%20(build%20100)-D97757?style=flat-square&labelColor=262624" alt="Release 6.2.0 (build 100)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -11,13 +11,15 @@
 
 ---
 
-**[下载 Aster 6.0.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.0.0/Aster-v6.0.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
+**[下载 Aster 6.2.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.2.0/Aster-v6.2.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
 
-**6.0 · 从想法到作品**　打开应用就能离线写作和试读角色卡。用全局查找定位对话原句、剧情台词或文稿草稿，选取片段导出，也可以给文字资料制作加密备份。
+**从 6.1 升级前**　6.2 移除了 Super Mode，原有上班提醒会停止。请先手动另存重要记忆和班次，并在其他应用中设置提醒。
+
+**6.2 · 对话重试与界面更新**　切换服务或模型后，重试、重新生成和继续生成会使用新选择。重新提交时会读取当前提示词设置，保留原问题的附件和引用。新版还改进了星岛、主题切换、创作和作品库等界面。
 
 [剧情创作指南](docs/ASTER_5_3_RP.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md) · [验收与已知限制](docs/ASTER_6_ACCEPTANCE.md) · [开发回退记录](docs/ASTER_6_ROLLBACK.md)
 
-**从 5.3.1 升级**　保留原应用，先保存正在编辑的内容。在「设置 → 软件更新」依次点「检查更新」「下载更新」「安装更新」，按系统提示确认。独立预览版使用不同包名，数据与正式版分开保存。
+**正式版在线升级**　保留原应用，先保存正在编辑的内容。在「设置 → 软件更新」依次点「检查更新」「下载更新」「安装更新」，按系统提示确认。独立预览版使用不同包名，数据与正式版分开保存。
 
 自建 HTTPS 服务原有的跳过证书校验选项已停用。受影响的连接请在「设置 → 网络与安全」核对证书。加密文字备份不包含原图、二进制附件或服务凭据。
 
