@@ -148,7 +148,7 @@ fun AsterPageHeader(
     title: String, onOpenDrawer: () -> Unit,
     modifier: Modifier = Modifier, actions: @Composable RowScope.() -> Unit = {}
 ) {
-    Row(modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(modifier.fillMaxWidth().liquidHeader().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         AsterIconButton(Icons.Rounded.Menu, "打开侧栏", onOpenDrawer)
         Text(title, Modifier.weight(1f).padding(start = 6.dp),
             style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -201,8 +201,11 @@ fun AsterPrimaryButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val motionEnabled = LocalAsterMotionEnabled.current
+    val glass = LocalAsterGlass.current
+    val primaryColor = if (glass == null) Ink else Accent
+    val primaryInk = if (glass == null) OnInk else OnAccent
     val containerColor by animateColorAsState(
-        targetValue = if (enabled) Ink else SurfaceInset,
+        targetValue = if (enabled) primaryColor else SurfaceInset.copy(alpha = if (glass == null) 1f else .66f),
         animationSpec = AsterSpring.motion(motionEnabled) { AsterSpring.editorial() },
         label = "PrimaryBtnColor"
     )
@@ -227,7 +230,7 @@ fun AsterPrimaryButton(
     ) {
         Surface(
             color = containerColor,
-            contentColor = if (enabled) OnInk else MutedInk,
+            contentColor = if (enabled) primaryInk else MutedInk,
             shape = AsterShape.card,
             border = if (enabled) BorderStroke(1.dp, OnInk.copy(alpha = .11f)) else null,
             shadowElevation = elevation.coerceAtLeast(0.dp),
@@ -236,7 +239,7 @@ fun AsterPrimaryButton(
             )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                modifier = Modifier.liquidControl(AsterShape.card, enabled).padding(horizontal = 22.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -275,10 +278,13 @@ fun AsterSegmentedControl(
         },
         label = "segment-end"
     ) { it.toFloat() }
+    val pane = LocalAsterGlass.current
+    val wellColor = if (pane == null) SurfaceInset else SurfaceInset.copy(alpha = .52f)
     Box(
         modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
-            .background(SurfaceInset).selectableGroup().padding(4.dp)
-            .liquidSelection(labels.size, Surface, Hairline, Accent,
+            .background(wellColor).liquidControl(AsterShape.card).selectableGroup().padding(4.dp)
+            .liquidSelection(labels.size, if (pane == null) Surface else Surface.copy(alpha = .74f),
+                pane?.stroke ?: Hairline, Accent,
                 start = { if (motionEnabled) start else selection.toFloat() },
                 end = { if (motionEnabled) end else selection.toFloat() })
     ) {
@@ -758,9 +764,10 @@ fun AsterPillButton(
     val interactionSource = remember { MutableInteractionSource() }
     val motionEnabled = LocalAsterMotionEnabled.current
     val colorSpec = AsterSpring.motion<Color>(motionEnabled) { AsterSpring.editorial() }
+    val glass = LocalAsterGlass.current
     val fill by animateColorAsState(
         targetValue = when {
-            primary -> if (enabled) Ink else SurfaceInset
+            primary -> if (enabled) (if (glass == null) Ink else Accent) else SurfaceInset
             destructive -> if (enabled) DangerSoft else SurfaceInset.copy(alpha = 0.6f)
             selected -> AccentSoft
             else -> Surface
@@ -781,7 +788,7 @@ fun AsterPillButton(
     val content by animateColorAsState(
         targetValue = when {
             !enabled -> MutedInk.copy(alpha = 0.45f)
-            primary -> OnInk
+            primary -> if (glass == null) OnInk else OnAccent
             destructive -> OnDangerSoft
             selected -> OnAccentSoft
             else -> Ink
@@ -791,7 +798,7 @@ fun AsterPillButton(
     )
     val minHeight = 48.dp
     val horizontalPadding = if (compact) 13.dp else 16.dp
-    val buttonShape = if (compact) AsterShape.content else AsterShape.card
+    val buttonShape = if (glass != null) AsterShape.pill else if (compact) AsterShape.content else AsterShape.card
     Surface(
         onClick = rememberAsterClick(onClick, enabled),
         enabled = enabled,
@@ -806,7 +813,8 @@ fun AsterPillButton(
             .appleSpringPressable(pressedScale = 0.96f, enabled = enabled, enableHaptics = false, interactionSource = interactionSource)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = horizontalPadding, vertical = if (compact) 6.dp else 9.dp),
+            modifier = Modifier.liquidControl(buttonShape, primary && enabled)
+                .padding(horizontal = horizontalPadding, vertical = if (compact) 6.dp else 9.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {

@@ -8,6 +8,7 @@ import com.adong.adchat.ui.theme.AsterPaletteLight
 import com.adong.adchat.ui.theme.AsterPaletteLiquidDark
 import com.adong.adchat.ui.theme.AsterPaletteLiquidLight
 import com.adong.adchat.ui.theme.ThemeFamily
+import com.adong.adchat.ui.theme.contrastingContent
 
 /** Claude light / Claude dark tokens for the ink ring and the paper tag; follows the system theme. */
 internal data class IslandPalette(
@@ -48,12 +49,14 @@ internal data class IslandPalette(
         val Light = fromPalette(AsterPaletteLight, 0x29141413)
         val Dark = fromPalette(AsterPaletteDark, 0x80000000.toInt())
         val LiquidLight = fromPalette(AsterPaletteLiquidLight, 0x29141413).copy(
+            onClay = contrastingContent(AsterPaletteLiquidLight.accent).toArgb(),
             glass = true,
             glassTint = 0x6EFFFFFF.toInt(),
             glassStroke = 0x40FFFFFF,
             highlight = 0x66FFFFFF
         )
         val LiquidDark = fromPalette(AsterPaletteLiquidDark, 0x80000000.toInt()).copy(
+            onClay = contrastingContent(AsterPaletteLiquidDark.accent).toArgb(),
             glass = true,
             glassTint = 0x0FFFFFFF,
             glassStroke = 0x26FFFFFF,

@@ -82,6 +82,7 @@ internal fun AdaptiveShell(
             workspaceRailWidth(constraints.maxWidth.toDp(), constraints.maxHeight.toDp(), fontScale)
         }
         val wide = railWidth > 0.dp
+        AsterBackdrop()
         Row(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))) {
             AnimatedVisibility(wide,
                 enter = if (motion) fadeIn(AsterSpring.editorial()) +
@@ -92,7 +93,9 @@ internal fun AdaptiveShell(
                 val width = if (LocalDensity.current.fontScale > 1.25f) 104.dp else 86.dp
                 val pages = rememberWorkspaceOrder()
                 Box {
-                    Column(Modifier.width(width).fillMaxHeight().background(Surface)
+                    Column(Modifier.width(width).fillMaxHeight()
+                        .then(if (LocalAsterGlass.current == null) Modifier.background(Surface)
+                            else Modifier.asterGlass(AsterShape.editor, interactive = false))
                         .statusBarsPadding().navigationBarsPadding().testTag("workspace-rail").padding(horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         AsterMark(Modifier.padding(top = 17.dp, bottom = 4.dp).size(29.dp))

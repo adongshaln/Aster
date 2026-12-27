@@ -69,8 +69,8 @@ internal fun TavernPresetConfigurationSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Canvas,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 42.dp, color = Hairline) }
+        containerColor = asterSheetColor(),
+        dragHandle = { AsterSheetHandle(42.dp) }
     ) {
         Column(
             Modifier.fillMaxWidth().height(maximumHeight).padding(horizontal = 20.dp),

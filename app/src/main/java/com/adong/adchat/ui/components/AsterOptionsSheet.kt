@@ -66,9 +66,9 @@ fun AsterOptionsSheet(
         },
         sheetState = sheetState,
         // The sheet's own surface follows the slide offset. An outer background stays at the top.
-        containerColor = LocalAsterGlass.current?.fallbackTint ?: Canvas,
+        containerColor = asterSheetColor(),
         shape = AsterShape.sheet,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
+        dragHandle = { AsterSheetHandle(32.dp) }
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             AsterSheetHeader(title, subtitle, headerIcon) { finish { latestOnDismiss() } }

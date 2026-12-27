@@ -506,7 +506,7 @@ private fun SettingsHome(
                 } else if (destination == SettingsDestination.Home) {
                     AsterPageHeader("设置", onOpenDrawer, Modifier.padding(horizontal = 8.dp))
                 } else {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.fillMaxWidth().liquidHeader().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         AsterIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回设置", { destination = destination.parent })
                         Text(destination.title, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Ink)
                     }
@@ -1436,7 +1436,7 @@ private fun SettingsNavigationRow(
 @Composable
 private fun SettingsNavigationGroup(rows: List<Pair<SettingsDestination, String>>, onNavigate: (SettingsDestination) -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth().asterGlass(AsterShape.card, backdrop = false),
+        modifier = Modifier.fillMaxWidth().asterGlass(AsterShape.card),
         color = asterGlassSurfaceColor(Surface),
         shape = AsterShape.card
     ) {
@@ -1490,11 +1490,13 @@ private fun SettingsActionRow(
 
 @Composable
 private fun SettingsContentCard(content: @Composable ColumnScope.() -> Unit) {
+    val liquid = LocalAsterGlass.current != null
     Surface(
-        color = Surface,
+        modifier = if (liquid) Modifier.asterGlass(AsterShape.editor, interactive = false) else Modifier,
+        color = asterGlassSurfaceColor(),
         contentColor = Ink,
-        shape = RoundedCornerShape(24.dp),
-        border = BorderStroke(1.dp, Hairline.copy(alpha = 0.65f))
+        shape = AsterShape.editor,
+        border = if (liquid) null else BorderStroke(1.dp, Hairline.copy(alpha = 0.65f))
     ) {
         Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp), content = content)
     }
@@ -1576,15 +1578,11 @@ private fun ColumnScope.AppearanceSettings(vm: MainViewModel) {
         ThemeModeCard("跟随系统", THEME_MODE_SYSTEM, null,
             vm.appConfig.themeMode, vm::setThemeMode, Modifier.weight(1f), family)
     }
-    if (liquid && !LocalAsterGlassBlurEnabled.current) {
-        Text(
-            "当前使用半透明面板，背景模糊已关闭。",
-            style = MaterialTheme.typography.labelMedium,
-            color = MutedInk
-        )
-    }
     HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
     com.adong.adchat.ui.theme.MotionPreferenceRow()
+    AsterReveal(liquid, label = "glass-settings") {
+        GlassSettings()
+    }
     HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
     ClawdSettings()
     HorizontalDivider(color = Hairline.copy(alpha = 0.7f))

@@ -30,10 +30,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.geometry.toRect
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -50,7 +47,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextRange
@@ -245,13 +241,16 @@ fun ConversationComposer(
         val available = minOf(maxWidth, 680.dp)
         val compactWidth = minOf(available * 0.98f, 600.dp)
         val shellWidth = compactWidth + (available - compactWidth) * fullWidth
+        val panel = RoundedCornerShape(corner.coerceAtLeast(0.dp))
+        val liquid = LocalAsterGlass.current != null
         Surface(
-            color = LocalAsterGlass.current?.fallbackTint ?: Surface,
-            shape = RoundedCornerShape(corner.coerceAtLeast(0.dp)),
-            border = BorderStroke(0.6.dp, outline),
-            shadowElevation = elevation.coerceAtLeast(0.dp),
+            color = asterGlassSurfaceColor(),
+            shape = panel,
+            border = if (liquid) null else BorderStroke(0.6.dp, outline),
+            shadowElevation = if (liquid) 0.dp else elevation.coerceAtLeast(0.dp),
             modifier = Modifier
                 .width(shellWidth.coerceIn(0.dp, maxWidth))
+                .then(if (liquid) Modifier.asterGlass(panel, readContent = true) else Modifier)
                 .testTag("${testTag}-composer")
                 .onFocusChanged { shellHasFocus = it.hasFocus }
                 .focusGroup()
@@ -1026,41 +1025,7 @@ fun ConversationReadingVeil(modifier: Modifier = Modifier) {
         )
         return
     }
-    // Liquid：消息必须淡出到根背景层本身（网格纸 + 色带），而不是盖一层纯色，
-    // 否则胶囊正下方会留下一块与两侧、与背景网格都不一致的纯色板。
-    val palette = LocalAsterPalette.current
-    val backdropState = LocalAsterBackdropState.current
-    var rootOffset by remember { mutableStateOf(Offset.Zero) }
-    Box(
-        modifier
-            .onGloballyPositioned { rootOffset = it.positionInRoot() }
-            .drawBehind {
-                val viewport = if (backdropState.size.width > 0f && backdropState.size.height > 0f) {
-                    backdropState.size
-                } else {
-                    size
-                }
-                drawIntoCanvas { canvas ->
-                    canvas.saveLayer(size.toRect(), androidx.compose.ui.graphics.Paint())
-                    translate(-rootOffset.x, -rootOffset.y) {
-                        drawAsterBackdrop(palette, glass, viewport)
-                    }
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0f to Color.Transparent,
-                            0.18f to Color.White.copy(alpha = 0.08f),
-                            0.35f to Color.White.copy(alpha = 0.24f),
-                            0.52f to Color.White.copy(alpha = 0.48f),
-                            0.70f to Color.White.copy(alpha = 0.76f),
-                            0.86f to Color.White.copy(alpha = 0.94f),
-                            1f to Color.White
-                        ),
-                        blendMode = BlendMode.DstIn
-                    )
-                    canvas.restore()
-                }
-            }
-    )
+    Box(modifier.liquidReadingVeil())
 }
 
 @Composable

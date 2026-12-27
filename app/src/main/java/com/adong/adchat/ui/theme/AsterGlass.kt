@@ -1,131 +1,73 @@
 package com.adong.adchat.ui.theme
 
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.RenderEffect
-import android.graphics.RenderNode
-import android.graphics.Shader
 import android.os.Build
-import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.Stable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.addOutline
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.Canvas as ComposeCanvas
+import androidx.compose.ui.unit.toSize
+import kotlinx.coroutines.launch
+import kotlin.math.min
+import kotlin.math.roundToInt
 
-/**
- * 液态玻璃材质参数。玻璃只用于 chrome（顶栏、输入胶囊、底栏、抽屉、Sheet、悬浮层），
- * 列表内卡片保持不透明 surface，避免玻璃叠玻璃发灰。
- */
 @Immutable
 data class AsterGlassStyle(
-    /** 叠在（已模糊提饱和的）背景层之上的半透明底色。 */
+    val dark: Boolean,
     val tint: Color,
-    /** 没有背景层可折射时（内容之上的 chrome、Sheet、Dialog）使用的近不透明底色。 */
     val fallbackTint: Color,
-    val blurRadius: Dp,
-    val saturate: Float,
-    val highlightTop: Color,
-    val highlightBottom: Color,
-    val highlightThickness: Dp,
-    val innerGlow: Color,
-    val innerGlowRadius: Dp,
     val stroke: Color,
-    val strokeWidth: Dp,
-    val gridLine: Color,
-    val gridMajor: Color,
-    val gridStep: Dp,
-    val bandPrimary: Color,
-    val bandSecondary: Color,
-    val bandHalo: Color,
-    val bandAlpha: Float
+    val frost: GlassFrost = GlassFrost.Balanced
 )
 
-/** Liquid 浅色：暖白玻璃 + 顶部/底部内高光 + 细网格纸。 */
+enum class GlassFrost(val label: String, val blur: Float, val opacity: Float, val power: Float) {
+    Clear("清透", 1.6f, .20f, 1.14f),
+    Balanced("均衡", 3.2f, .34f, 1.04f),
+    Frosted("柔雾", 8f, .54f, .84f)
+}
+
 private val AsterGlassLight = AsterGlassStyle(
-    tint = Color(0x6EFFFFFF),
-    fallbackTint = Color(0xEBF7F4EF),
-    blurRadius = 4.dp,
-    saturate = 1.8f,
-    highlightTop = Color(0x66FFFFFF),
-    highlightBottom = Color(0x59FFFFFF),
-    highlightThickness = 2.dp,
-    innerGlow = Color(0x59FFFFFF),
-    innerGlowRadius = 20.dp,
-    stroke = Color(0x40FFFFFF),
-    strokeWidth = 1.dp,
-    gridLine = Color(0xFFECE9E2),
-    gridMajor = Color(0xFFE5E1DA),
-    gridStep = 16.dp,
-    bandPrimary = Color(0xFFD66E49),
-    bandSecondary = Color(0xFFE58D64),
-    bandHalo = Color(0xFFD59671),
-    bandAlpha = 0.10f
+    false, Color(0xFFF9FCFF), Color(0xF4EEF5FF), Color(0xB0FFFFFF)
 )
-
-/** Liquid 深色：白 6% 玻璃面（与参考配方 `#FFFFFF0F` 一致）+ 收敛的高光。 */
 private val AsterGlassDark = AsterGlassStyle(
-    tint = Color(0x0FFFFFFF),
-    fallbackTint = Color(0xE81A1A18),
-    blurRadius = 4.dp,
-    saturate = 1.8f,
-    highlightTop = Color(0x40FFFFFF),
-    highlightBottom = Color(0x33FFFFFF),
-    highlightThickness = 2.dp,
-    innerGlow = Color(0x26FFFFFF),
-    innerGlowRadius = 20.dp,
-    stroke = Color(0x26FFFFFF),
-    strokeWidth = 1.dp,
-    gridLine = Color(0xFF1B1B19),
-    gridMajor = Color(0xFF22221F),
-    gridStep = 16.dp,
-    bandPrimary = Color(0xFFD66E49),
-    bandSecondary = Color(0xFFE58D64),
-    bandHalo = Color(0xFFD59671),
-    bandAlpha = 0.15f
+    true, Color(0xFF111D34), Color(0xF4131F35), Color(0x56CCE5FF)
 )
 
-/** 纸墨家族为 `null`，所有玻璃入口据此退回现有纸面渲染。 */
 val LocalAsterGlass = staticCompositionLocalOf<AsterGlassStyle?> { null }
-
-/** API 31+ 且系统未关闭动态效果时才做真实模糊；否则退化为半透明 + 内高光。 */
 val LocalAsterGlassBlurEnabled = staticCompositionLocalOf { false }
 
-/** 根背景层的实测尺寸，供玻璃面板按根坐标重绘同一背景。 */
 @Stable
-class AsterBackdropState {
+class AsterBackdropState(internal val sample: Boolean = false) {
     var size by mutableStateOf(Size.Zero)
         internal set
+    internal var origin by mutableStateOf(Offset.Zero)
+    internal val artwork = LiquidWallpaper(sample)
 }
 
 val LocalAsterBackdropState = staticCompositionLocalOf { AsterBackdropState() }
@@ -135,246 +77,274 @@ fun asterGlassStyleFor(family: ThemeFamily, dark: Boolean): AsterGlassStyle? = w
     ThemeFamily.Liquid -> if (dark) AsterGlassDark else AsterGlassLight
 }
 
-/** 页面根背景色：Liquid 家族让出给根背景层，纸墨家族保持原色。 */
 @Composable
 fun asterPageBackgroundColor(): Color =
     if (LocalAsterGlass.current != null) Color.Transparent else LocalAsterPalette.current.canvas
 
-/**
- * chrome 面板的 `Surface` 底色：Liquid 家族交给 [asterGlass] 绘制（此处透明），
- * 纸墨家族保持调用方原本的颜色。
- */
 @Composable
 fun asterGlassSurfaceColor(fallback: Color = LocalAsterPalette.current.surface): Color =
     if (LocalAsterGlass.current != null) Color.Transparent else fallback
 
-/**
- * 根级背景层：纸墨家族只画纯 canvas（与今天完全等价）；Liquid 家族画网格纸 + 上下两条橙红色带。
- * 必须放在应用根 `Box` 的最底层。
- */
 @Composable
 fun AsterBackdrop(modifier: Modifier = Modifier) {
     val palette = LocalAsterPalette.current
     val glass = LocalAsterGlass.current
     val state = LocalAsterBackdropState.current
-    Canvas(
-        modifier
-            .fillMaxSize()
-            .onGloballyPositioned { state.size = Size(it.size.width.toFloat(), it.size.height.toFloat()) }
-    ) {
-        drawAsterBackdrop(palette, glass)
+    Canvas(modifier.fillMaxSize().onGloballyPositioned {
+        state.size = it.size.toSize()
+        state.origin = it.positionInRoot()
+    }) {
+        if (glass == null || size.minDimension < 1f) drawRect(palette.canvas)
+        else drawImage(state.artwork.texture(size, glass, palette), dstSize = IntSize(size.width.toInt(), size.height.toInt()))
+    }
+}
+
+/** A single, deliberately one-way display-list dependency: transcript -> composer or page -> drawer.
+ * Do not put the glass reader inside its own source. No window capture or CPU readback. */
+internal class GlassSource(val layer: GraphicsLayer) {
+    var origin by mutableStateOf(Offset.Zero)
+}
+
+internal val LocalGlassSource = staticCompositionLocalOf<GlassSource?> { null }
+
+@Composable
+internal fun rememberGlassSource(active: Boolean = true): GlassSource? {
+    if (!active || LocalAsterGlass.current == null || !LocalAsterGlassBlurEnabled.current) return null
+    val layer = rememberGraphicsLayer()
+    return remember(layer) { GlassSource(layer) }
+}
+
+internal fun Modifier.glassSource(source: GlassSource?): Modifier {
+    if (source == null) return this
+    return onGloballyPositioned { source.origin = it.positionInRoot() }.drawWithContent {
+        if (!drawContext.canvas.nativeCanvas.isHardwareAccelerated || size.minDimension < 1f) {
+            drawContent()
+        } else {
+            source.layer.record { this@drawWithContent.drawContent() }
+            drawLayer(source.layer)
+        }
     }
 }
 
 /**
- * 程序化背景层。玻璃面板会在裁剪 + 平移后的图层里重绘同一函数，因此两处必须逐像素对齐：
- * 网格从根原点起算，色带按 [viewport] 比例定位。
+ * Extend the list behind its header but clip the normal pass to the original viewport. Only
+ * the header's lens sees the extra rows. Matching before-content padding keeps scrollToItem
+ * and keyboard focus aligned to the visible top.
  */
-fun DrawScope.drawAsterBackdrop(
-    palette: AsterPalette,
-    glass: AsterGlassStyle?,
-    viewport: Size = size
-) {
-    drawRect(palette.canvas, size = viewport)
-    if (glass == null) return
-
-    val step = glass.gridStep.toPx()
-    if (step > 0.5f) {
-        var x = 0f
-        var index = 0
-        while (x <= viewport.width) {
-            val line = if (index % 5 == 0) glass.gridMajor else glass.gridLine
-            drawLine(line, Offset(x, 0f), Offset(x, viewport.height), strokeWidth = 1f)
-            x += step
-            index++
-        }
-        var y = 0f
-        index = 0
-        while (y <= viewport.height) {
-            val line = if (index % 5 == 0) glass.gridMajor else glass.gridLine
-            drawLine(line, Offset(0f, y), Offset(viewport.width, y), strokeWidth = 1f)
-            y += step
-            index++
-        }
-    }
-
-    // 色带只落在顶部与底部 chrome 之后，正文区域保持干净的网格纸。
-    val bandHeight = viewport.height * 0.14f
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                glass.bandSecondary.copy(alpha = glass.bandAlpha),
-                glass.bandPrimary.copy(alpha = glass.bandAlpha * 0.55f),
-                Color.Transparent
-            ),
-            startY = 0f,
-            endY = bandHeight
-        ),
-        size = Size(viewport.width, bandHeight)
-    )
-    drawRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(
-                Color.Transparent,
-                glass.bandPrimary.copy(alpha = glass.bandAlpha * 0.55f),
-                glass.bandSecondary.copy(alpha = glass.bandAlpha)
-            ),
-            startY = viewport.height - bandHeight,
-            endY = viewport.height
-        ),
-        topLeft = Offset(0f, viewport.height - bandHeight),
-        size = Size(viewport.width, bandHeight)
-    )
-    val haloRadius = viewport.minDimension * 0.42f
-    drawCircle(
-        brush = Brush.radialGradient(
-            colors = listOf(glass.bandHalo.copy(alpha = glass.bandAlpha * 0.8f), Color.Transparent),
-            center = Offset(viewport.width * 0.9f, viewport.height * 0.06f),
-            radius = haloRadius
-        ),
-        radius = haloRadius,
-        center = Offset(viewport.width * 0.9f, viewport.height * 0.06f)
-    )
-}
-
-// A null cached RenderNode still emits a check-cast on Android 8. Keep all platform
-// classes introduced in Q/S out of the modifier's generated remember and draw lambdas.
-@RequiresApi(Build.VERSION_CODES.S)
-private class BlurredBackdrop(glass: AsterGlassStyle, private val density: Density) {
-    private val scope = CanvasDrawScope()
-    private val layer = RenderNode("aster-glass").apply {
-        val radius = with(density) { glass.blurRadius.toPx() }
-        setRenderEffect(RenderEffect.createColorFilterEffect(
-            ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(glass.saturate) }),
-            RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP)
-        ))
-    }
-
-    fun record(size: Size, direction: LayoutDirection, draw: DrawScope.() -> Unit) {
-        layer.setPosition(0, 0, size.width.toInt(), size.height.toInt())
-        val recording = layer.beginRecording()
-        try {
-            scope.draw(density, direction, ComposeCanvas(recording), size, draw)
-        } finally {
-            layer.endRecording()
-        }
-    }
-
-    fun drawTo(target: android.graphics.Canvas): Boolean {
-        if (!target.isHardwareAccelerated || !layer.hasDisplayList()) return false
-        target.drawRenderNode(layer)
-        return true
+internal fun Modifier.underGlassHeader(extra: Int): Modifier {
+    if (extra <= 0) return this
+    return clipToBounds().layout { measurable, constraints ->
+        val height = constraints.maxHeight
+        val child = measurable.measure(constraints.copy(minHeight = height + extra, maxHeight = height + extra))
+        layout(child.width, height) { child.place(0, -extra) }
     }
 }
+
+@Composable
+internal fun Modifier.readingSurface(active: Boolean = true): Modifier {
+    if (!active || LocalAsterGlass.current == null) return this
+    val paper = LocalAsterPalette.current.canvas
+    return background(Brush.verticalGradient(0f to paper.copy(alpha = 0f),
+        .16f to paper.copy(alpha = .74f), .78f to paper.copy(alpha = .82f), 1f to paper.copy(alpha = .48f)))
+}
+
+/** Cover overflow behind the system navigation area without tinting the live source the lens reads. */
+@Composable
+internal fun Modifier.liquidReadingVeil(): Modifier {
+    val glass = LocalAsterGlass.current ?: return this
+    val palette = LocalAsterPalette.current
+    val scene = LocalAsterBackdropState.current
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    return onGloballyPositioned { origin = it.positionInRoot() }
+        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithCache {
+            val viewport = scene.size
+            val image = if (viewport.minDimension >= 1f) scene.artwork.texture(viewport, glass, palette) else null
+            val dst = IntSize(viewport.width.toInt(), viewport.height.toInt())
+            val fade = Brush.verticalGradient(
+                0f to Color.Transparent, .29f to Color.White.copy(alpha = .19f),
+                .63f to Color.White.copy(alpha = .90f), .74f to Color.White
+            )
+            onDrawBehind {
+                if (image != null) {
+                    val offset = scene.origin - origin
+                    translate(offset.x, offset.y) { drawImage(image, dstSize = dst) }
+                    drawRect(fade, blendMode = BlendMode.DstIn)
+                }
+            }
+        }
+}
+
+/** Only optical properties are animated. This observer never consumes a gesture or moves a hit box. */
+private class Gleam {
+    var at by mutableStateOf(Offset.Zero)
+    val amplitude = Animatable(0f)
+}
+
+private fun Modifier.observeLight(gleam: Gleam?) = if (gleam == null) this else pointerInput(gleam) {
+    kotlinx.coroutines.coroutineScope {
+        val scope = this
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            gleam.at = down.position
+            val glow = scope.launch { gleam.amplitude.animateTo(1f, tween(135)) }
+            try {
+                while (true) {
+                    val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    gleam.at = change.position
+                }
+            } finally {
+                glow.cancel()
+                scope.launch {
+                    if (gleam.amplitude.value < .25f) gleam.amplitude.snapTo(.25f)
+                    gleam.amplitude.animateTo(0f, AsterSpring.spatial())
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun Modifier.liquidHeader(readContent: Boolean = false) = if (LocalAsterGlass.current == null) this else
+    padding(horizontal = 10.dp, vertical = 5.dp).asterGlass(AsterShape.pill, readContent = readContent)
 
 /**
- * 玻璃面板。
- *
- * @param shape 面板形状，同时用于裁剪、描边与内高光。
- * @param style 省略时取 [LocalAsterGlass]；`null`（纸墨家族）时退回普通 `surface` 背景，行为与今天一致。
- * @param backdrop `true` 表示面板直接坐在根背景层上（无内容夹在中间），此时重绘并模糊同一背景；
- *                 `false` 表示面板之下有滚动内容或位于独立窗口，只叠 [AsterGlassStyle.fallbackTint] 与高光。
+ * Floating controls use an aligned region of the same scene as the page. The optional source
+ * contains just the earlier sibling, never the control's own text, buttons, or cursor.
+ * In a separate window use backdrop = false to prevent sampling an unrelated coordinate space.
  */
 fun Modifier.asterGlass(
     shape: Shape,
     style: AsterGlassStyle? = null,
-    backdrop: Boolean = true
+    backdrop: Boolean = true,
+    interactive: Boolean = true,
+    readContent: Boolean = false
 ): Modifier = composed {
-    // Settings can preview a family/tone different from the host application's current one.
-    val palette = when (style) {
-        AsterGlassLight -> AsterPaletteLiquidLight
-        AsterGlassDark -> AsterPaletteLiquidDark
-        else -> LocalAsterPalette.current
-    }
-    val glass = style ?: LocalAsterGlass.current ?: return@composed Modifier.background(palette.surface, shape)
-    val blurEnabled = LocalAsterGlassBlurEnabled.current
-    val backdropState = LocalAsterBackdropState.current
-    val density = LocalDensity.current
-    var rootOffset by remember { mutableStateOf(Offset.Zero) }
-    val blur = remember(glass, density, backdrop, blurEnabled) {
-        if (backdrop && blurEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            BlurredBackdrop(glass, density)
-        } else null
-    }
-
-    // Moving list rows should not register a position callback or allocate blur resources.
-    val useRoot = backdrop && style == null
-    val anchor = if (useRoot) Modifier.onGloballyPositioned { rootOffset = it.positionInRoot() } else Modifier
-    anchor.drawWithCache {
-        val shapePath = Path().apply { addOutline(shape.createOutline(size, layoutDirection, density)) }
-        val viewport = if (useRoot) backdropState.size.takeIf { it.width > 0 && it.height > 0 } ?: size else size
-        val offset = if (useRoot) rootOffset else Offset.Zero
-        // The recorded layer contains only the static background. Text, cursor and child
-        // animations can now invalidate this panel without re-recording the grid each frame.
-        val hasArea = size.width >= 1f && size.height >= 1f
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && blur != null && hasArea) {
-            blur.record(size, layoutDirection) {
-                translate(-offset.x, -offset.y) { drawAsterBackdrop(palette, glass, viewport) }
-            }
+    val glass = style ?: LocalAsterGlass.current
+        ?: return@composed Modifier.background(LocalAsterPalette.current.surface, shape)
+    val palette = if (style != null) asterPaletteFor(ThemeFamily.Liquid, glass.dark) else LocalAsterPalette.current
+    val scene = LocalAsterBackdropState.current
+    val source = if (readContent && backdrop) LocalGlassSource.current else null
+    val live = source != null
+    val optics = LocalAsterGlassBlurEnabled.current && backdrop && style == null
+    val motion = LocalAsterMotionEnabled.current
+    val opacity by animateFloatAsState(
+        glass.frost.opacity, AsterSpring.motion(motion) { AsterSpring.editorial() }, label = "glass-opacity"
+    )
+    val gleam = remember(motion, interactive) { if (motion && interactive) Gleam() else null }
+    var origin by remember { mutableStateOf(Offset.Zero) }
+    val anchor = if (backdrop && style == null) Modifier.onGloballyPositioned {
+        origin = it.positionInRoot()
+    } else Modifier
+    anchor.observeLight(gleam).drawWithCache {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        val path = Path().apply { addOutline(outline) }
+        val valid = size.minDimension >= 1f
+        val viewport = if (backdrop && style == null) scene.size else Size.Zero
+        val sceneSize = IntSize(viewport.width.toInt(), viewport.height.toInt())
+        val texture = if (viewport.minDimension >= 1f) scene.artwork.texture(viewport, glass, palette) else null
+        val frost = glass.frost
+        val radius = when {
+            live -> frost.blur + 7f
+            scene.sample -> frost.blur * .58f
+            else -> frost.blur
+        } * density
+        // The blurred pass has no fine detail. Run it at a fraction of the panel resolution,
+        // then paint the rim, text, and hit targets at full device resolution.
+        val resolution = when {
+            size.maxDimension > 4096f -> 0f
+            live && size.height > 320.dp.toPx() -> .33f
+            live || size.minDimension > 130.dp.toPx() -> .5f
+            else -> .75f
         }
-        onDrawWithContent {
-            clipPath(shapePath) {
-                if (backdrop && hasArea) {
-                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || blur == null ||
-                        !blur.drawTo(drawContext.canvas.nativeCanvas)
-                    ) {
-                        translate(-offset.x, -offset.y) { drawAsterBackdrop(palette, glass, viewport) }
-                    }
-                }
-                drawRect(if (backdrop) glass.tint else glass.fallbackTint)
+        val raster = IntSize((size.width * resolution).roundToInt().coerceAtLeast(1),
+            (size.height * resolution).roundToInt().coerceAtLeast(1))
+        val sx = raster.width / size.width.coerceAtLeast(1f)
+        val sy = raster.height / size.height.coerceAtLeast(1f)
+        val layer = if (valid && resolution > 0f && optics && texture != null && Build.VERSION.SDK_INT >= 31) {
+            val corners = lensCorners((outline as? Outline.Rounded)?.roundRect)
+            for (i in corners.indices) corners[i] *= resolution
+            val effect = LiquidOptics.effect(raster.toSize(), corners, density * resolution,
+                radius * resolution, if (live) 1.32f else 1.13f, frost.power)
+            obtainGraphicsLayer().apply {
+                renderEffect = effect
+                pivotOffset = Offset.Zero
+                scaleX = 1f / sx
+                scaleY = 1f / sy
             }
-            drawGlassHighlights(shapePath, glass)
+        } else null
+        var recordedShift = Offset.Unspecified
+        var recordedSource = Offset.Unspecified
+        val white = Color.White
+        val shadow = if (glass.dark) Color(0xff030818) else Color(0xff234670)
+        val shade = Brush.linearGradient(
+            0f to white.copy(alpha = if (glass.dark) .105f else .23f),
+            .34f to white.copy(alpha = if (glass.dark) .034f else .05f),
+            .68f to Color.Transparent, 1f to white.copy(alpha = if (glass.dark) .075f else .115f),
+            start = Offset.Zero, end = Offset(size.width, size.height)
+        )
+        val rim = Brush.linearGradient(
+            0f to white, .28f to glass.stroke, .49f to glass.stroke.copy(alpha = .12f),
+            .77f to glass.stroke, 1f to white.copy(alpha = .95f),
+            start = Offset(size.width * .04f, 0f), end = Offset(size.width * .97f, size.height)
+        )
+        val rimStroke = Stroke(.92.dp.toPx())
+        val skirt = Stroke(2.4.dp.toPx())
+        val lift = Stroke(6.dp.toPx())
+        val displacement = 2.dp.toPx()
+        val lightRadius = min(size.maxDimension * .68f, 123.dp.toPx()).coerceAtLeast(1f)
+        val shine = Brush.radialGradient(listOf(white.copy(alpha = .35f), white.copy(alpha = 0f)),
+            center = Offset.Zero, radius = lightRadius)
+        onDrawWithContent {
+            if (!valid) return@onDrawWithContent drawContent()
+            val exposure = (opacity + if (live) .17f else 0f).coerceIn(0f, .78f)
+            val light = gleam?.amplitude?.value ?: 0f
+            val point = gleam?.at ?: Offset.Zero
+            val pull = if (light > 0f) {
+                val delta = center - point
+                delta * (light * min(.034f, 3.dp.toPx() / delta.getDistance().coerceAtLeast(1f)))
+            } else Offset.Zero
+            val shift = if (texture == null) Offset.Zero else scene.origin - origin + pull
+            val hardware = layer != null && drawContext.canvas.nativeCanvas.isHardwareAccelerated
+            // Very soft contact shadows extend outside the clip but never above the foreground.
+            translate(top = displacement) {
+                drawPath(path, shadow, alpha = if (glass.dark) .16f else .045f, style = lift)
+            }
+            clipPath(path) {
+                if (texture == null) {
+                    drawRect(if (style == null) glass.fallbackTint else glass.tint.copy(alpha = .53f))
+                } else if (hardware) {
+                    val offset = source?.origin?.minus(origin)?.plus(pull) ?: Offset.Zero
+                    if (shift != recordedShift || offset != recordedSource) {
+                        layer.record(size = raster) {
+                            scale(sx, sy, Offset.Zero) {
+                                translate(shift.x, shift.y) { drawImage(texture, dstSize = sceneSize) }
+                                if (source != null && !source.layer.isReleased) {
+                                    translate(offset.x, offset.y) { drawLayer(source.layer) }
+                                }
+                            }
+                        }
+                        recordedShift = shift
+                        recordedSource = offset
+                    }
+                    drawLayer(layer)
+                    drawRect(glass.tint.copy(alpha = exposure))
+                } else {
+                    // Software and Android 8-11: magnify only the wallpaper, never sharp text behind the pane.
+                    scale(1.045f, pivot = center) {
+                        translate(shift.x, shift.y) { drawImage(texture, dstSize = sceneSize) }
+                    }
+                    drawRect(glass.tint.copy(alpha = exposure.coerceAtLeast(.42f)))
+                }
+                drawRect(shade)
+                drawPath(path, glass.stroke, style = skirt, alpha = .21f)
+                if (light > 0f) {
+                    translate(point.x, point.y) { drawCircle(shine, lightRadius, Offset.Zero, alpha = light) }
+                }
+            }
+            drawPath(path, rim, style = rimStroke)
             drawContent()
         }
     }
-}
-
-/** 顶部/底部内高光 + 四周内发光 + 细描边，对应参考配方的三段 inset 阴影。 */
-private fun DrawScope.drawGlassHighlights(
-    shapePath: Path,
-    glass: AsterGlassStyle
-) {
-    clipPath(shapePath) {
-        val edge = glass.highlightThickness.toPx() * 2f
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(glass.highlightTop, glass.highlightTop.copy(alpha = 0f)),
-                startY = 0f,
-                endY = edge
-            ),
-            size = Size(size.width, edge)
-        )
-        drawRect(
-            brush = Brush.verticalGradient(
-                colors = listOf(glass.highlightBottom.copy(alpha = 0f), glass.highlightBottom),
-                startY = size.height - edge,
-                endY = size.height
-            ),
-            topLeft = Offset(0f, size.height - edge),
-            size = Size(size.width, edge)
-        )
-        val glow = glass.innerGlowRadius.toPx()
-        if (glow > 0.5f) {
-            val glowEnd = glass.innerGlow.copy(alpha = 0f)
-            drawRect(
-                brush = Brush.verticalGradient(listOf(glass.innerGlow, glowEnd), 0f, glow),
-                size = Size(size.width, glow)
-            )
-            drawRect(
-                brush = Brush.verticalGradient(listOf(glowEnd, glass.innerGlow), size.height - glow, size.height),
-                topLeft = Offset(0f, size.height - glow),
-                size = Size(size.width, glow)
-            )
-            drawRect(
-                brush = Brush.horizontalGradient(listOf(glass.innerGlow, glowEnd), 0f, glow),
-                size = Size(glow, size.height)
-            )
-            drawRect(
-                brush = Brush.horizontalGradient(listOf(glowEnd, glass.innerGlow), size.width - glow, size.width),
-                topLeft = Offset(size.width - glow, 0f),
-                size = Size(glow, size.height)
-            )
-        }
-    }
-    drawPath(shapePath, color = glass.stroke, style = Stroke(width = glass.strokeWidth.toPx()))
 }

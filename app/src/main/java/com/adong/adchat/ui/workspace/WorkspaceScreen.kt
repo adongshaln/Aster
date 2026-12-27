@@ -262,7 +262,7 @@ private fun WorkspaceIndex(
         if (library) workspace.createNote() else workspace.editingProject = WorkspaceProject(name = "")
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
+        Row(Modifier.fillMaxWidth().liquidHeader().heightIn(min = 60.dp).padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically) {
             AsterIconButton(Icons.Rounded.Menu, "打开侧栏", onOpenDrawer)
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
@@ -423,7 +423,7 @@ internal fun WorkspaceSearch(query: String, placeholder: String, project: Boolea
 
 @Composable
 internal fun DetailHeader(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 8.dp),
+    Row(Modifier.fillMaxWidth().liquidHeader().heightIn(min = 56.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         AsterIconButton(Icons.AutoMirrored.Rounded.ArrowBack, "返回", onBack)
         Text(title, Modifier.weight(1f).padding(horizontal = 6.dp), style = MaterialTheme.typography.titleLarge,
@@ -555,7 +555,7 @@ private fun ProjectContents(
             }
             if (query.isBlank() || project.instructions.contains(query, true)) item {
                 Surface(color = asterGlassSurfaceColor(Surface), shape = AsterShape.card,
-                    modifier = Modifier.fillMaxWidth().asterGlass(AsterShape.card, backdrop = false)) {
+                    modifier = Modifier.fillMaxWidth().asterGlass(AsterShape.card)) {
                     Box(Modifier.padding(horizontal = 8.dp)) {
                     WorkspaceRow(Icons.Rounded.Tune, project.model.ifBlank { "跟随默认模型" },
                         project.instructions.ifBlank { "设置项目指令、世界书和技能" }, { workspace.editingProject = project })

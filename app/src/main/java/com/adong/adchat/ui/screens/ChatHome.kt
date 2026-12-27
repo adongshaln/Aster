@@ -49,8 +49,8 @@ internal fun HomeWorkspaceLinks(
     onWrite: (() -> Unit)? = null, onCards: (() -> Unit)? = null
 ) {
     Column(
-        Modifier.fillMaxWidth().asterGlass(AsterShape.card, backdrop = false)
-            .border(1.dp, Hairline, AsterShape.card).padding(6.dp)
+        Modifier.fillMaxWidth().asterGlass(AsterShape.card)
+            .then(if (LocalAsterGlass.current == null) Modifier.border(1.dp, Hairline, AsterShape.card) else Modifier).padding(6.dp)
     ) {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             HomeLink(Icons.Rounded.FolderOpen, "查看项目", onProjects, Modifier.weight(1f))
@@ -172,8 +172,8 @@ private fun LocalStarter(writing: Boolean, launch: () -> Unit, modifier: Modifie
         animationSpec = AsterSpring.motion(motion) { AsterSpring.jelly() }, label = "home-start-arrow")
     val ink = if (writing) OnAccentSoft else OnSageSoft
     val surface = modifier.appleSpringPressable(pressedScale = .976f, interactionSource = touch)
-        .clip(AsterShape.card).asterGlass(AsterShape.card, backdrop = false)
-        .border(1.dp, Hairline, AsterShape.card)
+        .asterGlass(AsterShape.card).clip(AsterShape.card)
+        .then(if (LocalAsterGlass.current == null) Modifier.border(1.dp, Hairline, AsterShape.card) else Modifier)
         .clickable(interactionSource = touch, indication = LocalIndication.current,
             role = Role.Button, onClick = rememberAsterClick(launch))
         .padding(16.dp)

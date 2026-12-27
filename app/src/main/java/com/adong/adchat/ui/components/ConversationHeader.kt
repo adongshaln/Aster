@@ -28,8 +28,7 @@ fun ConversationHeader(
     actions: @Composable RowScope.() -> Unit
 ) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().liquidHeader(readContent = true)
             .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

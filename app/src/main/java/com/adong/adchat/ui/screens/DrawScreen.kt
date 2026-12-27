@@ -546,9 +546,10 @@ private fun DrawGenerateBar(vm: MainViewModel, onGenerate: () -> Unit) {
     val manga = vm.imageWorkflow == ImageWorkflow.MangaTranslation
     val ready = vm.canStartImageTask && vm.drawPrompt.isNotBlank() && !vm.isReferenceLoading &&
         (!manga || vm.referenceImages.size in 1..20)
-    Surface(color = Canvas) {
+    val liquid = LocalAsterGlass.current != null
+    Surface(color = asterGlassSurfaceColor(Canvas)) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
-            HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
+            if (!liquid) HorizontalDivider(color = Hairline.copy(alpha = 0.7f))
             Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp)) {
                 AsterPrimaryButton(
                     text = when {

@@ -68,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import com.adong.adchat.ui.screens.ChatSendTrail
 import com.adong.adchat.ui.screens.chatSendTrail
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +110,7 @@ import com.adong.adchat.ui.components.ConversationMessageAction
 import com.adong.adchat.ui.components.ConversationSheetAction
 import com.adong.adchat.ui.components.OfflineArtifactView
 import com.adong.adchat.ui.components.QuestionNavCapsule
+import com.adong.adchat.ui.components.QuestionNavEndClearance
 import com.adong.adchat.ui.components.ProseContent
 import com.adong.adchat.ui.components.TavernHelperAssets
 import com.adong.adchat.ui.components.currentQuestionNumber
@@ -307,22 +309,25 @@ fun RpScreen(
     Surface(color = screenBackground, modifier = Modifier.fillMaxSize().background(screenBackground)) {
         Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
-            val header = if (LocalAsterGlass.current == null) Modifier else {
-                Modifier.padding(horizontal = 10.dp, vertical = 4.dp).asterGlass(AsterShape.card, backdrop = true)
-            }
-            Box(header) {
-                com.adong.adchat.ui.components.ConversationHeader(
-                    title = session?.title?.ifBlank { session.config.card.name.ifBlank { "剧情" } } ?: "剧情",
-                    model = if (needsModel) "未连接模型" else session?.model ?: "选择剧情模型",
-                    needsConnection = needsModel,
-                    onOpenDrawer = onOpenDrawer,
-                    onModelClick = { if (session != null) chooseStoryModel() else newSession() }
-                ) {
-                    if (session != null) AsterIconButton(Icons.Rounded.MoreHoriz, "剧情操作", { actionsOpen = true })
-                    AsterIconButton(Icons.Outlined.AddComment, "新建剧情", { newSession() }, enabled = !vm.generating)
+            val behindComposer = rememberGlassSource(session != null && (session.messages.isNotEmpty() || vm.generating) &&
+                !saveFailed && !(legacyRetained && !migrationDismissed))
+            var barHeight by remember { mutableIntStateOf(0) }
+            val underlap = if (behindComposer == null) 0 else barHeight
+            val bar = if (behindComposer == null) Modifier else Modifier.zIndex(1f).onSizeChanged { barHeight = it.height }
+            Box(bar) {
+                CompositionLocalProvider(LocalGlassSource provides behindComposer) {
+                    com.adong.adchat.ui.components.ConversationHeader(
+                        title = session?.title?.ifBlank { session.config.card.name.ifBlank { "剧情" } } ?: "剧情",
+                        model = if (needsModel) "未连接模型" else session?.model ?: "选择剧情模型",
+                        needsConnection = needsModel,
+                        onOpenDrawer = onOpenDrawer,
+                        onModelClick = { if (session != null) chooseStoryModel() else newSession() }
+                    ) {
+                        if (session != null) AsterIconButton(Icons.Rounded.MoreHoriz, "剧情操作", { actionsOpen = true })
+                        AsterIconButton(Icons.Outlined.AddComment, "新建剧情", { newSession() }, enabled = !vm.generating)
+                    }
                 }
             }
-
             AsterReveal(saveFailed || (legacyRetained && !migrationDismissed), label = "rp-storage-alert") {
                 Surface(color = DangerSoft, shape = AsterShape.control,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
@@ -527,13 +532,16 @@ fun RpScreen(
                         helper = helper.takeIf { allowed },
                         scriptsAllowed = allowed,
                         listState = listState,
+                        topPadding = 24.dp + with(density) { underlap.toDp() },
+                        endPadding = if (rpAnchors.size > 1 && LocalAsterGlass.current != null) QuestionNavEndClearance else 18.dp,
                         bottomPadding = composerClearance + 24.dp,
                         highlightedMessageId = highlightedMessageId,
                         onPanelAction = { if (!allowed) vm.sendMessage(it) },
                         onLongPress = { menuTarget = it },
                         onEdit = { message -> editTarget = message },
                         modifier = Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp)
-                            .fillMaxSize().nestedScroll(dismissImeOnScroll)
+                            .fillMaxSize().readingSurface().underGlassHeader(underlap)
+                            .glassSource(behindComposer).nestedScroll(dismissImeOnScroll)
                     ) }
                     val (questionTargets, questionNumber) = questionNavigation
                     QuestionNavCapsule(
@@ -589,20 +597,22 @@ fun RpScreen(
                                 }
                             }
                         }
-                        RpComposerBar(
-                            vm = vm,
-                            mainVm = mainVm,
-                            session = session,
-                            userName = userName,
-                            focusRequester = composerFocusRequester,
-                            reasoningExpanded = reasoningExpanded,
-                            onReasoningExpandedChange = { reasoningExpanded = it },
-                            onOpenTools = { toolsOpen = true },
-                            needsModel = needsModel,
-                            onOpenModelPicker = ::chooseStoryModel,
-                            onAutoFollow = { resumeAutoFollow() },
-                            onFocusChange = { composerFocused = it }
-                        )
+                        CompositionLocalProvider(LocalGlassSource provides behindComposer) {
+                            RpComposerBar(
+                                vm = vm,
+                                mainVm = mainVm,
+                                session = session,
+                                userName = userName,
+                                focusRequester = composerFocusRequester,
+                                reasoningExpanded = reasoningExpanded,
+                                onReasoningExpandedChange = { reasoningExpanded = it },
+                                onOpenTools = { toolsOpen = true },
+                                needsModel = needsModel,
+                                onOpenModelPicker = ::chooseStoryModel,
+                                onAutoFollow = { resumeAutoFollow() },
+                                onFocusChange = { composerFocused = it }
+                            )
+                        }
                     }
                 }
             }
@@ -1027,6 +1037,8 @@ private fun RpConversation(
     helper: RpTavernHelper?,
     scriptsAllowed: Boolean,
     listState: androidx.compose.foundation.lazy.LazyListState,
+    topPadding: androidx.compose.ui.unit.Dp,
+    endPadding: androidx.compose.ui.unit.Dp,
     bottomPadding: androidx.compose.ui.unit.Dp,
     highlightedMessageId: Long?,
     onPanelAction: (String) -> Unit,
@@ -1046,7 +1058,8 @@ private fun RpConversation(
         state = listState,
         modifier = modifier,
         // The final 25dp (24dp item spacing + 1dp tail) count toward the composer clearance.
-        contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 24.dp, bottom = (bottomPadding - 25.dp).coerceAtLeast(0.dp)),
+        contentPadding = PaddingValues(start = 18.dp, end = endPadding, top = topPadding,
+            bottom = (bottomPadding - 25.dp).coerceAtLeast(0.dp)),
         verticalArrangement = Arrangement.spacedBy(24.dp)
     ) {
         itemsIndexed(session.messages, key = { _, message -> message.id },

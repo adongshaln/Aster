@@ -102,6 +102,10 @@ fun AsterTextField(
         }
         else -> null
     }
+    val glass = LocalAsterGlass.current
+    val fieldColor = if (glass != null && (containerColor == Surface || containerColor == Canvas)) {
+        containerColor.copy(alpha = .52f + glass.frost.opacity * .44f)
+    } else containerColor
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -135,14 +139,14 @@ fun AsterTextField(
             unfocusedTextColor = Ink,
             disabledTextColor = MutedInk.copy(alpha = 0.55f),
             errorTextColor = Ink,
-            focusedContainerColor = containerColor,
-            unfocusedContainerColor = containerColor,
+            focusedContainerColor = fieldColor,
+            unfocusedContainerColor = fieldColor,
             disabledContainerColor = SurfaceInset.copy(alpha = 0.6f),
-            errorContainerColor = containerColor,
+            errorContainerColor = fieldColor,
             cursorColor = Accent,
             errorCursorColor = Danger,
             focusedBorderColor = Ink.copy(alpha = 0.55f),
-            unfocusedBorderColor = Hairline,
+            unfocusedBorderColor = glass?.stroke ?: Hairline,
             disabledBorderColor = Hairline.copy(alpha = 0.5f),
             errorBorderColor = Danger,
             focusedLabelColor = Ink,

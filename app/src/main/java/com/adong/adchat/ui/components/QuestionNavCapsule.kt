@@ -66,6 +66,8 @@ import com.adong.adchat.ui.theme.Accent
 import com.adong.adchat.ui.theme.AsterSpring
 import com.adong.adchat.ui.theme.Hairline
 import com.adong.adchat.ui.theme.Ink
+import com.adong.adchat.ui.theme.LocalAsterGlass
+import com.adong.adchat.ui.theme.asterGlass
 import com.adong.adchat.ui.theme.LocalAsterMotionEnabled
 import com.adong.adchat.ui.theme.MutedInk
 import com.adong.adchat.ui.theme.Surface
@@ -361,7 +363,8 @@ internal fun QuestionNavCapsule(
 
 @Composable
 private fun Modifier.capsulePaper(shape: Shape, opacity: Float, elevation: Dp): Modifier =
-    shadow(elevation, shape, clip = false)
+    if (LocalAsterGlass.current != null) asterGlass(shape, interactive = false)
+    else shadow(elevation, shape, clip = false)
         .background(Surface.copy(alpha = opacity), shape)
         .border(BorderStroke(0.8.dp, Hairline), shape)
 

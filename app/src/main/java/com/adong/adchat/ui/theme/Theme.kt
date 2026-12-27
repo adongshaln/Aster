@@ -107,50 +107,49 @@ val AsterPaletteDark = AsterPalette(
     amberSoft = Color(0xFF3E2D19)
 )
 
-/** Liquid 浅色 · 网格纸、玻璃与陶土色高光。 */
+/** Cool neutrals keep text readable over the shifting blue and apricot wallpaper. */
 val AsterPaletteLiquidLight = AsterPalette(
-    canvas = Color(0xFFF4F1EB),
-    surface = Color(0xFFF7F4EF),
-    ink = Color(0xFF21211F),
-    mutedInk = Color(0xFF54514C),
-    hairline = Color(0xFFE4E1DA),
-    accent = Color(0xFFDA744C),
-    accentInk = Color(0xFF963B1A),
-    accentSoft = Color(0xFFF9E5DC),
-    sage = Color(0xFF2E6F4E),
-    sageSoft = Color(0xFFE2EDE6),
-    surfaceInset = Color(0xFFEDEAE3),
-    warmWhite = Color(0xFFEFEBE0),
-    danger = Color(0xFFB53228),
-    dangerSoft = Color(0xFFFBE3DF),
-    night = Color(0xFF1A1A18),
-    quoteAmber = Color(0xFFC88A2B),
-    bracketBlue = Color(0xFF3B6EA5),
-    nameInk = Color(0xFF2D527C),
-    amberSoft = Color(0xFFFBEED6)
+    canvas = Color(0xFFEDF4FC),
+    surface = Color(0xFFF8FBFF),
+    ink = Color(0xFF101D36),
+    mutedInk = Color(0xFF384B66),
+    hairline = Color(0xFFD4E1EF),
+    accent = Color(0xFF0657CE),
+    accentInk = Color(0xFF0845A0),
+    accentSoft = Color(0xFFDCEAFF),
+    sage = Color(0xFF066355),
+    sageSoft = Color(0xFFD4F6EE),
+    surfaceInset = Color(0xFFE5EEF9),
+    warmWhite = Color(0xFFF3F9FF),
+    danger = Color(0xFFB02546),
+    dangerSoft = Color(0xFFFDE2E6),
+    night = Color(0xFF081227),
+    quoteAmber = Color(0xFFAC560B),
+    bracketBlue = Color(0xFF2861B0),
+    nameInk = Color(0xFF143E80),
+    amberSoft = Color(0xFFFFECD8)
 )
 
-/** Liquid 深色：近黑玻璃 + 白 6% 玻璃面 + 提亮橙红 */
 val AsterPaletteLiquidDark = AsterPalette(
-    canvas = Color(0xFF111110),
-    surface = Color(0xFF1A1A18),
-    ink = Color(0xFFF2F1ED),
-    mutedInk = Color(0xFFBAB8B2),
-    hairline = Color(0xFF363532),
-    accent = Color(0xFFF08358),
-    accentInk = Color(0xFFFFAB86),
-    accentSoft = Color(0xFF3A1A10),
-    sage = Color(0xFF52B788),
-    sageSoft = Color(0xFF16301F),
-    surfaceInset = Color(0xFF232321),
-    warmWhite = Color(0xFF21211F),
-    danger = Color(0xFFFF8074),
-    dangerSoft = Color(0xFF40201C),
-    night = Color(0xFF0B0B0A),
-    quoteAmber = Color(0xFFE0A449),
-    bracketBlue = Color(0xFF7AA8D6),
-    nameInk = Color(0xFFA5C4E8),
-    amberSoft = Color(0xFF3A2A14)
+    canvas = Color(0xFF0C1528),
+    surface = Color(0xFF17243B),
+    ink = Color(0xFFF5F9FF),
+    mutedInk = Color(0xFFC1D3EB),
+    hairline = Color(0xFF354661),
+    accent = Color(0xFF83BDFF),
+    accentInk = Color(0xFFA5D3FF),
+    accentSoft = Color(0xFF173663),
+    sage = Color(0xFF79F0D6),
+    sageSoft = Color(0xFF113E3F),
+    surfaceInset = Color(0xFF1E2F49),
+    warmWhite = Color(0xFF1B2B42),
+    danger = Color(0xFFFF95A3),
+    dangerSoft = Color(0xFF4D2133),
+    night = Color(0xFF030818),
+    quoteAmber = Color(0xFFFFC17A),
+    bracketBlue = Color(0xFF93BFFF),
+    nameInk = Color(0xFF9AD7FC),
+    amberSoft = Color(0xFF442F19)
 )
 
 /** 主题家族：与明暗（`themeMode`）正交。 */
@@ -453,11 +452,11 @@ fun AsterTheme(
     // Switch the page and foreground as one unit. Interpolating both makes them pass
     // through the same luminance in the middle of every light/dark transition.
     val palette = asterPaletteFor(family, dark)
-    val motionEnabled = LocalAsterMotionEnabled.current
     val colorScheme = remember(palette, dark, family) { palette.toColorScheme(dark, family) }
-    val glassStyle = remember(family, dark) { asterGlassStyleFor(family, dark) }
-    val backdropState = remember { AsterBackdropState() }
-    val glassBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && motionEnabled
+    val frost = if (family == ThemeFamily.Liquid) rememberFrostPreference() else null
+    val glassStyle = asterGlassStyleFor(family, dark)?.copy(frost = frost?.value ?: GlassFrost.Balanced)
+    val backdropState = remember(family, dark) { AsterBackdropState() }
+    val glassBlurEnabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     CompositionLocalProvider(
         // Transparent Liquid surfaces inherit their foreground instead of using a Material container.
         LocalContentColor provides palette.ink,
@@ -466,6 +465,7 @@ fun AsterTheme(
         LocalThemeDark provides dark,
         LocalThemeFamily provides family,
         LocalAsterGlass provides glassStyle,
+        LocalFrostPreference provides frost,
         LocalAsterGlassBlurEnabled provides glassBlurEnabled,
         LocalAsterBackdropState provides backdropState,
         LocalAsterFontFamily provides fontFamily

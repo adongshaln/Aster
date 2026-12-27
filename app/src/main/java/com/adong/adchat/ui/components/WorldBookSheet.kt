@@ -398,9 +398,9 @@ fun WorldBookEntriesSheet(
             }
         },
         sheetState = sheetState,
-        containerColor = Canvas,
+        containerColor = asterSheetColor(),
         shape = AsterShape.sheet,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
+        dragHandle = { AsterSheetHandle(32.dp) }
     ) {
         Column(
             Modifier

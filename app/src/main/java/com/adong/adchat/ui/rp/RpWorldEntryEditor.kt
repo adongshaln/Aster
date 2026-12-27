@@ -109,8 +109,8 @@ internal fun RpWorldEntryEditor(
 
     ModalBottomSheet(
         sheetState = sheet, onDismissRequest = onDismiss,
-        containerColor = LocalAsterGlass.current?.fallbackTint ?: Canvas, shape = AsterShape.sheet,
-        dragHandle = { BottomSheetDefaults.DragHandle(width = 32.dp, height = 4.dp, color = Hairline) }
+        containerColor = asterSheetColor(), shape = AsterShape.sheet,
+        dragHandle = { AsterSheetHandle(32.dp) }
     ) {
         Box(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             AsterSheetHeader(

@@ -39,6 +39,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -420,19 +422,27 @@ fun ChatScreen(
     }
 
     Column(Modifier.fillMaxSize().background(asterPageBackgroundColor()).statusBarsPadding()) {
-        ChatHeader(
-            vm, onOpenDrawer, isUnconfigured, onSwitchModel = {
-                if (isUnconfigured && vm.profiles.none { !it.needsChatSetup() }) onOpenSettings()
-                else if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
-            },
-            activityAction = activityAction,
-            onGlobalFind = onGlobalFind,
-            hasMessages = hasMessages,
-            canExportMarkdown = hasMessages && !vm.isViewingGeneration && !vm.isTemporaryChat,
-            onLibrary = onLibrary, onProjects = onProjects,
-            onSearch = { searchOpen = true },
-            onExportMarkdown = { exportOpen = true }
-        )
+        val behindComposer = rememberGlassSource(hasMessages && !searchOpen)
+        var barHeight by remember { mutableIntStateOf(0) }
+        val underlap = if (behindComposer == null) 0 else barHeight
+        val bar = if (behindComposer == null) Modifier else Modifier.zIndex(1f).onSizeChanged { barHeight = it.height }
+        Box(bar) {
+            CompositionLocalProvider(LocalGlassSource provides behindComposer) {
+                ChatHeader(
+                    vm, onOpenDrawer, isUnconfigured, onSwitchModel = {
+                        if (isUnconfigured && vm.profiles.none { !it.needsChatSetup() }) onOpenSettings()
+                        else if (vm.turn.profileId != null) showTurnSwitcher = true else showSwitcher = true
+                    },
+                    activityAction = activityAction,
+                    onGlobalFind = onGlobalFind,
+                    hasMessages = hasMessages,
+                    canExportMarkdown = hasMessages && !vm.isViewingGeneration && !vm.isTemporaryChat,
+                    onLibrary = onLibrary, onProjects = onProjects,
+                    onSearch = { searchOpen = true },
+                    onExportMarkdown = { exportOpen = true }
+                )
+            }
+        }
         InChatSearchBar(
             visible = searchOpen,
             query = searchQuery,
@@ -457,7 +467,8 @@ fun ChatScreen(
             val compactHome = composerFocused && (hasDraft || WindowInsets.isImeVisible)
             val showPile = clawd.showComposer && (hasMessages || compactHome) && !hasPendingQuestion
             val clawdExtraClearance = if (showPile) ClawdPileBandHeight else 0.dp
-            Box(Modifier.fillMaxSize().transcriptArrival(activeConversationId to hasMessages)) {
+            Box(Modifier.fillMaxSize().readingSurface(hasMessages).underGlassHeader(underlap).glassSource(behindComposer)
+                .transcriptArrival(activeConversationId to hasMessages)) {
                 if (!hasMessages) {
                     val emptyDraftProvider = remember(vm) { { vm.chatInput } }
                     EmptyChat(
@@ -500,7 +511,7 @@ fun ChatScreen(
                                     contentPadding = PaddingValues(
                                         start = 18.dp,
                                         end = 18.dp,
-                                        top = 24.dp,
+                                        top = 24.dp + with(density) { underlap.toDp() },
                                         bottom = composerClearance + clawdExtraClearance + 20.dp
                                     ),
                                     verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -602,28 +613,30 @@ fun ChatScreen(
             ConversationReadingVeil(
                 Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(composerHeight + 28.dp)
             )
-            ChatBottomOverlay(
-                vm = vm,
-                composerFocusRequester = composerFocusRequester,
-                onComposerHeightPx = { composerHeightPx = it },
-                onAutoFollow = ::followNewReply,
-                onShowSwitcher = { if (vm.isTemporaryChat) showSwitcher = true else showTurnSwitcher = true },
-                onLibrary = onLibrary,
-                onPrompts = { promptsOpen = true },
-                onConfigure = if (isUnconfigured) onOpenSettings else null,
-                onShowIllustrationService = { showIllustrationService = true },
-                onShowContextDialog = { showContextDialog = true },
-                onPickImages = {
-                    chatImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                },
-                onPickDocument = { chatDocumentPicker.launch(com.adong.adchat.data.DocumentImport.mimeTypes) },
-                onFocusChange = { focused ->
-                    composerFocused = focused
-                    if (focused && searchOpen) closeSearch()
-                },
-                onSurfaceBounds = { formAnchorState.value = it },
-                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-            )
+            CompositionLocalProvider(LocalGlassSource provides behindComposer) {
+                ChatBottomOverlay(
+                    vm = vm,
+                    composerFocusRequester = composerFocusRequester,
+                    onComposerHeightPx = { composerHeightPx = it },
+                    onAutoFollow = ::followNewReply,
+                    onShowSwitcher = { if (vm.isTemporaryChat) showSwitcher = true else showTurnSwitcher = true },
+                    onLibrary = onLibrary,
+                    onPrompts = { promptsOpen = true },
+                    onConfigure = if (isUnconfigured) onOpenSettings else null,
+                    onShowIllustrationService = { showIllustrationService = true },
+                    onShowContextDialog = { showContextDialog = true },
+                    onPickImages = {
+                        chatImagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    onPickDocument = { chatDocumentPicker.launch(com.adong.adchat.data.DocumentImport.mimeTypes) },
+                    onFocusChange = { focused ->
+                        composerFocused = focused
+                        if (focused && searchOpen) closeSearch()
+                    },
+                    onSurfaceBounds = { formAnchorState.value = it },
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                )
+            }
             // Isolate Clawd's fast-changing scroll/streaming/anchor reads from ChatScreen's root scope.
             if (showPile) ChatClawdLayer(
                 vm = vm,
@@ -1286,10 +1299,11 @@ private fun ChatMessageItem(
     ) {
         // The list already has an 18 dp end inset. Keep actions outside the draggable capsule at every height.
         val actionInset = if (reserveQuestionNav) QuestionNavEndClearance - 18.dp else 0.dp
+        val readingInset = if (LocalAsterGlass.current != null) actionInset else 0.dp
         val messageWidth = if (user) {
             Modifier.padding(end = actionInset).widthIn(max = 520.dp)
         } else {
-            Modifier.weight(1f).widthIn(max = 680.dp)
+            Modifier.weight(1f).padding(end = readingInset).widthIn(max = 680.dp)
         }
         Column(
             messageWidth,
@@ -1318,7 +1332,7 @@ private fun ChatMessageItem(
                 }
             } else {
                 if (!waitingForFirstToken) {
-                    Row(Modifier.fillMaxWidth().padding(end = actionInset),
+                    Row(Modifier.fillMaxWidth().padding(end = actionInset - readingInset),
                         verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f).heightIn(min = 44.dp).clickable(
                             onClickLabel = "回复操作", enabled = !message.isStreaming, onClick = { showMenu = true }),
@@ -1440,7 +1454,7 @@ private fun ChatMessageItem(
                     exit = if (motionEnabled) fadeOut(AsterSpring.fadeOutSpec()) + shrinkVertically(AsterSpring.snappy()) else ExitTransition.None
                 ) {
                     Column(Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        FlowRow(Modifier.padding(end = actionInset), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                        FlowRow(Modifier.padding(end = actionInset - readingInset), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (message.content.isNotBlank()) {
                                 ConversationCopyAction(message.content)
                                 if (!message.isError) {

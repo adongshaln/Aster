@@ -724,7 +724,7 @@ private fun AsterApp(
     AdaptiveShell(page, onNavigate = { target ->
         if (target != page) openWorkspace(target)
     }, onFind = { showFind("") }) { wide ->
-        AsterBackdrop()
+        val behindDrawer = rememberGlassSource(isDrawerOpen)
         ModalNavigationDrawer(
             modifier = if (page == AppPage.Chat && !wide) {
                 Modifier.observeDrawerRelease(drawerMotion, LocalLayoutDirection.current == LayoutDirection.Rtl, scope)
@@ -735,26 +735,28 @@ private fun AsterApp(
             // Chat filters unsuitable starts before they reach that recognizer.
             gesturesEnabled = (!wide && page == AppPage.Chat) || drawerState.isOpen,
             drawerContent = drawerMotion.measuredSheet {
-                AppDrawer(
-                    vm = vm,
-                    drawerState = drawerState,
-                    isDrawerOpen = isDrawerOpen,
-                    currentPage = page,
-                    onNewChat = { goToChat(ChatDestination()) },
-                    onConversation = { goToChat(ChatDestination(it)) },
-                    onNavigate = { openWorkspace(it) },
-                    onWorkspaceSearch = { target, q -> openWorkspace(target, q) },
-                    onGlobalFind = ::showFind,
-                    onClose = { focusManager.clearFocus(); scope.launch { drawerState.close() } },
-                    onNotify = { msg ->
-                        scope.launch {
-                            snackbarHostState.currentSnackbarData?.dismiss()
-                            snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
-                        }
-                    },
-                    activityRow = { ActivityCenter(vm, rpVm, mediaVm, compact = false) { navigate(it) } },
-                    history = activeHistory
-                )
+                CompositionLocalProvider(LocalGlassSource provides behindDrawer) {
+                    AppDrawer(
+                        vm = vm,
+                        drawerState = drawerState,
+                        isDrawerOpen = isDrawerOpen,
+                        currentPage = page,
+                        onNewChat = { goToChat(ChatDestination()) },
+                        onConversation = { goToChat(ChatDestination(it)) },
+                        onNavigate = { openWorkspace(it) },
+                        onWorkspaceSearch = { target, q -> openWorkspace(target, q) },
+                        onGlobalFind = ::showFind,
+                        onClose = { focusManager.clearFocus(); scope.launch { drawerState.close() } },
+                        onNotify = { msg ->
+                            scope.launch {
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                                snackbarHostState.showSnackbar(message = msg, duration = SnackbarDuration.Short)
+                            }
+                        },
+                        activityRow = { ActivityCenter(vm, rpVm, mediaVm, compact = false) { navigate(it) } },
+                        history = activeHistory
+                    )
+                }
             }
         ) {
             val density = LocalDensity.current
@@ -766,7 +768,7 @@ private fun AsterApp(
             Scaffold(
                 containerColor = asterPageBackgroundColor(),
                 contentColor = Ink,
-                modifier = Modifier.graphicsLayer {
+                modifier = Modifier.glassSource(behindDrawer).graphicsLayer {
                     val progress = if (motionEnabled) drawerMotion.fraction else 0f
                     translationX = stageShiftPx * progress
                     // Follow the gesture continuously, returning flat at both anchors.
@@ -1545,7 +1547,7 @@ internal fun AppDrawer(
         drawerShape = RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp),
         windowInsets = WindowInsets(0, 0, 0, 0),
         modifier = sheetSize
-            .asterGlass(RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp), backdrop = false)
+            .asterGlass(RoundedCornerShape(topEnd = 32.dp, bottomEnd = 32.dp), readContent = true)
     ) {
         Column(
             Modifier.fillMaxSize()
