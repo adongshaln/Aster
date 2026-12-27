@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.2.0%20(build%20100)-D97757?style=flat-square&labelColor=262624" alt="Release 6.2.0 (build 100)" /></a>
+  <a href="https://github.com/adongshaln/Aster/releases/latest"><img src="https://img.shields.io/badge/Release-6.3.0%20(build%20101)-D97757?style=flat-square&labelColor=262624" alt="Release 6.3.0 (build 101)" /></a>
   <img src="https://img.shields.io/badge/Platform-Android%208.0%2B%20(SDK%2036)-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Android SDK 36" />
   <img src="https://img.shields.io/badge/UI-100%25%20Kotlin%20%26%20Compose-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Kotlin & Compose" />
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-History-FAF9F5?style=flat-square&labelColor=262624&color=E3E0D6" alt="Changelog" /></a>
@@ -11,11 +11,11 @@
 
 ---
 
-**[下载 Aster 6.2.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.2.0/Aster-v6.2.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
+**[下载 Aster 6.3.0 独立版](https://github.com/adongshaln/Aster/releases/download/v6.3.0/Aster-v6.3.0.apk)**　[正式发布页](https://github.com/adongshaln/Aster/releases/latest) · [版本说明](CHANGELOG.md) · [升级与迁移](docs/ASTER_6.md)
 
 **从 6.1 升级前**　6.2 移除了 Super Mode，原有上班提醒会停止。请先手动另存重要记忆和班次，并在其他应用中设置提醒。
 
-**6.2 · 对话重试与界面更新**　切换服务或模型后，重试、重新生成和继续生成会使用新选择。重新提交时会读取当前提示词设置，保留原问题的附件和引用。新版还改进了星岛、主题切换、创作和作品库等界面。
+**6.3 · Liquid 液态玻璃**　打开「设置 → 外观与阅读 → Liquid 玻璃」，拖动透镜，预览清透、均衡和柔雾三种质感。Android 13 及以上支持实时折射。升级会保留原主题，新安装默认使用纸墨。
 
 [剧情创作指南](docs/ASTER_5_3_RP.md) · [项目与作品](docs/ASTER_5_PREVIEW.md) · [界面与动效](docs/ASTER_5_1_UI.md) · [验收与已知限制](docs/ASTER_6_ACCEPTANCE.md) · [开发回退记录](docs/ASTER_6_ROLLBACK.md)
 
@@ -27,7 +27,7 @@
 
 下载支持暂停和继续。非计费 Wi-Fi 自动下载默认关闭。更新清单与 APK 会校验正式签名，安装前还会核对包名、版本、大小和 SHA-256。首次安装时 Android 可能提示允许 Aster 安装应用，最终由你在系统界面确认。
 
-**Aster** 是一款以**纸墨排版美学**与**连续解析弹簧物理**为核心的原生 Android 多模型工作台。
+**Aster** 是一款支持**纸墨**与 **Liquid 玻璃**两种主题的原生 Android 多模型工作台。
 
 它拒绝套壳网页应用，每一帧形变、每一枚胶囊与每一段排版都使用纯 Kotlin 与 Jetpack Compose 原生构建；同时将跨应用屏幕框选快问、双协议深度思考对话、结构化长篇叙事记忆、多通道图像创作与无水印流媒体工坊收纳进同一处克制而温润的空间。
 
